@@ -25,7 +25,7 @@ export async function checkDevReconnect(browser: Browser, root: string, repo: st
     await writeFile(file, "<Missing title='broken' />")
     const stale = await waitForBuild(url, 500)
     await writeFile(file, original)
-    await waitForBuild(url, 200, stale.buildId)
+    const repaired = await waitForBuild(url, 200, stale.buildId)
 
     const page = await browser.newPage()
     try {
@@ -33,7 +33,18 @@ export async function checkDevReconnect(browser: Browser, root: string, repo: st
       await page.route(url, (route) => route.fulfill({ status: 500, contentType: 'text/html', body: stale.html }), {
         times: 1,
       })
-      const response = await page.goto(url, { waitUntil: 'commit' })
+      const buildIds: (string | null)[] = []
+      const reconnected = page.waitForRequest(
+        (request) => {
+          const endpoint = new URL(request.url())
+          if (endpoint.pathname !== '/__snz/events') return false
+          buildIds.push(endpoint.searchParams.get('build'))
+          return buildIds.length === 2
+        },
+        { timeout: 5000 },
+      )
+      const [response] = await Promise.all([page.goto(url, { waitUntil: 'commit' }), reconnected])
+      assert.deepEqual(buildIds, [stale.buildId, repaired.buildId])
       assert.equal(response?.status(), 500)
       await page.getByRole('heading', { name: 'Docs', exact: true }).waitFor({ timeout: 5000 })
     } finally {
