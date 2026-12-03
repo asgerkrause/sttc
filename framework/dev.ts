@@ -11,6 +11,7 @@ const dist = join(root, 'dist')
 const preferredPort = Number(process.env.PORT ?? 3000)
 const hostname = process.env.HOST ?? '127.0.0.1'
 
+let buildId = ''
 let building = false
 let dirty = false // A save during a build needs one follow-up build.
 const DEBOUNCE_MS = 50
@@ -42,6 +43,7 @@ async function runBuild() {
   })
   const code = await proc.exited
   building = false
+  buildId = crypto.randomUUID()
   if (code !== 0) {
     console.error('Build failed')
     broadcast('build-error')
@@ -131,7 +133,7 @@ const HMR_CLIENT = `
     reloading = true
     location.reload()
   }
-  const es = new EventSource('/__snz/events')
+  const es = new EventSource('/__snz/events?build=' + document.currentScript.dataset.build)
   // A failed build reloads into the error page; the next good build reloads back to the site.
   es.addEventListener('reload', reload)
   es.addEventListener('build-error', reload)
@@ -149,13 +151,18 @@ async function handleRequest(req: Request) {
 
   // SSE event stream
   if (path === '/__snz/events') {
+    const requestedBuild = url.searchParams.get('build')
+    let client: ReadableStreamDefaultController | undefined
     const stream = new ReadableStream({
       start(controller) {
+        client = controller
         sseClients.add(controller)
-        controller.enqueue(`event: hello\ndata: {}\n\n`)
+        // Catch a completed rebuild between serving this tab its HTML and (re)connecting.
+        const event = requestedBuild && requestedBuild !== buildId ? 'reload' : 'hello'
+        controller.enqueue(`event: ${event}\ndata: {}\n\n`)
       },
-      cancel(controller) {
-        sseClients.delete(controller)
+      cancel() {
+        if (client) sseClients.delete(client)
       },
     })
     return new Response(stream, {
@@ -173,9 +180,10 @@ async function handleRequest(req: Request) {
   }
 
   // If the most recent build failed, serve the error banner for all HTML requests.
+  const requestedBuild = buildId // Capture before reading files across a possible rebuild.
   const errorPage = Bun.file(join(dist, '__build-error.html'))
   const wantsHtml = !isAssetPath(path) || path.endsWith('.html') || path === '/'
-  if (wantsHtml && (await errorPage.exists())) return htmlResponse(await errorPage.text(), 500)
+  if (wantsHtml && (await errorPage.exists())) return htmlResponse(await errorPage.text(), requestedBuild, 500)
 
   const filePath = path === '/' ? '/index.html' : path
 
@@ -185,7 +193,7 @@ async function handleRequest(req: Request) {
     if (!abs.startsWith(dist + sep)) return new Response('Not found', { status: 404 })
     const f = Bun.file(abs)
     if (await f.exists()) {
-      if (p.endsWith('.html')) return htmlResponse(await f.text())
+      if (p.endsWith('.html')) return htmlResponse(await f.text(), requestedBuild)
       return new Response(f)
     }
   }
@@ -200,14 +208,20 @@ async function handleRequest(req: Request) {
     })
   }
   const notFound = Bun.file(join(dist, '404', 'index.html'))
-  if (await notFound.exists()) return htmlResponse(await notFound.text(), 404)
+  if (await notFound.exists()) return htmlResponse(await notFound.text(), requestedBuild, 404)
   return new Response('Not found', { status: 404 })
 }
 
 /** Every HTML response carries the HMR client so a rebuild reloads the tab, error page included. */
-function htmlResponse(html: string, status = 200) {
-  const withHmr = html.replace('</body>', '<script src="/__snz/hmr.js" defer></script></body>')
-  return new Response(withHmr, { status, headers: { 'Content-Type': 'text/html; charset=utf-8' } })
+function htmlResponse(html: string, requestedBuild: string, status = 200) {
+  const withHmr = html.replace(
+    '</body>',
+    `<script src="/__snz/hmr.js" data-build="${requestedBuild}" defer></script></body>`,
+  )
+  return new Response(withHmr, {
+    status,
+    headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' },
+  })
 }
 
 async function startServer() {
