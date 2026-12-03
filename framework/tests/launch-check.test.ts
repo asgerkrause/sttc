@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from 'bun:test'
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'fs/promises'
 import { join } from 'path'
 import { tmpdir } from 'os'
+import { checkEmitContracts } from '../build/check'
 
 const packageRoot = join(import.meta.dir, '..')
 const starterSrc = join(packageRoot, '..', 'templates', 'default', 'src')
@@ -193,6 +194,27 @@ describe('launch doctor gate', () => {
 
     expect(result.code).not.toBe(0)
     expect(result.stderr).toContain('launch OG master missing')
+  })
+
+  test('emit callbacks retain warning and error order within a page', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'sttc-emit-order-'))
+    tempDirs.push(dir)
+    await writeFile(
+      join(dir, 'index.html'),
+      '<head><script src="/plain.js"></script><script src="/router.js"></script></head>',
+    )
+    const messages: string[] = []
+    await checkEmitContracts(
+      dir,
+      dir,
+      (message) => messages.push('error ' + message),
+      (message) => messages.push('warning ' + message),
+    )
+    expect(messages).toEqual([
+      expect.stringMatching(/^warning .*render-blocking script \/plain\.js/),
+      expect.stringMatching(/^error .*unhashed \/router\.js/),
+      expect.stringMatching(/^warning .*render-blocking script \/router\.js/),
+    ])
   })
 
   test('head emit contracts pass check and warn under --launch', async () => {
