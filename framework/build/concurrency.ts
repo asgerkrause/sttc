@@ -9,7 +9,7 @@ export async function mapConcurrent<T, R>(
   if (items.length === 0) return []
   const results: R[] = []
   let cursor = 0
-  const errors: unknown[] = []
+  let firstFailure: { index: number; reason: unknown } | undefined
   const workers = Array.from({ length: Math.min(Math.max(1, limit), items.length) }, async () => {
     while (true) {
       const index = cursor++
@@ -17,12 +17,11 @@ export async function mapConcurrent<T, R>(
       try {
         results[index] = await run(items[index]!, index)
       } catch (error) {
-        errors[index] = error
+        if (!firstFailure || index < firstFailure.index) firstFailure = { index, reason: error }
       }
     }
   })
   await Promise.all(workers)
-  const first = errors.find((error) => error !== undefined)
-  if (first !== undefined) throw first
+  if (firstFailure) throw firstFailure.reason
   return results
 }
