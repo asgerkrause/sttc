@@ -22,8 +22,9 @@ export async function checkDevReconnect(browser: Browser, root: string, repo: st
   const dev = await startServer(root, repo, 'dev')
   try {
     const url = dev.url + '/docs/'
+    const initial = await waitForBuild(url, 200)
     await writeFile(file, "<Missing title='broken' />")
-    const stale = await waitForBuild(url, 500)
+    const stale = await waitForBuild(url, 500, initial.buildId)
     await writeFile(file, original)
     const repaired = await waitForBuild(url, 200, stale.buildId)
 
