@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'fs/promises'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { build } from '../build/index'
@@ -75,6 +75,18 @@ async function cli(dir: string, args: string[] = []) {
 }
 
 describe('built discovery consistency', () => {
+  test.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('reports an unreadable page', async () => {
+    await fixture(async (dir) => {
+      const file = join(dir, 'dist/docs/guide/index.html')
+      await chmod(file, 0)
+      try {
+        await expect(check(dir)).rejects.toMatchObject({ code: 'EACCES', path: file })
+      } finally {
+        await chmod(file, 0o644)
+      }
+    })
+  })
+
   test('document metadata ignores accessible SVG titles in the shell', async () => {
     await fixture(async (dir) => {
       const shell = join(dir, 'src/shell.html')

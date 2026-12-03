@@ -47,7 +47,8 @@ export async function runChecks(opts: CheckOptions = {}): Promise<CheckReport> {
   await checkSourceContracts(context, fail, warn, !!opts.validatedBuildInputs)
   await checkSeoFiles(context.distDir, fail)
   // Keep the emitted page facts and diagnostics, then release the HTML before reading another page.
-  const pages = await scanPublicPages(context.distDir, (file, html) => ({
+  const pages = await scanPublicPages(context.distDir, (file, html, readFailure) => ({
+    readFailure,
     ...inspectBuiltPage(file, html, !!opts.allowBrokenLinks),
     emitted: inspectEmittedPage(file, html),
     discovery: readDiscoveryHead(html),
@@ -93,9 +94,18 @@ async function collectPublicPages(distDir: string) {
     .sort()
 }
 
-async function scanPublicPages<T>(distDir: string, inspect: (file: string, html: string) => T) {
-  return mapConcurrent(await collectPublicPages(distDir), IO_CONCURRENCY, async (file) =>
-    inspect(file, await readFile(file, 'utf8').catch(() => '')),
+type PageReadFailure = { cause: unknown }
+
+async function scanPublicPages<T>(
+  distDir: string,
+  inspect: (file: string, html: string, readFailure?: PageReadFailure) => T,
+) {
+  return mapConcurrent(await collectPublicPages(distDir), IO_CONCURRENCY, (file) =>
+    readFile(file, 'utf8').then(
+      // Bun regex captures can share the entire input's backing store. Detach the compact facts.
+      (html) => structuredClone(inspect(file, html)),
+      (cause: unknown) => inspect(file, '', { cause }),
+    ),
   )
 }
 
@@ -459,11 +469,12 @@ function tagAttr(tag: string, re: RegExp) {
   return match ? (match[2] ?? match[3] ?? match[4] ?? '') : ''
 }
 
-function inspectEmittedPage(file: string, html: string): CheckReport {
-  const errors: string[] = []
-  const warnings: string[] = []
+function inspectEmittedPage(file: string, html: string) {
+  const messages: { kind: 'error' | 'warning'; message: string }[] = []
+  const fail = (message: string) => messages.push({ kind: 'error', message })
+  const warn = (message: string) => messages.push({ kind: 'warning', message })
   if (html.includes('/__snz/hmr')) {
-    errors.push(
+    fail(
       `${file}: HMR client leaked into production HTML\n  hint: HMR is injected only by the dev server. Rebuild without the dev injector.`,
     )
   }
@@ -477,7 +488,7 @@ function inspectEmittedPage(file: string, html: string): CheckReport {
     if (href) stylesheets.push(href)
   }
   if (stylesheets.length > 2) {
-    warnings.push(
+    warn(
       `${file}: ${stylesheets.length} render-blocking stylesheets\n  hint: Keep project CSS and component CSS as the only head stylesheets. Route CSS may use data-snz-route-css.`,
     )
   }
@@ -488,17 +499,17 @@ function inspectEmittedPage(file: string, html: string): CheckReport {
     const src = tagAttr(attrs, SRC_RE) || tagAttr(match[0], SRC_RE)
     if (!src) continue
     if (src === '/router.js') {
-      errors.push(`${file}: unhashed /router.js\n  hint: The build should emit /assets/js/router.[hash].js.`)
+      fail(`${file}: unhashed /router.js\n  hint: The build should emit /assets/js/router.[hash].js.`)
     }
     const deferred = /\btype=["']module["']/i.test(attrs) || /\bdefer\b/i.test(attrs) || /\basync\b/i.test(attrs)
     if (!deferred) {
-      warnings.push(
+      warn(
         `${prettyFileLine(file, html, match.index ?? 0)}: render-blocking script ${src}\n  hint: Use type="module", defer, or async for head scripts.`,
       )
     }
   }
 
-  return { errors, warnings }
+  return messages
 }
 
 export async function checkEmitContracts(
@@ -516,7 +527,7 @@ async function checkEmittedFiles(
   srcDir: string,
   fail: (m: string) => void,
   warn: (m: string) => void,
-  pages: { emitted: CheckReport }[],
+  pages: { emitted: ReturnType<typeof inspectEmittedPage> }[],
 ) {
   const stylesDir = join(srcDir, 'styles')
   for (const file of [
@@ -529,8 +540,10 @@ async function checkEmittedFiles(
   }
 
   for (const { emitted } of pages) {
-    for (const error of emitted.errors) fail(error)
-    for (const warning of emitted.warnings) warn(warning)
+    for (const { kind, message } of emitted) {
+      if (kind === 'error') fail(message)
+      else warn(message)
+    }
   }
 
   const cssFiles = (await collectFilesByExtension(join(distDir, 'assets', 'css'), '.css'))
@@ -893,7 +906,7 @@ function readDiscoveryHead(html: string) {
 async function checkDiscoveryArtifacts(
   context: BuildContext,
   fail: (m: string) => void,
-  pages: { file: string; discovery: ReturnType<typeof readDiscoveryHead> }[],
+  pages: { file: string; discovery: ReturnType<typeof readDiscoveryHead>; readFailure?: PageReadFailure }[],
 ) {
   const { distDir, srcDir } = context
   for (const rel of ['llms.txt', 'llms-full.txt', 'site.manifest.json', 'site.jsonld']) {
@@ -923,7 +936,8 @@ async function checkDiscoveryArtifacts(
     a === b || (a !== undefined && b !== undefined && Number.isFinite(Date.parse(a)) && Date.parse(a) === Date.parse(b))
   const routesBySlug = Map.groupBy(routes, (route) => route.slug)
   const entriesByCanonical = Map.groupBy(sitemapEntries, (entry) => entry.canonical)
-  const pageErrors = await mapConcurrent(pages, IO_CONCURRENCY, async ({ file, discovery }) => {
+  const pageErrors = await mapConcurrent(pages, IO_CONCURRENCY, async ({ file, discovery, readFailure }) => {
+    if (readFailure) throw readFailure.cause
     const errors: string[] = []
     const fail = (message: string) => errors.push(message)
     const rel = file.slice(distDir.length + 1).replace(/\\/g, '/')
