@@ -46,10 +46,17 @@ export async function runChecks(opts: CheckOptions = {}): Promise<CheckReport> {
   await checkSiteJson(context.srcDir, fail)
   await checkSourceContracts(context, fail, warn, !!opts.validatedBuildInputs)
   await checkSeoFiles(context.distDir, fail)
-  await checkBuiltOutput(context.distDir, fail, !!opts.allowBrokenLinks)
-  await checkEmitContracts(context.distDir, context.srcDir, fail, opts.launch ? warn : () => {})
-  await checkDiscoveryArtifacts(context, fail)
-  if (opts.launch) await checkLaunchReadiness(context, fail, warn)
+  // Keep the emitted page facts and diagnostics, then release the HTML before reading another page.
+  const pages = await scanPublicPages(context.distDir, (file, html) => ({
+    ...inspectBuiltPage(file, html, !!opts.allowBrokenLinks),
+    emitted: inspectEmittedPage(file, html),
+    discovery: readDiscoveryHead(html),
+    launch: opts.launch ? inspectLaunchPage(file, html) : undefined,
+  }))
+  await checkBuiltFiles(context.distDir, fail, pages)
+  await checkEmittedFiles(context.distDir, context.srcDir, fail, opts.launch ? warn : () => {}, pages)
+  await checkDiscoveryArtifacts(context, fail, pages)
+  if (opts.launch) await checkLaunchReadiness(context, fail, warn, pages)
 
   return { errors, warnings }
 }
@@ -84,6 +91,12 @@ async function collectPublicPages(distDir: string) {
   return (await collectHtmlFiles(distDir))
     .filter((file) => file === index || isComposedPublicPage(distDir, file))
     .sort()
+}
+
+async function scanPublicPages<T>(distDir: string, inspect: (file: string, html: string) => T) {
+  return mapConcurrent(await collectPublicPages(distDir), IO_CONCURRENCY, async (file) =>
+    inspect(file, await readFile(file, 'utf8').catch(() => '')),
+  )
 }
 
 function extractLdJson(html: string) {
@@ -131,63 +144,60 @@ function cleanAssetRef(ref: string) {
   return ref.replace(/[.,;:]+$/g, '').replace(/[?#].*$/, '')
 }
 
+function placeholderErrors(file: string, html: string) {
+  const errors: string[] = []
+  for (const match of html.matchAll(/\{\{[\w.-]+(?::[\w.-]+)?\}\}/g)) {
+    errors.push(
+      `${file}:${lineOf(html, match.index ?? 0)}: unresolved template placeholder "${match[0]}"\n  hint: Set a default in the composer, pass the attr, or let optional attrs/classes be pruned by the renderer.`,
+    )
+  }
+  for (const match of html.matchAll(/<slot\b[^>]*>/gi)) {
+    errors.push(
+      `${file}:${lineOf(html, match.index ?? 0)}: stray <slot> tag "${match[0]}" in output\n  hint: Named slots resolve only inside a component whose template declares {{slot:name}}; check the enclosing component and its children.`,
+    )
+  }
+  return errors
+}
+
+function inspectBuiltPage(file: string, html: string, allowBrokenLinks: boolean) {
+  const errors: string[] = []
+  if (!html) return { file, errors: [`missing ${file}`], assets: [], links: [] }
+  const blocks = extractLdJson(html)
+  if (blocks.length === 0) errors.push(`${file}: no application/ld+json`)
+  for (const raw of blocks) {
+    try {
+      const data = JSON.parse(raw)
+      if (!data['@context']) errors.push(`${file}: JSON-LD missing @context`)
+    } catch {
+      errors.push(`${file}: invalid JSON-LD`)
+    }
+  }
+  errors.push(...placeholderErrors(file, html))
+  const links = allowBrokenLinks ? [] : [...html.matchAll(/href="(\/[^"#?]*)"/g)].map((match) => match[1])
+  return { file, errors, assets: extractBuiltPublicAssetRefs(html), links }
+}
+
 export async function checkBuiltOutput(distDir: string, fail: (m: string) => void, allowBrokenLinks: boolean) {
-  const routeHtmlFiles = await collectPublicPages(distDir)
-  const routeHtmlSet = new Set(routeHtmlFiles)
+  const pages = await scanPublicPages(distDir, (file, html) => inspectBuiltPage(file, html, allowBrokenLinks))
+  await checkBuiltFiles(distDir, fail, pages)
+}
+
+async function checkBuiltFiles(
+  distDir: string,
+  fail: (m: string) => void,
+  pages: ReturnType<typeof inspectBuiltPage>[],
+) {
+  const routeHtmlSet = new Set(pages.map((page) => page.file))
   if (!(await assetExists(distDir, '/404.html'))) {
     fail('missing dist/404.html\n  hint: Add src/pages/404.html. Hosts serve dist/404.html for unmatched paths.')
   }
 
   const assetOwners = new Map<string, string>()
   const linkOwners = new Map<string, string>()
-  const rememberAssets = (file: string, text: string) => {
-    for (const ref of extractBuiltPublicAssetRefs(text)) {
-      if (!assetOwners.has(ref)) assetOwners.set(ref, file)
-    }
-  }
-
-  const placeholderErrors = (file: string, html: string) => {
-    const errors: string[] = []
-    for (const match of html.matchAll(/\{\{[\w.-]+(?::[\w.-]+)?\}\}/g)) {
-      errors.push(
-        `${file}:${lineOf(html, match.index ?? 0)}: unresolved template placeholder "${match[0]}"\n  hint: Set a default in the composer, pass the attr, or let optional attrs/classes be pruned by the renderer.`,
-      )
-    }
-    for (const match of html.matchAll(/<slot\b[^>]*>/gi)) {
-      errors.push(
-        `${file}:${lineOf(html, match.index ?? 0)}: stray <slot> tag "${match[0]}" in output\n  hint: Named slots resolve only inside a component whose template declares {{slot:name}}; check the enclosing component and its children.`,
-      )
-    }
-    return errors
-  }
-
-  const routeResults = await mapConcurrent(routeHtmlFiles, IO_CONCURRENCY, async (file) => {
-    const errors: string[] = []
-    const html = await readFile(file, 'utf8').catch(() => null)
-    if (!html) return { file, errors: [`missing ${file}`], html: null }
-    const blocks = extractLdJson(html)
-    if (blocks.length === 0) errors.push(`${file}: no application/ld+json`)
-    for (const raw of blocks) {
-      try {
-        const data = JSON.parse(raw)
-        if (!data['@context']) errors.push(`${file}: JSON-LD missing @context`)
-      } catch {
-        errors.push(`${file}: invalid JSON-LD`)
-      }
-    }
-    errors.push(...placeholderErrors(file, html))
-    return { file, errors, html }
-  })
-
-  for (const result of routeResults) {
-    for (const error of result.errors) fail(error)
-    if (!result.html) continue
-    rememberAssets(result.file, result.html)
-    if (!allowBrokenLinks) {
-      for (const match of result.html.matchAll(/href="(\/[^"#?]*)"/g)) {
-        if (!linkOwners.has(match[1])) linkOwners.set(match[1], result.file)
-      }
-    }
+  for (const { file, errors, assets, links } of pages) {
+    for (const error of errors) fail(error)
+    for (const ref of assets) if (!assetOwners.has(ref)) assetOwners.set(ref, file)
+    for (const href of links) if (!linkOwners.has(href)) linkOwners.set(href, file)
   }
 
   // Other HTML (raw public files, the root 404.html copy) is scanned for unresolved placeholders only.
@@ -205,12 +215,12 @@ export async function checkBuiltOutput(distDir: string, fail: (m: string) => voi
     ...(await collectFilesByExtension(join(distDir, 'assets'), '.css')),
     ...(await collectFilesByExtension(join(distDir, 'assets'), '.js')),
   ].sort()
-  const otherTexts = await mapConcurrent(otherFiles, IO_CONCURRENCY, async (file) => ({
+  const otherRefs = await mapConcurrent(otherFiles, IO_CONCURRENCY, async (file) => ({
     file,
-    text: await readFile(file, 'utf8').catch(() => null),
+    refs: extractBuiltPublicAssetRefs(await readFile(file, 'utf8').catch(() => '')),
   }))
-  for (const { file, text } of otherTexts) {
-    if (text) rememberAssets(file, text)
+  for (const { file, refs } of otherRefs) {
+    for (const ref of refs) if (!assetOwners.has(ref)) assetOwners.set(ref, file)
   }
 
   const assetErrors = await mapConcurrent([...assetOwners], IO_CONCURRENCY, async ([ref, file]) => {
@@ -449,11 +459,64 @@ function tagAttr(tag: string, re: RegExp) {
   return match ? (match[2] ?? match[3] ?? match[4] ?? '') : ''
 }
 
+function inspectEmittedPage(file: string, html: string): CheckReport {
+  const errors: string[] = []
+  const warnings: string[] = []
+  if (html.includes('/__snz/hmr')) {
+    errors.push(
+      `${file}: HMR client leaked into production HTML\n  hint: HMR is injected only by the dev server. Rebuild without the dev injector.`,
+    )
+  }
+
+  const stylesheets: string[] = []
+  for (const match of html.matchAll(STYLESHEET_TAG_RE)) {
+    const tag = match[0]
+    if (/\bdata-snz-route-css\b/i.test(tag)) continue
+    if (/\bmedia=["']print["']/i.test(tag)) continue
+    const href = tagAttr(tag, HREF_RE)
+    if (href) stylesheets.push(href)
+  }
+  if (stylesheets.length > 2) {
+    warnings.push(
+      `${file}: ${stylesheets.length} render-blocking stylesheets\n  hint: Keep project CSS and component CSS as the only head stylesheets. Route CSS may use data-snz-route-css.`,
+    )
+  }
+
+  const head = html.match(/<head\b[^>]*>([\s\S]*?)<\/head>/i)?.[1] ?? html
+  for (const match of head.matchAll(SCRIPT_TAG_RE)) {
+    const attrs = match[1] ?? ''
+    const src = tagAttr(attrs, SRC_RE) || tagAttr(match[0], SRC_RE)
+    if (!src) continue
+    if (src === '/router.js') {
+      errors.push(`${file}: unhashed /router.js\n  hint: The build should emit /assets/js/router.[hash].js.`)
+    }
+    const deferred = /\btype=["']module["']/i.test(attrs) || /\bdefer\b/i.test(attrs) || /\basync\b/i.test(attrs)
+    if (!deferred) {
+      warnings.push(
+        `${prettyFileLine(file, html, match.index ?? 0)}: render-blocking script ${src}\n  hint: Use type="module", defer, or async for head scripts.`,
+      )
+    }
+  }
+
+  return { errors, warnings }
+}
+
 export async function checkEmitContracts(
   distDir: string,
   srcDir: string,
   fail: (m: string) => void,
   warn: (m: string) => void,
+) {
+  const pages = await scanPublicPages(distDir, (file, html) => ({ emitted: inspectEmittedPage(file, html) }))
+  await checkEmittedFiles(distDir, srcDir, fail, warn, pages)
+}
+
+async function checkEmittedFiles(
+  distDir: string,
+  srcDir: string,
+  fail: (m: string) => void,
+  warn: (m: string) => void,
+  pages: { emitted: CheckReport }[],
 ) {
   const stylesDir = join(srcDir, 'styles')
   for (const file of [
@@ -465,44 +528,9 @@ export async function checkEmitContracts(
     )
   }
 
-  for (const file of await collectPublicPages(distDir)) {
-    const html = await readFile(file, 'utf8').catch(() => '')
-    if (!html) continue
-    if (html.includes('/__snz/hmr')) {
-      fail(
-        `${file}: HMR client leaked into production HTML\n  hint: HMR is injected only by the dev server. Rebuild without the dev injector.`,
-      )
-    }
-
-    const stylesheets: string[] = []
-    for (const match of html.matchAll(STYLESHEET_TAG_RE)) {
-      const tag = match[0]
-      if (/\bdata-snz-route-css\b/i.test(tag)) continue
-      if (/\bmedia=["']print["']/i.test(tag)) continue
-      const href = tagAttr(tag, HREF_RE)
-      if (href) stylesheets.push(href)
-    }
-    if (stylesheets.length > 2) {
-      warn(
-        `${file}: ${stylesheets.length} render-blocking stylesheets\n  hint: Keep project CSS and component CSS as the only head stylesheets. Route CSS may use data-snz-route-css.`,
-      )
-    }
-
-    const head = html.match(/<head\b[^>]*>([\s\S]*?)<\/head>/i)?.[1] ?? html
-    for (const match of head.matchAll(SCRIPT_TAG_RE)) {
-      const attrs = match[1] ?? ''
-      const src = tagAttr(attrs, SRC_RE) || tagAttr(match[0], SRC_RE)
-      if (!src) continue
-      if (src === '/router.js') {
-        fail(`${file}: unhashed /router.js\n  hint: The build should emit /assets/js/router.[hash].js.`)
-      }
-      const deferred = /\btype=["']module["']/i.test(attrs) || /\bdefer\b/i.test(attrs) || /\basync\b/i.test(attrs)
-      if (!deferred) {
-        warn(
-          `${prettyFileLine(file, html, match.index ?? 0)}: render-blocking script ${src}\n  hint: Use type="module", defer, or async for head scripts.`,
-        )
-      }
-    }
+  for (const { emitted } of pages) {
+    for (const error of emitted.errors) fail(error)
+    for (const warning of emitted.warnings) warn(warning)
   }
 
   const cssFiles = (await collectFilesByExtension(join(distDir, 'assets', 'css'), '.css'))
@@ -597,36 +625,41 @@ function weakDescription(description: string) {
   return !text || text.length < 50 || /^(\.\.\.|todo|tbd|description|home page\.?|page\.?|coming soon\.?)$/i.test(text)
 }
 
-async function checkRouteSemantics(file: string, fail: (m: string) => void, warn: (m: string) => void) {
-  const html = await readFile(file, 'utf8').catch(() => '')
-  if (!html) return
+function inspectLaunchPage(file: string, html: string) {
+  const errors: string[] = []
+  const warnings: string[] = []
+  if (!html) return { errors, warnings, title: '', desc: '', privateUrl: undefined }
 
   const titleMatches = [...html.matchAll(/<title[^>]*>([\s\S]*?)<\/title>/gi)]
   const titles = titleMatches.map((m) => htmlText(m[1]))
   if (titles.length === 0 || !titles[0])
-    fail(
+    errors.push(
       `${file}: missing page title\n  hint: Add <SEO title="Meaningful title" description="..." /> to the route head.`,
     )
-  if (titles.length > 1) fail(`${file}: multiple page titles\n  hint: Keep one <SEO /> entry per route.`)
+  if (titles.length > 1) errors.push(`${file}: multiple page titles\n  hint: Keep one <SEO /> entry per route.`)
 
   const descMatches = [...html.matchAll(/<meta\s+[^>]*name=["']description["'][^>]*>/gi)]
   const descriptions = descMatches.map((m) => attrValue(m[0], 'content') ?? '')
   if (descriptions.length === 0)
-    fail(`${file}: missing meta description\n  hint: Add <SEO description="Specific 50–160 character summary" />.`)
-  if (descriptions.length > 1) fail(`${file}: multiple meta descriptions\n  hint: Keep one route description.`)
+    errors.push(
+      `${file}: missing meta description\n  hint: Add <SEO description="Specific 50–160 character summary" />.`,
+    )
+  if (descriptions.length > 1) errors.push(`${file}: multiple meta descriptions\n  hint: Keep one route description.`)
   if (descriptions[0] !== undefined && weakDescription(descriptions[0]))
-    warn(`${file}: weak meta description\n  hint: Use a specific 50–160 character summary; do not ship placeholders.`)
+    warnings.push(
+      `${file}: weak meta description\n  hint: Use a specific 50–160 character summary; do not ship placeholders.`,
+    )
 
   const h1Matches = [...html.matchAll(/<h1\b[^>]*>/gi)]
-  if (h1Matches.length === 0) fail(`${file}: missing H1\n  hint: Add one visible <h1> that names the page.`)
+  if (h1Matches.length === 0) errors.push(`${file}: missing H1\n  hint: Add one visible <h1> that names the page.`)
   if (h1Matches.length > 1)
-    fail(`${file}: multiple H1s\n  hint: Keep one primary <h1>; demote section headings to <h2>.`)
+    errors.push(`${file}: multiple H1s\n  hint: Keep one primary <h1>; demote section headings to <h2>.`)
 
   for (const m of html.matchAll(/<img\b([^>]*)>/gi)) {
     const attrs = m[1]
     const alt = attrValue(attrs, 'alt')
     if (alt === undefined)
-      fail(
+      errors.push(
         `${prettyFileLine(file, html, m.index)}: image missing alt\n  hint: Add descriptive alt text, or alt="" for decorative images.`,
       )
   }
@@ -638,13 +671,20 @@ async function checkRouteSemantics(file: string, fail: (m: string) => void, warn
     const title = attrValue(attrs, 'title')?.trim()
     const accessible = aria || text || title
     if (!accessible)
-      fail(
+      errors.push(
         `${prettyFileLine(file, html, m.index)}: link has no accessible name\n  hint: Add visible text or aria-label for icon-only links.`,
       )
     if (/^(click here|read more|learn more|more|here)$/i.test(text) && !aria)
-      warn(
+      warnings.push(
         `${prettyFileLine(file, html, m.index)}: vague link text "${text}"\n  hint: Make link text specific, or add aria-label with context.`,
       )
+  }
+  return {
+    errors,
+    warnings,
+    title: titles[0] ?? '',
+    desc: descriptions[0] ?? '',
+    privateUrl: privateOutputUrl(file, html),
   }
 }
 
@@ -697,17 +737,11 @@ async function checkLaunchSiteConfig(context: BuildContext, fail: (m: string) =>
   }
 }
 
-async function checkPrivateOutputUrls(distDir: string, fail: (m: string) => void) {
-  const files = [...(await collectPublicPages(distDir)), ...(await collectFilesByExtension(distDir, '.json'))]
+function privateOutputUrl(file: string, text: string) {
   const privateUrl = /https?:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0|[^\s"'<>]+\.local\b)/i
-  for (const file of files) {
-    const text = await readFile(file, 'utf8').catch(() => '')
-    const m = text.match(privateUrl)
-    if (m?.index !== undefined)
-      fail(
-        `${prettyFileLine(file, text, m.index)}: private URL in output\n  hint: Replace localhost/private URLs with production URLs before launch.`,
-      )
-  }
+  const match = text.match(privateUrl)
+  if (match?.index !== undefined)
+    return `${prettyFileLine(file, text, match.index)}: private URL in output\n  hint: Replace localhost/private URLs with production URLs before launch.`
 }
 
 async function checkDraftLeakage(context: BuildContext, fail: (m: string) => void) {
@@ -720,17 +754,20 @@ async function checkDraftLeakage(context: BuildContext, fail: (m: string) => voi
   }
 }
 
-async function checkLaunchReadiness(context: BuildContext, fail: (m: string) => void, warn: (m: string) => void) {
+async function checkLaunchReadiness(
+  context: BuildContext,
+  fail: (m: string) => void,
+  warn: (m: string) => void,
+  pages: { file: string; launch?: ReturnType<typeof inspectLaunchPage> }[],
+) {
   await checkLaunchSiteConfig(context, fail)
-  const files = await collectPublicPages(context.distDir)
   const titleOwners = new Map<string, string>()
   const descOwners = new Map<string, string>()
-  for (const file of files) {
-    await checkRouteSemantics(file, fail, warn)
-    const html = await readFile(file, 'utf8').catch(() => '')
-    const title = htmlText(html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] ?? '')
-    const descTag = html.match(/<meta\s+[^>]*name=["']description["'][^>]*>/i)?.[0] ?? ''
-    const desc = attrValue(descTag, 'content') ?? ''
+  for (const { file, launch } of pages) {
+    if (!launch) continue
+    for (const error of launch.errors) fail(error)
+    for (const warning of launch.warnings) warn(warning)
+    const { title, desc } = launch
     if (title) {
       const existing = titleOwners.get(title)
       if (existing && title !== 'Not found')
@@ -746,7 +783,11 @@ async function checkLaunchReadiness(context: BuildContext, fail: (m: string) => 
       else descOwners.set(desc, file)
     }
   }
-  await checkPrivateOutputUrls(context.distDir, fail)
+  for (const { launch } of pages) if (launch?.privateUrl) fail(launch.privateUrl)
+  for (const file of await collectFilesByExtension(context.distDir, '.json')) {
+    const error = privateOutputUrl(file, await readFile(file, 'utf8').catch(() => ''))
+    if (error) fail(error)
+  }
   await checkDraftLeakage(context, fail)
   await checkPostAuthors(context, warn)
 }
@@ -813,7 +854,47 @@ function discoveryRoute(value: unknown, file: string, fail: (m: string) => void)
   return undefined
 }
 
-async function checkDiscoveryArtifacts(context: BuildContext, fail: (m: string) => void) {
+function readDiscoveryHead(html: string) {
+  const links = new Map<string, string[]>()
+  let unlisted = false
+  let markedSlug = ''
+  let modified: string | undefined
+  let title = ''
+  let description = ''
+  new HTMLRewriter()
+    .on('html', {
+      element(el) {
+        markedSlug = decodeEntities(el.getAttribute('data-snz-route') ?? '')
+      },
+    })
+    .on('head title', {
+      text(chunk) {
+        title += chunk.text
+      },
+    })
+    .on('head meta', {
+      element(el) {
+        const content = decodeEntities(el.getAttribute('content') ?? '')
+        if (el.getAttribute('name') === 'description' && !description) description = content
+        if (el.getAttribute('name') === 'robots' && content.split(/[\s,]+/).includes('noindex')) unlisted = true
+        if (el.getAttribute('property') === 'article:modified_time') modified = content
+      },
+    })
+    .on('head link', {
+      element(el) {
+        const key = `${el.getAttribute('rel')}:${el.getAttribute('type') ?? ''}`
+        links.set(key, [...(links.get(key) ?? []), decodeEntities(el.getAttribute('href') ?? '')])
+      },
+    })
+    .transform(html)
+  return { links, unlisted, markedSlug, modified, title, description }
+}
+
+async function checkDiscoveryArtifacts(
+  context: BuildContext,
+  fail: (m: string) => void,
+  pages: { file: string; discovery: ReturnType<typeof readDiscoveryHead> }[],
+) {
   const { distDir, srcDir } = context
   for (const rel of ['llms.txt', 'llms-full.txt', 'site.manifest.json', 'site.jsonld']) {
     if (!(await assetExists(distDir, `/${rel}`))) fail(`missing dist/${rel}`)
@@ -840,51 +921,23 @@ async function checkDiscoveryArtifacts(context: BuildContext, fail: (m: string) 
   const sameText = (value: string) => value.replace(/\s+/g, ' ').trim()
   const sameDate = (a: string | undefined, b: string | undefined) =>
     a === b || (a !== undefined && b !== undefined && Number.isFinite(Date.parse(a)) && Date.parse(a) === Date.parse(b))
-  for (const file of await collectPublicPages(distDir)) {
+  const routesBySlug = Map.groupBy(routes, (route) => route.slug)
+  const entriesByCanonical = Map.groupBy(sitemapEntries, (entry) => entry.canonical)
+  const pageErrors = await mapConcurrent(pages, IO_CONCURRENCY, async ({ file, discovery }) => {
+    const errors: string[] = []
+    const fail = (message: string) => errors.push(message)
     const rel = file.slice(distDir.length + 1).replace(/\\/g, '/')
     const slug = rel === 'index.html' ? 'index' : rel.slice(0, -'/index.html'.length)
-    const html = await readFile(file, 'utf8')
-    const links = new Map<string, string[]>()
-    let unlisted = false
-    let markedSlug = ''
-    let modified: string | undefined
-    let title = ''
-    let description = ''
-    new HTMLRewriter()
-      .on('html', {
-        element(el) {
-          markedSlug = decodeEntities(el.getAttribute('data-snz-route') ?? '')
-        },
-      })
-      .on('head title', {
-        text(chunk) {
-          title += chunk.text
-        },
-      })
-      .on('head meta', {
-        element(el) {
-          const content = decodeEntities(el.getAttribute('content') ?? '')
-          if (el.getAttribute('name') === 'description' && !description) description = content
-          if (el.getAttribute('name') === 'robots' && content.split(/[\s,]+/).includes('noindex')) unlisted = true
-          if (el.getAttribute('property') === 'article:modified_time') modified = content
-        },
-      })
-      .on('head link', {
-        element(el) {
-          const key = `${el.getAttribute('rel')}:${el.getAttribute('type') ?? ''}`
-          links.set(key, [...(links.get(key) ?? []), decodeEntities(el.getAttribute('href') ?? '')])
-        },
-      })
-      .transform(html)
+    const { links, unlisted, markedSlug, modified, title, description } = discovery
     const path = publicPathFromSlug(slug)
     const canonical = absoluteUrl(site.url, path)
     const problem = (message: string) => fail(`${file}: route ${path} ${message}`)
     if (markedSlug !== slug) problem('HTML route identity disagrees with output path')
     if (links.get('canonical:')?.length !== 1 || links.get('canonical:')?.[0] !== canonical)
       problem(`canonical must be ${canonical}`)
-    if (slug === '404' || unlisted) continue
+    if (slug === '404' || unlisted) return errors
     publicSlugs.add(slug)
-    const entries = routes.filter((route) => route.slug === slug)
+    const entries = routesBySlug.get(slug) ?? []
     if (entries.length !== 1) problem('must appear exactly once in site.manifest.json')
     const expectedRepresentations = {
       html: path,
@@ -922,7 +975,7 @@ async function checkDiscoveryArtifacts(context: BuildContext, fail: (m: string) 
           problem(`missing route representation ${expectedRepresentations[key]}`)
       }
     }
-    const listed = sitemapEntries.filter((entry) => entry.canonical === canonical)
+    const listed = entriesByCanonical.get(canonical) ?? []
     if (listed.length !== 1) problem('must appear exactly once in sitemap.xml')
     const lastModified = entries[0]?.lastModified
     if (metadata && !sameDate(lastModified, metadata.lastModified))
@@ -935,7 +988,9 @@ async function checkDiscoveryArtifacts(context: BuildContext, fail: (m: string) 
     const alias = await readFile(join(distDir, expectedRepresentations.markdown.slice(1)), 'utf8').catch(() => null)
     if (markdown === null || alias === null || markdown !== alias)
       problem('same-path Markdown alias differs from routes Markdown')
-  }
+    return errors
+  })
+  for (const errors of pageErrors) for (const error of errors) fail(error)
   for (const route of routes) {
     if (!publicSlugs.has(route.slug)) fail(`site.manifest.json: route ${route.path} is not a public built page`)
   }

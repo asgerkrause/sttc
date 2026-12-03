@@ -165,6 +165,26 @@ describe('built discovery consistency', () => {
     }, 'https://example.com/')
   })
 
+  test('reports duplicate manifest and sitemap entries in public page order', async () => {
+    await fixture(async (dir) => {
+      await alter(dir, 'site.manifest.json', (text) => {
+        const value: unknown = JSON.parse(text)
+        if (typeof value !== 'object' || value === null || !('routes' in value) || !Array.isArray(value.routes))
+          throw new Error('fixture manifest invalid')
+        return JSON.stringify({ ...value, routes: [...value.routes, ...value.routes] })
+      })
+      await alter(dir, 'sitemap.xml', (text) => text.replace(/<url>[\s\S]*?<\/url>/g, (entry) => entry + entry))
+      const report = await check(dir)
+      const duplicates = report.errors.map((error) => error.slice(error.indexOf(': route ') + 2))
+      expect(duplicates).toEqual(
+        ['/café/', '/docs/guide/', '/', '/insights/hello/', '/insights/'].flatMap((route) => [
+          `route ${route} must appear exactly once in site.manifest.json`,
+          `route ${route} must appear exactly once in sitemap.xml`,
+        ]),
+      )
+    })
+  })
+
   const corruptions: Array<{ name: string; file: string; change: (text: string) => string; error: string }> = [
     {
       name: 'document title',
