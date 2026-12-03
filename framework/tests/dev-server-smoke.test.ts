@@ -72,6 +72,21 @@ async function text(url: string) {
   return { response, body: await response.text() }
 }
 
+const hmrScript = /<script src="\/__snz\/hmr\.js" data-build="([^"]+)" defer><\/script>/
+
+async function handshake(base: string, document: string) {
+  const match = document.match(hmrScript)
+  if (!match) throw new Error('Missing HMR build id')
+  const response = await fetch(`${base}/__snz/events?build=${encodeURIComponent(match[1])}`)
+  if (!response.body) throw new Error('Missing HMR event stream')
+  let event = ''
+  for await (const chunk of response.body) {
+    event += new TextDecoder().decode(chunk)
+    if (event.includes('\n\n')) return event
+  }
+  throw new Error('Empty HMR event stream')
+}
+
 async function waitFor(check: () => Promise<boolean>, timeoutMs = 12_000) {
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
@@ -109,18 +124,21 @@ async function makeDevProject() {
 }
 
 describe('dev server smoke', () => {
-  test('rebuilds changed and deleted source files without stale cooldown drops', async () => {
+  test('serves consecutive edits, deletions and recovery on a directory route', async () => {
     const dir = await makeDevProject()
+    const page = join(dir, 'src', 'pages', 'docs.html')
+    await writeFile(page, '<h1>Before rebuild</h1>')
     const base = await startServer('dev.ts', dir)
-    expect((await text(`${base}/`)).body).toContain('Before rebuild')
+    const docs = `${base}/docs/`
+    expect((await text(docs)).body).toContain('Before rebuild')
 
     const publicFile = join(dir, 'src', 'files', 'watch.txt')
     await mkdir(join(publicFile, '..'), { recursive: true })
     await writeFile(publicFile, 'watched file')
     await waitFor(async () => (await text(`${base}/assets/files/watch.txt`)).response.status === 200)
 
-    await writeFile(join(dir, 'src', 'pages', 'index.html'), '<h1>After rebuild</h1>')
-    await waitFor(async () => (await text(`${base}/`)).body.includes('After rebuild'))
+    await writeFile(page, '<h1>After rebuild</h1>')
+    await waitFor(async () => (await text(docs)).body.includes('After rebuild'))
 
     await rm(publicFile)
     await waitFor(async () => (await text(`${base}/assets/files/watch.txt`)).response.status === 404)
@@ -131,13 +149,16 @@ describe('dev server smoke', () => {
     expect(hmr.body).not.toContain('snzBuilding')
 
     // A broken build serves the error page with the HMR client, so the next good build reloads it.
-    await writeFile(join(dir, 'src', 'pages', 'index.html'), "<Missing title='x' />")
-    await waitFor(async () => (await text(`${base}/`)).response.status === 500)
-    const broken = await text(`${base}/`)
-    expect(broken.body).toContain('src/pages/index.html')
-    expect(broken.body).toContain('<script src="/__snz/hmr.js" defer></script>')
-    await writeFile(join(dir, 'src', 'pages', 'index.html'), '<h1>Fixed</h1>')
-    await waitFor(async () => (await text(`${base}/`)).response.status === 200)
+    await writeFile(page, "<Missing title='x' />")
+    await waitFor(async () => (await text(docs)).response.status === 500)
+    const broken = await text(docs)
+    expect(broken.body).toContain('src/pages/docs.html')
+    expect(broken.body).toMatch(hmrScript)
+    await writeFile(page, '<h1>Fixed</h1>')
+    await waitFor(async () => (await text(docs)).body.includes('>Fixed</h1>'))
+    // The error document connects after the repair. A connection from the repaired page stays idle.
+    await waitFor(async () => (await handshake(base, broken.body)).startsWith('event: reload\n'))
+    expect(await handshake(base, (await text(docs)).body)).toStartWith('event: hello\n')
   }, 40_000)
 
   test('serves built pages, refuses traversal, and 404s unknown routes', async () => {
@@ -146,31 +167,28 @@ describe('dev server smoke', () => {
     const home = await text(`${base}/`)
     expect(home.response.status).toBe(200)
     expect(home.body).toContain('<main>')
-    expect(home.body).toContain('<script src="/__snz/hmr.js" defer></script>')
+    expect(home.body).toMatch(hmrScript)
 
     const notFoundPage = await text(`${base}/404/index.html`)
     expect(notFoundPage.response.status).toBe(200)
     expect(notFoundPage.body).toContain('Not found')
-    expect(notFoundPage.body).toContain('<script src="/__snz/hmr.js" defer></script>')
+    expect(notFoundPage.body).toMatch(hmrScript)
 
     expect((await text(`${base}/routes/not-real.html`)).response.status).toBe(404)
 
     for (const url of [`${base}/docs/`, `${base}/docs`]) {
       const docs = await text(url)
       expect(docs.response.status).toBe(200)
-      expect(docs.body).toContain('<script src="/__snz/hmr.js" defer></script>')
-      expect(docs.body).toBe(
-        (await Bun.file(join(process.cwd(), 'dist', 'docs', 'index.html')).text()).replace(
-          '</body>',
-          '<script src="/__snz/hmr.js" defer></script></body>',
-        ),
+      expect(docs.body).toMatch(hmrScript)
+      expect(docs.body.replace(hmrScript, '')).toBe(
+        await Bun.file(join(process.cwd(), 'dist', 'docs', 'index.html')).text(),
       )
     }
 
     const notFound = await text(`${base}/not-real/`)
     expect(notFound.response.status).toBe(404)
     expect(notFound.body).toContain('Not found')
-    expect(notFound.body).toContain('<script src="/__snz/hmr.js" defer></script>')
+    expect(notFound.body).toMatch(hmrScript)
 
     expect((await text(`${base}/..%2Fpackage.json`)).response.status).toBe(404)
     expect((await text(`${base}/assets/..%2F..%2Fpackage.json`)).response.status).toBe(404)
