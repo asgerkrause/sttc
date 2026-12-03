@@ -20,7 +20,7 @@ export async function writeComponentsReadme(
     'Purpose: give agents one deterministic source for project component contracts, slots, variants, schema metadata, and accessibility requirements before editing routes.',
   )
   lines.push('')
-  lines.push('See `framework/docs/framework/components.md` in the framework package for the authoring contract.')
+  lines.push('See the [project instructions](../AGENTS.md) for the component authoring guide.')
   lines.push('')
 
   const names = [...templates.keys()].sort()

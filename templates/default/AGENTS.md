@@ -39,6 +39,10 @@ Use `<SEO title="…" description="…" image="…" />` inside an optional route
 
 ## Components
 
+Before composing a page, read the [component catalog](.snz/components-catalog.md) for this project's attributes, slots, and examples. Run `bun run build` to generate it on a fresh site or refresh it after changing a component.
+
+The [component authoring guide](node_modules/@byak/sttc/framework/docs/framework/components.md) ships with the installed renderer. Project workflows live in [.agents/skills/](.agents/skills/). After upgrading STTC, run `bun run skills sync` to refresh its managed skills.
+
 Declare attrs in the leading comment. Use `{{attr}}`, `{{slot}}`, named slots, `{#if}` / `{:else if}` / `{:else}` (nesting allowed), optional build-time `{#each}`, optional lifecycle `<script>`, optional colocated `<style>`, and optional `@schema` metadata. Attribute values use double quotes; a single-quoted attribute fails the build and names the tag. Behavior required by a component belongs in that component's lifecycle script, not `src/app.ts`. Runtime scripts receive `el` and must return cleanup when they register listeners or active work.
 
 ## Runtime
@@ -57,7 +61,7 @@ Use `.c` containers with optional `sm` or `lg` classes, and `.s` for vertical st
 
 `data-theme` accepts `invert`, `tone`, or `accent` and changes color only. `data-accent` routes semantic accents. Choose the document scheme with `color-scheme` on `:root`. Type, spacing, and radius recipes resolve at `:root` only; local final-role overrides belong on semantic owners. Horizontal flow, wrapping, and alignment belong in bounded project or component CSS. `data-scrub` remains opt-in with a static fallback and reduced-motion support.
 
-Never put a class on `section`. Direct `main > section` elements need meaningful, nonempty, unique IDs. Other IDs need a fragment, relationship, or behavior purpose. Component and route styles remain optional. Use semantic descendants and bounded structure before adding classes. `.btn`, `.crd`, and `.lnk` remain project conventions. Do not invent framework tokens or utility classes.
+Never put a class on `section`. Direct `main > section` elements need meaningful, nonempty, unique IDs. When filling in a scaffolded route, give the starter’s top-level `Section` an ID that describes its topic, such as `<Section id="about-the-studio">`. Other IDs need a fragment, relationship, or behavior purpose. Component and route styles remain optional. Use semantic descendants and bounded structure before adding classes. `.btn`, `.crd`, and `.lnk` remain project conventions. Do not invent framework tokens or utility classes.
 
 Lenis smooth scrolling is optional and self-hosted. Set `"scroll": "lenis"` in `src/site.json` to include it. Set `"scroll": "native"` to exclude its bootstrap, CSS, vendor code, and shell configuration from `dist/`. Reduced-motion users always keep native scrolling.
 
