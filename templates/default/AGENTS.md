@@ -61,7 +61,7 @@ Use `.c` containers with optional `sm` or `lg` classes, and `.s` for vertical st
 
 `data-theme` accepts `invert`, `tone`, or `accent` and changes color only. `data-accent` routes semantic accents. Choose the document scheme with `color-scheme` on `:root`. Type, spacing, and radius recipes resolve at `:root` only; local final-role overrides belong on semantic owners. Horizontal flow, wrapping, and alignment belong in bounded project or component CSS. `data-scrub` remains opt-in with a static fallback and reduced-motion support.
 
-Never put a class on `section`. Direct `main > section` elements need meaningful, nonempty, unique IDs. Other IDs need a fragment, relationship, or behavior purpose. Component and route styles remain optional. Use semantic descendants and bounded structure before adding classes. `.btn`, `.crd`, and `.lnk` remain project conventions. Do not invent framework tokens or utility classes.
+Never put a class on `section`. Direct `main > section` elements need meaningful, nonempty, unique IDs. When filling in a scaffolded route, give the starter’s top-level `Section` an ID that describes its topic, such as `<Section id="about-the-studio">`. Other IDs need a fragment, relationship, or behavior purpose. Component and route styles remain optional. Use semantic descendants and bounded structure before adding classes. `.btn`, `.crd`, and `.lnk` remain project conventions. Do not invent framework tokens or utility classes.
 
 Lenis smooth scrolling is optional and self-hosted. Set `"scroll": "lenis"` in `src/site.json` to include it. Set `"scroll": "native"` to exclude its bootstrap, CSS, vendor code, and shell configuration from `dist/`. Reduced-motion users always keep native scrolling.
 
