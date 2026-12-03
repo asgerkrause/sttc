@@ -26,6 +26,10 @@ describe('bounded build concurrency', () => {
     ).rejects.toThrow('first')
   })
 
+  test('preserves an undefined rejection reason', async () => {
+    await expect(mapConcurrent([0], 1, () => Promise.reject(undefined))).rejects.toBeUndefined()
+  })
+
   test('returns results aligned to input index', async () => {
     const values = await mapConcurrent([10, 20, 30], 2, async (item) => {
       await Bun.sleep(item === 10 ? 4 : 1)
