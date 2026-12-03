@@ -67,8 +67,8 @@ export async function createFixture() {
   }
 }
 
-export async function startPreview(root: string, repo: string) {
-  const child = Bun.spawn([process.execPath, join(repo, 'framework/preview.ts')], {
+export async function startServer(root: string, repo: string, mode: 'preview' | 'dev') {
+  const child = Bun.spawn([process.execPath, join(repo, 'framework', mode + '.ts')], {
     cwd: root,
     env: { ...Bun.env, PORT: '0', HOST: '127.0.0.1' },
     stdout: 'pipe',
@@ -81,12 +81,12 @@ export async function startPreview(root: string, repo: string) {
     let output = ''
     while (true) {
       const chunk = await reader.read()
-      if (chunk.done) throw new Error(`Preview exited before readiness: ${output}`)
+      if (chunk.done) throw new Error(`${mode} exited before readiness: ${output}`)
       output += new TextDecoder().decode(chunk.value)
-      const url = output.match(/preview (http:\/\/[^\s]+)/)?.[1]
+      const url = output.match(/^(?:preview )?(http:\/\/127\.0\.0\.1:\d+)$/m)?.[1]
       if (url) {
         const response = await fetch(url)
-        if (!response.ok) throw new Error(`Preview readiness HTTP ${response.status}`)
+        if (!response.ok) throw new Error(`${mode} readiness HTTP ${response.status}`)
         return {
           url,
           stop: async () => {

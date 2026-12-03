@@ -1,14 +1,15 @@
 import assert from 'node:assert/strict'
 import { chromium } from 'playwright-core'
+import { checkDevReconnect } from '../tests/browser/dev-reconnect'
 import { checkSeeds } from '../tests/browser/seeds'
 import { cases } from '../tests/browser/behavior'
-import { createFixture, startPreview } from '../tests/browser/fixture'
+import { createFixture, startServer } from '../tests/browser/fixture'
 
 assert.ok(process.versions.bun, 'Browser gate must execute in Bun')
 console.log(`Browser gate: Bun ${Bun.version}, executable ${process.execPath}`)
 const fixture = await createFixture()
 try {
-  const preview = await startPreview(fixture.root, fixture.repo)
+  const preview = await startServer(fixture.root, fixture.repo, 'preview')
   try {
     const browser = await chromium.launch()
     console.log(`Chromium ${browser.version()}; one sequential worker, no retries`)
@@ -24,6 +25,8 @@ try {
         }
       }
       if (process.argv.includes('--seeds')) await checkSeeds(browser, preview.url, fixture.root)
+      await checkDevReconnect(browser, fixture.root, fixture.repo)
+      console.log('PASS stale dev error page reloads after repair')
       assert.deepEqual(failures, [], 'browser gate failures')
     } finally {
       await browser.close()
