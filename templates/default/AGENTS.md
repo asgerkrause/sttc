@@ -39,6 +39,10 @@ Use `<SEO title="…" description="…" image="…" />` inside an optional route
 
 ## Components
 
+Before composing a page, read the [component catalog](.snz/components-catalog.md) for this project's attributes, slots, and examples. Run `bun run build` to generate it on a fresh site or refresh it after changing a component.
+
+The [component authoring guide](node_modules/@byak/sttc/framework/docs/framework/components.md) ships with the installed renderer. Project workflows live in [.agents/skills/](.agents/skills/). After upgrading STTC, run `bun run skills sync` to refresh its managed skills.
+
 Declare attrs in the leading comment. Use `{{attr}}`, `{{slot}}`, named slots, `{#if}` / `{:else if}` / `{:else}` (nesting allowed), optional build-time `{#each}`, optional lifecycle `<script>`, optional colocated `<style>`, and optional `@schema` metadata. Attribute values use double quotes; a single-quoted attribute fails the build and names the tag. Behavior required by a component belongs in that component's lifecycle script, not `src/app.ts`. Runtime scripts receive `el` and must return cleanup when they register listeners or active work.
 
 ## Runtime
