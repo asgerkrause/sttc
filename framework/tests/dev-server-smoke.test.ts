@@ -109,18 +109,21 @@ async function makeDevProject() {
 }
 
 describe('dev server smoke', () => {
-  test('rebuilds changed and deleted source files without stale cooldown drops', async () => {
+  test('serves consecutive edits, deletions and recovery on a directory route', async () => {
     const dir = await makeDevProject()
+    const page = join(dir, 'src', 'pages', 'docs.html')
+    await writeFile(page, '<h1>Before rebuild</h1>')
     const base = await startServer('dev.ts', dir)
-    expect((await text(`${base}/`)).body).toContain('Before rebuild')
+    const docs = `${base}/docs/`
+    expect((await text(docs)).body).toContain('Before rebuild')
 
     const publicFile = join(dir, 'src', 'files', 'watch.txt')
     await mkdir(join(publicFile, '..'), { recursive: true })
     await writeFile(publicFile, 'watched file')
     await waitFor(async () => (await text(`${base}/assets/files/watch.txt`)).response.status === 200)
 
-    await writeFile(join(dir, 'src', 'pages', 'index.html'), '<h1>After rebuild</h1>')
-    await waitFor(async () => (await text(`${base}/`)).body.includes('After rebuild'))
+    await writeFile(page, '<h1>After rebuild</h1>')
+    await waitFor(async () => (await text(docs)).body.includes('After rebuild'))
 
     await rm(publicFile)
     await waitFor(async () => (await text(`${base}/assets/files/watch.txt`)).response.status === 404)
@@ -131,13 +134,13 @@ describe('dev server smoke', () => {
     expect(hmr.body).not.toContain('snzBuilding')
 
     // A broken build serves the error page with the HMR client, so the next good build reloads it.
-    await writeFile(join(dir, 'src', 'pages', 'index.html'), "<Missing title='x' />")
-    await waitFor(async () => (await text(`${base}/`)).response.status === 500)
-    const broken = await text(`${base}/`)
-    expect(broken.body).toContain('src/pages/index.html')
+    await writeFile(page, "<Missing title='x' />")
+    await waitFor(async () => (await text(docs)).response.status === 500)
+    const broken = await text(docs)
+    expect(broken.body).toContain('src/pages/docs.html')
     expect(broken.body).toContain('<script src="/__snz/hmr.js" defer></script>')
-    await writeFile(join(dir, 'src', 'pages', 'index.html'), '<h1>Fixed</h1>')
-    await waitFor(async () => (await text(`${base}/`)).response.status === 200)
+    await writeFile(page, '<h1>Fixed</h1>')
+    await waitFor(async () => (await text(docs)).body.includes('>Fixed</h1>'))
   }, 40_000)
 
   test('serves built pages, refuses traversal, and 404s unknown routes', async () => {

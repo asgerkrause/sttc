@@ -12,12 +12,8 @@ const preferredPort = Number(process.env.PORT ?? 3000)
 const hostname = process.env.HOST ?? '127.0.0.1'
 
 let building = false
-let dirty = false // event arrived while we were building or absorbing — needs a build after the window
-let buildCooldownUntil = 0
-// macOS FSEvents fires many events per save. Content stamps reject read/duplicate echoes; genuine
-// events during ECHO_ABSORB_MS are delayed until the current burst settles, never dropped.
-const ECHO_ABSORB_MS = 2000
-const DEBOUNCE_MS = 300
+let dirty = false // A save during a build needs one follow-up build.
+const DEBOUNCE_MS = 50
 
 // SSE clients listening for build events
 const sseClients = new Set<ReadableStreamDefaultController>()
@@ -46,7 +42,6 @@ async function runBuild() {
   })
   const code = await proc.exited
   building = false
-  buildCooldownUntil = Date.now() + ECHO_ABSORB_MS
   if (code !== 0) {
     console.error('Build failed')
     broadcast('build-error')
@@ -67,11 +62,8 @@ function scheduleBuild() {
     dirty = true
     return
   }
-  // Do not drop genuine saves during the post-build absorb window. Content stamps filter read
-  // echoes; a real event is queued for the earliest safe rebuild instead.
   clearTimeout(debounceTimer)
-  const delay = Math.max(DEBOUNCE_MS, buildCooldownUntil - Date.now())
-  debounceTimer = setTimeout(() => runBuild(), delay)
+  debounceTimer = setTimeout(() => runBuild(), DEBOUNCE_MS)
 }
 
 function shouldIgnoreWatch(filename: string | null) {
