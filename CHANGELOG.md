@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.2
+
+- Require Bun 1.4.4 or newer. Framework verification now runs Bun formatting and Oxlint before typechecking and tests.
+- Read each public page's HTML once during output checks, including launch checks. Concurrent build work preserves the original rejection reason.
+- Shorten the delay between saving and reloading in development. A tab displaying a build error now recovers if it reconnects after the fix.
+- Point starter authors and agents to the installed authoring guide and generated component catalog.
+
 ## 0.3.1
 
 - Emit `<meta name="generator" content="STTC">` on every route, so technology detectors can identify STTC-built sites. Projects see the tag after they update the package and rebuild.
