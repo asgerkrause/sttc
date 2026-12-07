@@ -182,7 +182,7 @@ describe('launch doctor gate', () => {
     expect(result.stderr).toContain("src/pages/index.html: launch title is the starter's placeholder")
   })
 
-  test('fails only when a draft post is emitted to dist', async () => {
+  async function makeDraftProject() {
     const dir = await makeProject(`<head>
   <SEO title="Home" description="Launch fixture home page with specific helpful description for visitors." />
 </head>
@@ -195,17 +195,63 @@ describe('launch doctor gate', () => {
       join(dir, 'content', 'posts', 'secret.md'),
       '---\ntitle: Secret\ndescription: Unpublished draft.\ndate: 2026-05-01\ndraft: true\n---\nSecret draft.',
     )
+    return dir
+  }
+
+  test('fails only when a draft post is emitted to dist', async () => {
+    const dir = await makeDraftProject()
 
     const clean = await runDoctorLaunch(dir)
+    expect(clean.code).toBe(0)
     expect(clean.stderr).not.toContain('draft content emitted')
 
-    const leaked = join(dir, 'dist', 'insights', 'secret', 'index.html')
-    await mkdir(join(leaked, '..'), { recursive: true })
-    await writeFile(leaked, '<h1>Secret</h1>')
+    await mkdir(join(dir, 'dist', 'insights', 'secret'), { recursive: true })
+    await mkdir(join(dir, 'dist', 'routes', 'insights'), { recursive: true })
+    await writeFile(join(dir, 'dist', 'insights', 'secret', 'index.html'), '<h1>Secret</h1>')
+    await writeFile(join(dir, 'dist', 'routes', 'insights', 'secret.json'), '{}')
     const result = await runCli(dir, 'check', '--launch', '--skip-build')
 
     expect(result.code).not.toBe(0)
     expect(result.stderr).toContain('content/posts/secret.md: draft content emitted to dist/insights/secret/index.html')
+    expect(result.stderr).toContain(
+      'content/posts/secret.md: draft content emitted to dist/routes/insights/secret.json',
+    )
+  })
+
+  test('ignores a draft whose slug a published page owns', async () => {
+    const dir = await makeDraftProject()
+    await mkdir(join(dir, 'src', 'pages', 'insights'), { recursive: true })
+    await writeFile(
+      join(dir, 'src', 'pages', 'insights', 'secret.html'),
+      `<head>
+  <SEO title="Published secret" description="A published page that owns the same slug as an unpublished draft post." />
+</head>
+<h1>Published secret</h1>
+`,
+    )
+
+    const result = await runDoctorLaunch(dir)
+
+    expect(result.code).toBe(0)
+    expect(result.stderr).not.toContain('draft content emitted')
+  })
+
+  test('keeps author warnings when a draft duplicates a published slug', async () => {
+    const dir = await makeDraftProject()
+    await writeFile(join(dir, 'src', 'templates', 'posts-index.html'), '<h1>Insights</h1>')
+    await writeFile(
+      join(dir, 'content', 'posts', 'hello.md'),
+      '---\ntitle: Hello\ndescription: Published post without an author.\ndate: 2026-05-01\n---\nHello.',
+    )
+    await writeFile(
+      join(dir, 'content', 'posts', 'hello-v2.md'),
+      '---\ntitle: Hello again\ndescription: Draft rewrite.\ndate: 2026-05-02\nslug: hello\ndraft: true\n---\nHello again.',
+    )
+
+    const result = await runDoctorLaunch(dir)
+
+    expect(result.stderr).toContain('content/posts/hello.md: public post has no author')
+    expect(result.stderr).toContain('draft leak check skipped')
   })
 
   test('fails on missing OG master', async () => {

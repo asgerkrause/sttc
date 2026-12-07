@@ -757,9 +757,25 @@ function privateOutputUrl(file: string, text: string) {
     return `${prettyFileLine(file, text, match.index)}: private URL in output\n  hint: Replace localhost/private URLs with production URLs before launch.`
 }
 
-async function checkDraftLeakage(context: BuildContext, content: ContentRoute[], fail: (m: string) => void) {
+// Production builds skip drafts, so a draft's output in dist means it leaked, unless a published
+// page or content route owns that same slug.
+async function checkDraftLeakage(
+  context: BuildContext,
+  published: ContentRoute[],
+  fail: (m: string) => void,
+  warn: (m: string) => void,
+) {
+  let content: ContentRoute[]
+  try {
+    content = await compileContentFrom({ rootDir: context.rootDir, srcDir: context.srcDir, includeDrafts: true })
+  } catch (err) {
+    warn(`draft leak check skipped: ${err instanceof Error ? err.message : String(err)}`)
+    return
+  }
+  const owned = new Set(published.map((route) => route.slug))
+  for (const route of await discoverSourceRoutes({ srcDir: context.srcDir })) owned.add(route.slug)
   for (const route of content) {
-    if (!route.draft) continue
+    if (!route.draft || owned.has(route.slug)) continue
     const outputs = [
       `${publicPathFromSlug(route.slug)}index.html`,
       publicMarkdownPathFromSlug(route.slug),
@@ -809,13 +825,13 @@ async function checkLaunchReadiness(
     const error = privateOutputUrl(file, await readFile(file, 'utf8').catch(() => ''))
     if (error) fail(error)
   }
-  const content = await compileContentFrom({
+  const published = await compileContentFrom({
     rootDir: context.rootDir,
     srcDir: context.srcDir,
-    includeDrafts: true,
+    includeDrafts: false,
   }).catch(() => [])
-  await checkDraftLeakage(context, content, fail)
-  checkPostAuthors(content, warn)
+  await checkDraftLeakage(context, published, fail, warn)
+  checkPostAuthors(published, warn)
 }
 
 function checkPostAuthors(content: ContentRoute[], warn: (m: string) => void) {
