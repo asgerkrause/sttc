@@ -31,7 +31,7 @@ export function projectPaths(projectRoot = root) {
   }
 }
 
-async function exists(path: string) {
+export async function exists(path: string) {
   return stat(path)
     .then(() => true)
     .catch(() => false)
