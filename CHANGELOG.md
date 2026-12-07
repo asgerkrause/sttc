@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.3
 
 - `--launch` now fails when a draft's HTML, Markdown, or route JSON is in `dist`, unless a published page owns that slug. The previous draft check never ran during a production launch check and never inspected output.
 - Remove the undocumented, unused exports `compileContent` from `framework/build/content.ts`, `componentsDir` and `pagesDir` from `framework/build/paths.ts`, and `slugFromRouteFile` from `framework/runtime/lib/paths.js`. Use `compileContentFrom`, `projectPaths()`, and `slugFromPath` instead.

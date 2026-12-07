@@ -1,6 +1,6 @@
 {
   "name": "@byak/sttc",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "description": "HTML-first static site renderer for Bun with build-time components, responsive images, and built-in SEO and discovery output.",
   "type": "module",
   "license": "MIT",
