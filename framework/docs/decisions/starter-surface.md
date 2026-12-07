@@ -29,7 +29,7 @@ The dogfood site keeps `layers/fonts.css` with the SNZ faces; it is the studio's
 
 ## Dogfood site (2026-09, #20)
 
-This repo's `src/` carries only the components its pages use: the seven starter components, with the dogfood `Header` adding navigation data and a sticky-header `<style>`. The extra components that lived there (`Accordion`, `Badge`, `Button`, `Card`, `FAQ`, `Link`, `Split`, `Statement`) were unused by any page and did not ship to created sites; they were deleted rather than maintained. A component library, if one comes, is #13.
+This repo's `src/` carries only the components its pages use: `Header`, `Footer`, `Section`, and `Logo`, with the dogfood `Header` adding navigation data and a sticky-header `<style>`. The starter's `Image`, `Video`, and `Grid` live in `templates/default/` only (2026-12: removed from the dogfood because no page used them). The extra components that lived there (`Accordion`, `Badge`, `Button`, `Card`, `FAQ`, `Link`, `Split`, `Statement`) were unused by any page and did not ship to created sites; they were deleted rather than maintained. A component library, if one comes, is #13.
 
 Dogfood `src/styles/` matches that pin except these brand overrides:
 

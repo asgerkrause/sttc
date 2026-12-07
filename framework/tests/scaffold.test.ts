@@ -164,14 +164,20 @@ describe('create template surface', () => {
   })
 
   test('Section and Grid preserve inputs while rendering Craft v3 hooks', async () => {
-    for (const root of [repoRoot, join(repoRoot, 'templates', 'default')]) {
+    const templateRoot = join(repoRoot, 'templates', 'default')
+    // The dogfood carries Section but not Grid; the starter carries both.
+    for (const root of [repoRoot, templateRoot]) {
+      const withGrid = root === templateRoot
       const { templates, schemas } = await prepareComponents(join(root, 'src', 'components'), root)
       const composer = createComposer(templates, schemas, () => ({}))
+      const grids = withGrid
+        ? '<Grid>Default grid</Grid><Grid cols="3-2" x="2-1" y="2-1" order="f-a-l">Nested grid</Grid>'
+        : '<p>Large</p>'
       const html = await composer.prepareRouteSource(
         `
 <Section id="default" label="Overview"><p>Default</p></Section>
 <Section id="small" c="sm"><p>Small</p></Section>
-<Section id="large" c="lg"><Grid>Default grid</Grid><Grid cols="3-2" x="2-1" y="2-1" order="f-a-l">Nested grid</Grid></Section>`,
+<Section id="large" c="lg">${grids}</Section>`,
         {
           slug: 'example',
           fileHint: 'src/pages/example.html',
@@ -181,9 +187,11 @@ describe('create template surface', () => {
       expect(html).toContain('<div class="c"><p>Default</p></div>')
       expect(html).toContain('<div class="c sm"><p>Small</p></div>')
       expect(html).toContain('<div class="c lg">')
-      expect(html).toContain('<div g>Default grid</div>')
-      expect(html).toContain('<div g="3-2" c="2-1" r="2-1" o="f-a-l">Nested grid</div>')
-      expect(html).not.toMatch(/\s[xy]=/)
+      if (withGrid) {
+        expect(html).toContain('<div g>Default grid</div>')
+        expect(html).toContain('<div g="3-2" c="2-1" r="2-1" o="f-a-l">Nested grid</div>')
+        expect(html).not.toMatch(/\s[xy]=/)
+      }
     }
   })
 

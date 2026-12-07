@@ -7,7 +7,10 @@ import { writeComponentsReadme } from '../build/docs'
 
 async function generatedCatalog() {
   const dir = await mkdtemp(join(tmpdir(), 'sttc-catalog-'))
-  const { templates, schemas } = await prepareComponents('src/components')
+  // The starter owns the full component contract set; the dogfood carries only what its pages use.
+  const { templates, schemas } = await prepareComponents(
+    join(import.meta.dir, '..', '..', 'templates', 'default', 'src', 'components'),
+  )
   await writeComponentsReadme(dir, templates, schemas)
   return {
     text: await readFile(join(dir, '.snz/components-catalog.md'), 'utf8'),
