@@ -7,7 +7,6 @@
 - Remove the unused `framework/build.ts` entry shim. Use `bun run build` or `sttc build`.
 - Treat `framework/build/` as internal; the `sttc` CLI is the supported interface. Remove fields nothing reads (`build()` results drop `context` and `appJsFile`, content routes drop `routeFile`, route CSS assets drop `layer`), the `PACKAGE_NAME`/`PACKAGE_VERSION` aliases, the markdown `headingIds` option, and `outFileFromSlug`. Exports used only inside their own file are no longer exported.
 - Remove the undocumented `SNZ_WATCH_DEBUG` dev logging and the leftover `src/routes` image scan from before `src/pages`.
-- Record the current `tokens.css` hash in the dogfood and starter `crft-manifest.json`.
 
 ## 0.3.2
 

@@ -341,6 +341,10 @@ async function upsertPagesCollection(collectionName: string, label: string) {
   const block = pagesCollectionBlock(collectionName, label)
   const itemPattern = pagesCollectionPattern(collectionName)
   if (itemPattern.test(current)) {
+    if (!force) {
+      console.error(`collection "${collectionName}" already exists in ${path} (pass --force to replace)`)
+      process.exit(2)
+    }
     await writeFile(path, current.replace(itemPattern, `\n${block.trimEnd()}`))
     console.log(`updated ${path}`)
     return
