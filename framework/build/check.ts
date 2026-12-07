@@ -1084,9 +1084,9 @@ if (import.meta.main) {
 }
 
 // Used by the build pipeline as the final step.
-export async function failOnReport(report: CheckReport, throwOnError = true, logger: BuildLogger = console) {
+export async function failOnReport(report: CheckReport, logger: BuildLogger = console) {
   for (const w of report.warnings) logger.warn(`warn: ${w}`)
-  if (report.errors.length && throwOnError) {
+  if (report.errors.length) {
     throw new BuildError(`Strict checks failed (${report.errors.length}):\n  - ${report.errors.join('\n  - ')}`, {
       hint: 'Fix the listed issues. --allow-broken-links skips only the broken route and link checks.',
     })

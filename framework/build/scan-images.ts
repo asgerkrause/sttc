@@ -105,7 +105,6 @@ export async function scanImageEncodeOptions(
   const shell = await readIfExists(join(srcDir, 'shell.html'))
   if (shell) scanHtml(shell, 'src/shell.html', map)
 
-  await scanHtmlDir(join(srcDir, 'routes'), 'src/routes', map)
   await scanHtmlDir(join(srcDir, 'pages'), 'src/pages', map)
   await scanHtmlDir(componentsDir, 'src/components', map)
 

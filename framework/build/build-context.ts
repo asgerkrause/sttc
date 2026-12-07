@@ -1,6 +1,6 @@
 import { projectPaths, root } from './paths'
 
-export type BuildFlags = {
+type BuildFlags = {
   allowBrokenLinks: boolean
   launch: boolean
 }
@@ -23,11 +23,9 @@ export type BuildContextOptions = {
 }
 
 export type BuildResult = {
-  context: BuildContext
   timings: Record<string, number>
   totalMs: number
   routes: string[]
-  appJsFile: string
 }
 
 export function createBuildContext(options: BuildContextOptions = {}): BuildContext {

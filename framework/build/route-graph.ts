@@ -5,7 +5,7 @@ import { BuildError } from './errors'
 
 type RouteComposer = Pick<Composer, 'prepareRoute'>
 
-export type RouteKind = 'static' | 'content' | 'generated'
+type RouteKind = 'static' | 'content' | 'generated'
 
 export type RouteOwner = {
   slug: string

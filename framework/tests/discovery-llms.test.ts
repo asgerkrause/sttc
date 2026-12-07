@@ -37,7 +37,6 @@ function page(slug: string, title: string, description: string): RouteRecord {
 function postContent(slug: string, data: Record<string, string> = {}): ContentRoute {
   return {
     slug,
-    routeFile: `${slug}.html`,
     body: '',
     source: 'content/posts/hello.md',
     data: { title: 'Hello', description: 'Post page.', ...data },
@@ -69,7 +68,6 @@ describe('discovery markdown aliases and llms.txt', () => {
           page('insights/hello', 'Hello', 'Post page.'),
         ],
         componentSchemas: new Map(),
-        componentUseCounts: new Map(),
         contentByslug: new Map(),
       })
 
@@ -128,7 +126,6 @@ describe('discovery markdown aliases and llms.txt', () => {
           page('insights/hello', 'Hello', 'Post page.'),
         ],
         componentSchemas: new Map(),
-        componentUseCounts: new Map(),
         contentByslug: new Map([['insights/hello', postContent('insights/hello')]]),
       })
 
@@ -161,7 +158,6 @@ describe('discovery markdown aliases and llms.txt', () => {
           },
           routes: [page('index', 'Home', 'Home page.')],
           componentSchemas: new Map(),
-          componentUseCounts: new Map(),
           contentByslug: new Map(),
         })
         throw new Error('expected BuildError')
@@ -184,7 +180,6 @@ describe('discovery markdown aliases and llms.txt', () => {
         },
         routes: [page('index', 'Home', 'Home page.')],
         componentSchemas: new Map(),
-        componentUseCounts: new Map(),
         contentByslug: new Map(),
       })
 

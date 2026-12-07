@@ -118,7 +118,6 @@ describe('route graph', () => {
 describe('generated post indexes', () => {
   const post: ContentRoute = {
     slug: 'blog/hello/entry',
-    routeFile: 'blog/hello/entry.html',
     body: '',
     source: 'content/posts/hello.md',
     data: { title: 'Hello', date: '2026-05-26', description: 'Post' },

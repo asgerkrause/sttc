@@ -167,7 +167,6 @@ describe('AEO/GEO site facts', () => {
       new Map(),
       {
         slug: 'insights/hello',
-        routeFile: 'insights/hello.html',
         body: '',
         source: 'content/posts/hello.md',
         data: { title: 'Hello', date: '2026-05-26', description: 'Post page.' },
@@ -204,7 +203,6 @@ describe('AEO/GEO site facts', () => {
           },
         ],
         componentSchemas: new Map(),
-        componentUseCounts: new Map(),
         contentByslug: new Map(),
       })
 
@@ -249,7 +247,6 @@ describe('AEO/GEO site facts', () => {
           },
         ],
         componentSchemas: new Map(),
-        componentUseCounts: new Map(),
         contentByslug: new Map(),
       })
 
@@ -278,13 +275,11 @@ describe('AEO/GEO site facts', () => {
           },
         ],
         componentSchemas: new Map(),
-        componentUseCounts: new Map(),
         contentByslug: new Map([
           [
             'insights/hello',
             {
               slug: 'insights/hello',
-              routeFile: 'insights/hello.html',
               body: '',
               source: 'content/posts/hello.md',
               data: { title: 'Hello', date: '2026-05-26', dateModified: '2026-05-28', description: 'Post page.' },
@@ -353,7 +348,6 @@ describe('AEO/GEO site facts', () => {
         },
         routes: [],
         componentSchemas: new Map(),
-        componentUseCounts: new Map(),
         contentByslug: new Map(),
       })
 
@@ -365,7 +359,6 @@ describe('AEO/GEO site facts', () => {
       expect(llms).toContain('- Same-as: https://github.com/example')
       expect(llms).toContain('- Contact: hello@example.com')
       expect(manifest.site.contact.email).toBe('hello@example.com')
-      await expect(stat(join(distDir, '.well-known', 'ai-plugin.json'))).rejects.toThrow()
     })
   })
 })

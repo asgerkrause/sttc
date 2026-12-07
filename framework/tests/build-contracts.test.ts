@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'fs/promises'
 import { join } from 'path'
 import { tmpdir } from 'os'
 import { createComposer } from '../build/compose'
-import { buildYear, outFileFromSlug, slugFromPageRel, sourceDateEpoch } from '../build/source-files'
+import { buildYear, slugFromPageRel, sourceDateEpoch } from '../build/source-files'
 import { slugify } from '../build/markdown'
 import { BuildError } from '../build/errors'
 import {
@@ -40,12 +40,6 @@ describe('build path contracts', () => {
     expect(slugFromPageRel('about.html')).toBe('about')
     expect(slugFromPageRel('blog/index.html')).toBe('blog')
     expect(slugFromPageRel('work/case.html')).toBe('work/case')
-  })
-
-  test('keeps output route file contract under dist/routes', () => {
-    expect(outFileFromSlug('index')).toBe('index.html')
-    expect(outFileFromSlug('blog')).toBe('blog.html')
-    expect(outFileFromSlug('work/case')).toBe('work/case.html')
   })
 
   test('keeps public path and router slug contract aligned', () => {

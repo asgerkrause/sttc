@@ -120,7 +120,6 @@ describe('front-matter slug override', () => {
 
       const [route] = await compileContentFrom({ rootDir: dir })
       expect(route?.slug).toBe('insights/short-name')
-      expect(route?.routeFile).toBe('insights/short-name.html')
       expect(route?.body).toContain('<p>short-name</p>')
     })
   })

@@ -112,11 +112,7 @@ function onWatch(watchRoot: string) {
   return async (_event: string, filename: string | null) => {
     if (shouldIgnoreWatch(filename)) return
     const abs = filename ? join(watchRoot, filename) : null
-    if (abs && !(await looksLikeRealChange(abs))) {
-      if (process.env.SNZ_WATCH_DEBUG) console.log(`[watch-skip] ${filename} (atime-only)`)
-      return
-    }
-    if (process.env.SNZ_WATCH_DEBUG) console.log(`[watch] ${_event} ${filename}`)
+    if (abs && !(await looksLikeRealChange(abs))) return
     if (watchRoot === root || watchRoot === src) void ensureManagedWatchTrees()
     scheduleBuild()
   }

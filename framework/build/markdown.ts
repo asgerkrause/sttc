@@ -17,7 +17,6 @@ const SAFE_HTML_RE = /^<\/?(?:br|hr|sup|sub|small|mark|kbd|abbr|cite|span)\s*\/?
 
 export type MarkdownOptions = {
   file?: string
-  headingIds?: boolean
 }
 
 function esc(s: string) {
@@ -125,7 +124,6 @@ function inline(src: string, opts: MarkdownOptions, fullSource: string): string 
 
 type Block = {
   kind: 'heading' | 'p' | 'ul' | 'ol' | 'pre' | 'quote' | 'hr' | 'html' | 'table'
-  depth?: number
   content: string
 }
 
@@ -182,8 +180,7 @@ function tokenize(src: string, opts: MarkdownOptions): Block[] {
     if (heading) {
       const depth = heading[1].length
       const content = inline(heading[2].trim(), opts, src)
-      const id = opts.headingIds === false ? '' : ` id="${slugify(stripTags(content))}"`
-      blocks.push({ kind: 'heading', depth, content: `<h${depth}${id}>${content}</h${depth}>` })
+      blocks.push({ kind: 'heading', content: `<h${depth} id="${slugify(stripTags(content))}">${content}</h${depth}>` })
       i++
       continue
     }
@@ -266,10 +263,7 @@ function tokenize(src: string, opts: MarkdownOptions): Block[] {
 export function render(src: string, opts: MarkdownOptions = {}): string {
   assertNoUnsafeHtml(src, opts)
   return tokenize(src, opts)
-    .map((b) => {
-      if (b.kind === 'heading') return b.content
-      return b.content
-    })
+    .map((b) => b.content)
     .join('\n')
 }
 

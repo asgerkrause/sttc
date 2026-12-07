@@ -373,7 +373,7 @@ export async function build(options: BuildOptions = {}): Promise<BuildResult> {
       launch: context.flags.launch,
       validatedBuildInputs: true,
     })
-    await failOnReport(report, true, logger)
+    await failOnReport(report, logger)
     result.timings.check = Math.round(performance.now() - t)
     result.totalMs = Math.round(performance.now() - totalStarted)
     if (process.argv.includes('--profile')) {
@@ -385,7 +385,7 @@ export async function build(options: BuildOptions = {}): Promise<BuildResult> {
     } else {
       logger.log(`built ${result.routes.length} routes in ${result.totalMs}ms`)
     }
-    return { ...result, context }
+    return result
   } catch (err) {
     if (backupDir) await restorePublishedDist(context, backupDir)
     throw err
@@ -579,7 +579,6 @@ async function buildInto(context: BuildContext, logger: BuildLogger): Promise<Bu
     site,
     routes: routeRecords,
     componentSchemas: schemas,
-    componentUseCounts,
     contentByslug,
     routeExtrasBySlug,
   })
@@ -602,11 +601,9 @@ async function buildInto(context: BuildContext, logger: BuildLogger): Promise<Bu
   const total = Math.round(performance.now() - t0)
 
   return {
-    context,
     timings: { ...timings },
     totalMs: total,
     routes: routeGraph.slugs(),
-    appJsFile,
   }
 }
 

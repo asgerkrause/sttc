@@ -1,6 +1,6 @@
 // Agent-readable discovery projections, driven by RouteRecord after each route is composed.
 
-import { mkdir, rm, writeFile } from 'fs/promises'
+import { mkdir, writeFile } from 'fs/promises'
 import { join } from 'path'
 import {
   absoluteUrl,
@@ -116,7 +116,6 @@ export type DiscoveryInput = {
   site: SiteConfig
   routes: RouteRecord[]
   componentSchemas: Map<string, ComponentSchema>
-  componentUseCounts: Map<string, number>
   contentByslug: Map<string, ContentRoute>
   routeExtrasBySlug?: Map<string, RouteSchemaExtras>
 }
@@ -244,7 +243,6 @@ function llmsRouteLink(site: SiteConfig, route: { slug: string; title: string; d
 
 export async function writeDiscovery(distDir: string, input: DiscoveryInput) {
   const { site, routes, componentSchemas, contentByslug, routeExtrasBySlug } = input
-  await rm(join(distDir, '.well-known', 'ai-plugin.json'), { force: true })
   const enrichedRoutes = routes.map((record) => ({
     ...record,
     ...(routeExtrasBySlug?.get(record.slug) ??
