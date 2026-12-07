@@ -757,14 +757,10 @@ function privateOutputUrl(file: string, text: string) {
     return `${prettyFileLine(file, text, match.index)}: private URL in output\n  hint: Replace localhost/private URLs with production URLs before launch.`
 }
 
-// Production builds skip drafts, so a draft's output in dist means it leaked, unless a published
-// page or content route owns that same slug.
-async function checkDraftLeakage(
-  context: BuildContext,
-  published: ContentRoute[],
-  fail: (m: string) => void,
-  warn: (m: string) => void,
-) {
+// Production builds skip drafts, so a draft's output in dist means it leaked, unless a source page
+// owns that same slug. A draft that duplicates a published content slug fails the draft compile,
+// and an SNZ_DEV build would fail the same way, so that case is reported as skipped.
+async function checkDraftLeakage(context: BuildContext, fail: (m: string) => void, warn: (m: string) => void) {
   let content: ContentRoute[]
   try {
     content = await compileContentFrom({ rootDir: context.rootDir, srcDir: context.srcDir, includeDrafts: true })
@@ -772,8 +768,7 @@ async function checkDraftLeakage(
     warn(`draft leak check skipped: ${err instanceof Error ? err.message : String(err)}`)
     return
   }
-  const owned = new Set(published.map((route) => route.slug))
-  for (const route of await discoverSourceRoutes({ srcDir: context.srcDir })) owned.add(route.slug)
+  const owned = new Set((await discoverSourceRoutes({ srcDir: context.srcDir })).map((route) => route.slug))
   for (const route of content) {
     if (!route.draft || owned.has(route.slug)) continue
     const outputs = [
@@ -830,7 +825,7 @@ async function checkLaunchReadiness(
     srcDir: context.srcDir,
     includeDrafts: false,
   }).catch(() => [])
-  await checkDraftLeakage(context, published, fail, warn)
+  await checkDraftLeakage(context, fail, warn)
   checkPostAuthors(published, warn)
 }
 
