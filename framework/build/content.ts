@@ -6,7 +6,7 @@ import { readdir, readFile, stat } from 'fs/promises'
 import { join } from 'path'
 import { BuildError, lineOf } from './errors'
 import { fmString, fmStringArray, parseFrontMatter, render as renderMarkdown, slugify } from './markdown'
-import { root, src } from './paths'
+import { root } from './paths'
 import { escapeHtml } from './html'
 import { IO_CONCURRENCY, mapConcurrent } from './concurrency'
 import { html as safeHtml, renderTemplate, type TemplateContext, type TemplateValue } from './template-directives'
@@ -505,8 +505,4 @@ export async function compileContentFrom(
     }
   }
   return out
-}
-
-export async function compileContent(): Promise<ContentRoute[]> {
-  return compileContentFrom({ rootDir: root, srcDir: src })
 }

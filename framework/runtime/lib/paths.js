@@ -17,10 +17,6 @@ export function isAssetPath(path) {
   return path.startsWith('/assets/') || path.startsWith('/lib/') || path === '/router.js' || /\.[a-z0-9]+$/i.test(path)
 }
 
-export function slugFromRouteFile(filename) {
-  return filename.replace(/\.html$/, '')
-}
-
 export function publicPathFromSlug(slug) {
   if (slug === 'index') return '/'
   return `/${slug}/`

@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- `--launch` now fails when a draft post was emitted to `dist`. The previous draft check never ran during a production launch check and never inspected output. Launch checks also compile content once instead of twice.
+- Remove the undocumented, unused exports `compileContent` from `framework/build/content.ts`, `componentsDir` and `pagesDir` from `framework/build/paths.ts`, and `slugFromRouteFile` from `framework/runtime/lib/paths.js`. Use `compileContentFrom`, `projectPaths()`, and `slugFromPath` instead.
+- Remove the unused `framework/build.ts` entry shim. Use `bun run build` or `sttc build`.
+
 ## 0.3.2
 
 - Require Bun 1.4.4 or newer. Framework verification now runs Bun formatting and Oxlint before typechecking and tests.

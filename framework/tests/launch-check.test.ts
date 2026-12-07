@@ -182,6 +182,32 @@ describe('launch doctor gate', () => {
     expect(result.stderr).toContain("src/pages/index.html: launch title is the starter's placeholder")
   })
 
+  test('fails only when a draft post is emitted to dist', async () => {
+    const dir = await makeProject(`<head>
+  <SEO title="Home" description="Launch fixture home page with specific helpful description for visitors." />
+</head>
+<h1>Launch fixture</h1>
+`)
+    await mkdir(join(dir, 'src', 'templates'), { recursive: true })
+    await mkdir(join(dir, 'content', 'posts'), { recursive: true })
+    await writeFile(join(dir, 'src', 'templates', 'post.html'), '<h1>{{title}}</h1>{{body}}')
+    await writeFile(
+      join(dir, 'content', 'posts', 'secret.md'),
+      '---\ntitle: Secret\ndescription: Unpublished draft.\ndate: 2026-05-01\ndraft: true\n---\nSecret draft.',
+    )
+
+    const clean = await runDoctorLaunch(dir)
+    expect(clean.stderr).not.toContain('draft content emitted')
+
+    const leaked = join(dir, 'dist', 'insights', 'secret', 'index.html')
+    await mkdir(join(leaked, '..'), { recursive: true })
+    await writeFile(leaked, '<h1>Secret</h1>')
+    const result = await runCli(dir, 'check', '--launch', '--skip-build')
+
+    expect(result.code).not.toBe(0)
+    expect(result.stderr).toContain('content/posts/secret.md: draft content emitted to dist/insights/secret/index.html')
+  })
+
   test('fails on missing OG master', async () => {
     const dir = await makeProject(`<head>
   <SEO title="Home" description="Launch fixture home page with specific helpful description for visitors." />

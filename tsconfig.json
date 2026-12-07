@@ -21,7 +21,6 @@
   },
   "include": [
     "framework/**/*.ts",
-    "src/**/*.ts",
-    "packages/**/*.ts"
+    "src/**/*.ts"
   ]
 }
