@@ -2,11 +2,11 @@
 // `posts` is an ordinary collection with defaults (content/posts, src/templates/post.html,
 // /insights/{slug}/); content/collections.json may override its route and template or add more.
 
-import { readdir, readFile, stat } from 'fs/promises'
+import { readdir, readFile } from 'fs/promises'
 import { join } from 'path'
 import { BuildError, lineOf } from './errors'
 import { fmString, fmStringArray, parseFrontMatter, render as renderMarkdown, slugify } from './markdown'
-import { root } from './paths'
+import { exists, root } from './paths'
 import { escapeHtml } from './html'
 import { IO_CONCURRENCY, mapConcurrent } from './concurrency'
 import { html as safeHtml, renderTemplate, type TemplateContext, type TemplateValue } from './template-directives'
@@ -62,15 +62,6 @@ export function isoDate(value: string | undefined) {
   if (!value) return undefined
   const parsed = new Date(value)
   return Number.isFinite(parsed.valueOf()) ? parsed.toISOString() : undefined
-}
-
-async function exists(p: string) {
-  try {
-    await stat(p)
-    return true
-  } catch {
-    return false
-  }
 }
 
 async function markdownFiles(dir: string) {

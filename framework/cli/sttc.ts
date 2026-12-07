@@ -1,7 +1,8 @@
 #!/usr/bin/env bun
 
 import { spawn } from 'bun'
-import { mkdir, readdir, stat } from 'fs/promises'
+import { mkdir, readdir } from 'fs/promises'
+import { exists } from '../build/paths'
 import { basename, join, resolve, sep } from 'path'
 
 const frameworkRoot = join(import.meta.dir, '..')
@@ -33,15 +34,6 @@ async function run(command: string[]) {
     env: process.env,
   })
   process.exit(await proc.exited)
-}
-
-async function exists(path: string) {
-  try {
-    await stat(path)
-    return true
-  } catch {
-    return false
-  }
 }
 
 function packageName(name: string) {

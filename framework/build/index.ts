@@ -39,7 +39,7 @@ import {
   scanImageEncodeOptions,
   type ImageEncodeOptions,
 } from './scan-images'
-import { sourceAppFile, sourceRouterFile, sourceStylesDir, sourceStylesFile } from './paths'
+import { exists, sourceAppFile, sourceRouterFile, sourceStylesDir, sourceStylesFile } from './paths'
 import {
   absoluteUrl,
   buildSchemaGraph,
@@ -247,15 +247,6 @@ async function writeStaticRoutes(
 export type BuildOptions = BuildContextOptions & {
   logger?: BuildLogger
   context?: BuildContext
-}
-
-async function exists(path: string) {
-  try {
-    await stat(path)
-    return true
-  } catch {
-    return false
-  }
 }
 
 async function acquireBuildLock(context: BuildContext) {

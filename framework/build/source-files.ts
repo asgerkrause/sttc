@@ -1,6 +1,5 @@
-import { stat } from 'fs/promises'
 import { join } from 'path'
-import { src } from './paths'
+import { exists, src } from './paths'
 import { BuildError } from './errors'
 
 export type SourceRoute = {
@@ -8,15 +7,6 @@ export type SourceRoute = {
   sourcePath: string
   sourceRel: string
   outFile: string
-}
-
-async function exists(path: string) {
-  try {
-    await stat(path)
-    return true
-  } catch {
-    return false
-  }
 }
 
 export function sourceDateEpoch(value = process.env.SOURCE_DATE_EPOCH) {

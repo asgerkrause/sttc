@@ -6,9 +6,9 @@
 //
 // Writes the minimum viable shape for each. Refuses to overwrite without --force.
 
-import { mkdir, stat, writeFile } from 'fs/promises'
+import { mkdir, writeFile } from 'fs/promises'
 import { join } from 'path'
-import { root } from './paths'
+import { exists, root } from './paths'
 
 type Kind = 'component' | 'route' | 'post' | 'page' | 'cms' | 'collection'
 const args = process.argv.slice(2)
@@ -37,15 +37,6 @@ if (!['component', 'route', 'post', 'cms', 'collection'].includes(kind)) usage()
 if (kind !== 'cms' && !name) usage()
 
 const requiredName = name ?? ''
-
-async function exists(p: string) {
-  try {
-    await stat(p)
-    return true
-  } catch {
-    return false
-  }
-}
 
 async function writeIfMissing(path: string, content: string) {
   if ((await exists(path)) && !force) {
