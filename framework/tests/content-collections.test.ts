@@ -39,9 +39,7 @@ describe('custom content collections', () => {
       await rm(join(dir, 'content', 'pages', 'about.md'))
 
       const routes = await compileContentFrom({ rootDir: dir, includeDrafts: false })
-      expect(routes.map((route) => [route.collection, route.slug, route.routeFile])).toEqual([
-        ['posts', 'insights/hello-world', 'insights/hello-world.html'],
-      ])
+      expect(routes.map((route) => [route.collection, route.slug])).toEqual([['posts', 'insights/hello-world']])
     })
   })
 
@@ -212,7 +210,6 @@ describe('custom content collections', () => {
       const project = routes[0]
 
       expect(project.slug).toBe('work/acme')
-      expect(project.routeFile).toBe('work/acme.html')
       expect(project.source).toBe('content/projects/acme.md')
       expect(project.collection).toBe('projects')
       expect(project.body).toContain('data-collection="projects"')
@@ -526,13 +523,11 @@ describe('custom content collections', () => {
           },
         ],
         componentSchemas: new Map(),
-        componentUseCounts: new Map(),
         contentByslug: new Map([
           [
             'work/acme',
             {
               slug: 'work/acme',
-              routeFile: 'work/acme.html',
               body: '',
               source: 'content/projects/acme.md',
               data: { title: 'Acme' },

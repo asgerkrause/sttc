@@ -18,7 +18,7 @@ const FIT = { fit: 'inside' as const, withoutEnlargement: true }
 const HUGE_DIMENSION = 4000
 const DEFAULT_MEDIA_INPUT = 'src/images'
 
-export type ImageVariant = { file: string; width: number }
+type ImageVariant = { file: string; width: number }
 export type ImageMeta = { width: number; height: number; sizes?: number[]; variants?: ImageVariant[] }
 export type ImageSourceRoot = { dir: string; label: string }
 
@@ -90,7 +90,7 @@ export function parsePagesCmsMediaOutputs(yaml: string): string[] {
   return parsePagesCmsMediaField(yaml, 'output')
 }
 
-export async function pagesCmsMediaInputs(projectRoot = process.cwd()): Promise<string[]> {
+async function pagesCmsMediaInputs(projectRoot = process.cwd()): Promise<string[]> {
   const path = join(projectRoot, '.pages.yml')
   if (!(await Bun.file(path).exists())) return [DEFAULT_MEDIA_INPUT]
   const inputs = parsePagesCmsMediaInputs(await readFile(path, 'utf8'))

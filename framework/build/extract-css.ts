@@ -12,7 +12,7 @@ const IMPORT_RE = /@import\s+(?:url\(\s*)?(?:"([^"]+)"|'([^']+)'|([^;\s)]+))\s*\
 const URL_RE = /url\(\s*(['"]?)([^'")]+)\1\s*\)/gi
 
 export type CssBlock = { source: string; css: string }
-export type RouteCssAsset = { href: string; filename: string; layer: string }
+export type RouteCssAsset = { href: string; filename: string }
 export type ProjectCssAsset = { filename: string; fontPreloads: string[] }
 
 const COMPONENTS_LAYER = 'snz.components'
@@ -267,7 +267,7 @@ export async function bundleRouteCss(
   const routesDir = join(distCssDir, 'routes')
   await mkdir(routesDir, { recursive: true })
   await writeFile(join(routesDir, filename), minified)
-  return { href: `/assets/css/routes/${filename}`, filename, layer }
+  return { href: `/assets/css/routes/${filename}`, filename }
 }
 
 export function routeCssLink(asset: RouteCssAsset) {

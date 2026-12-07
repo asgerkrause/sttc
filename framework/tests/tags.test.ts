@@ -85,7 +85,6 @@ describe('component tag parser', () => {
     }
     const post: ContentRoute = {
       slug: 'insights/post',
-      routeFile: 'insights/post.html',
       body: '',
       source: 'content/posts/post.md',
       data: { title: 'Post', date: '2026-06-18', description: 'Desc' },

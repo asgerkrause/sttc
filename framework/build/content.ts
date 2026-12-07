@@ -11,7 +11,7 @@ import { escapeHtml } from './html'
 import { IO_CONCURRENCY, mapConcurrent } from './concurrency'
 import { html as safeHtml, renderTemplate, type TemplateContext, type TemplateValue } from './template-directives'
 
-export type ContentFieldConfig = {
+type ContentFieldConfig = {
   name: string
   type?: string
   required?: boolean
@@ -30,9 +30,7 @@ export type ContentCollectionConfig = {
 
 export type ContentRoute = {
   slug: string
-  /** Path under dist/routes/ for the resulting .html, e.g. "insights/intro.html" */
-  routeFile: string
-  /** Final HTML body (with <head> SEO and composed components stripped — same shape as src/routes files). */
+  /** Final HTML body (with <head> SEO and composed components stripped — same shape as src/pages files). */
   body: string
   /** Source path (for error messages). */
   source: string
@@ -428,10 +426,8 @@ async function compileFile(
     )
   }
 
-  const routeFile = `${slug}.html`
   return {
     slug,
-    routeFile,
     body: composed,
     source: sourceRel,
     data: flat,

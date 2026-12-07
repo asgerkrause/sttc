@@ -298,10 +298,6 @@ async function writeCollectionConfig(collectionName: string, label: string, temp
   const index = config.collections.findIndex(
     (item) => item && typeof item === 'object' && (item as { name?: unknown }).name === collectionName,
   )
-  if (index !== -1 && !force) {
-    console.error(`collection "${collectionName}" already exists in ${path} (pass --force to replace)`)
-    process.exit(2)
-  }
   if (index === -1) config.collections.push(entry)
   else config.collections[index] = entry
 
@@ -395,9 +391,7 @@ if (kind === 'cms') {
 `
   await writeIfMissing(join(root, 'src', 'components', `${requiredName}.html`), html)
   if (demo) {
-    const stylesPath = (await exists(join(root, 'src', 'pages', 'styles.html')))
-      ? join(root, 'src', 'pages', 'styles.html')
-      : join(root, 'src', 'routes', 'styles.html')
+    const stylesPath = join(root, 'src', 'pages', 'styles.html')
     if (await exists(stylesPath)) {
       const cur = await Bun.file(stylesPath).text()
       const id = `${requiredName.toLowerCase()}-demo-section`

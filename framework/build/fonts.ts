@@ -34,7 +34,7 @@ export function fontPreloadsFromCss(css: string) {
   return [...new Set(hrefs)]
 }
 
-export async function collectStyleFonts(stylesDir: string) {
+async function collectStyleFonts(stylesDir: string) {
   const allowed: string[] = []
   const forbidden: string[] = []
   try {

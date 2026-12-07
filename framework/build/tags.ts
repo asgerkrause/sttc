@@ -7,7 +7,7 @@ import { buildErrorAt, BuildError, lineOf } from './errors'
 // `<Component attr="value" flag />` — PascalCase only. The tag is matched loosely (anything up to
 // `>`, quotes respected) so a malformed attribute list is an error, not silently passed through.
 const LOOSE_ATTRS = '((?:"[^"]*"|[^>"])*?)(/?)'
-export const COMPONENT_OPEN_RE = new RegExp(`<([A-Z][A-Za-z0-9]*)\\b${LOOSE_ATTRS}>`, 'g')
+const COMPONENT_OPEN_RE = new RegExp(`<([A-Z][A-Za-z0-9]*)\\b${LOOSE_ATTRS}>`, 'g')
 const STRICT_ATTRS_RE = /^(?:\s+[\w-]+(?:="[^"]*")?)*\s*$/
 const ATTR_PAIR_RE = /([\w-]+)(?:="([^"]*)")?/g
 

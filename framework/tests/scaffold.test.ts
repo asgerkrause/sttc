@@ -92,6 +92,18 @@ describe('collection scaffold', () => {
       await rm(dir, { recursive: true, force: true })
     }
   })
+
+  test('refuses a collection whose name matches a default PagesCMS entry without --force', async () => {
+    const dir = await tempProject()
+    try {
+      const result = await runScaffold(['collection', 'brand'], dir)
+      expect(result.code).toBe(2)
+      expect(result.stderr).toContain('collection "brand" already exists')
+      expect(await readFile(join(dir, '.pages.yml'), 'utf8')).not.toContain('path: content/brand')
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
 })
 
 describe('create template surface', () => {

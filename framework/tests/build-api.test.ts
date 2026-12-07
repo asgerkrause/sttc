@@ -141,12 +141,16 @@ describe('build API spine', () => {
       )
       await writeFile(join(dir, 'src', 'pages', 'index.html'), '<h1>Context fixture</h1><Used />')
 
-      const result = await build({ context: createBuildContext({ rootDir: dir }) })
+      await build({ context: createBuildContext({ rootDir: dir }) })
       const cssFiles = (await (await import('fs/promises')).readdir(join(dir, 'dist', 'assets', 'css'))).filter(
         (file) => /^components\..+\.css$/.test(file),
       )
       const css = await readFile(join(dir, 'dist', 'assets', 'css', cssFiles[0]!), 'utf8')
-      const app = await readFile(join(dir, 'dist', 'assets', 'js', result.appJsFile), 'utf8')
+      const appFiles = (await (await import('fs/promises')).readdir(join(dir, 'dist', 'assets', 'js'))).filter((file) =>
+        /^app\.[a-f0-9]+\.js$/.test(file),
+      )
+      expect(appFiles).toHaveLength(1)
+      const app = await readFile(join(dir, 'dist', 'assets', 'js', appFiles[0] ?? ''), 'utf8')
       const html = await readFile(join(dir, 'dist', 'index.html'), 'utf8')
 
       expect(cssFiles).toHaveLength(1)

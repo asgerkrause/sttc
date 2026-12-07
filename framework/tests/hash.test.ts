@@ -38,7 +38,6 @@ describe('asset hashing', () => {
       const asset = await bundleRouteCss('work/case', ['.hero { color: red; }'], dir)
       expect(asset?.filename).toMatch(/^work-case\.[a-f0-9]{8}\.css$/)
       expect(asset?.href).toMatch(/^\/assets\/css\/routes\/work-case\.[a-f0-9]{8}\.css$/)
-      expect(asset?.layer).toBe('snz.pages.work-case')
       expect(routeCssLayer('404')).toBe('snz.pages.r-404')
       const css = await readFile(join(dir, 'routes', asset!.filename), 'utf8')
       expect(css).toContain('@layer snz.pages.work-case {')

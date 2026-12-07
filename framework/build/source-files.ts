@@ -6,7 +6,6 @@ export type SourceRoute = {
   slug: string
   sourcePath: string
   sourceRel: string
-  outFile: string
 }
 
 export function sourceDateEpoch(value = process.env.SOURCE_DATE_EPOCH) {
@@ -35,10 +34,6 @@ export function slugFromPageRel(relPath: string) {
   return clean.replace(/\/index$/i, '')
 }
 
-export function outFileFromSlug(slug: string) {
-  return `${slug}.html`
-}
-
 async function scanHtml(dir: string) {
   if (!(await exists(dir))) return []
   const glob = new Bun.Glob('**/*.html')
@@ -55,7 +50,6 @@ export async function discoverSourceRoutes(options: { srcDir?: string } = {}): P
       slug,
       sourcePath: join(sourcePagesDir, rel),
       sourceRel: `src/pages/${rel}`,
-      outFile: outFileFromSlug(slug),
     }
   })
   return routes.sort((a, b) => a.slug.localeCompare(b.slug))
