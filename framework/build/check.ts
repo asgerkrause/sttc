@@ -6,7 +6,7 @@ import { basename, join, sep } from 'path'
 import { packageRoot, root } from './paths'
 import { discoverSourceRoutes } from './source-files'
 import { BuildError, lineOf, diagnostic, printJsonResult } from './errors'
-import { compileContentFrom, loadCustomContentCollections } from './content'
+import { compileContentFrom, loadCustomContentCollections, type ContentRoute } from './content'
 import {
   assertUniqueImageNames,
   imageSourceRoots,
@@ -757,13 +757,32 @@ function privateOutputUrl(file: string, text: string) {
     return `${prettyFileLine(file, text, match.index)}: private URL in output\n  hint: Replace localhost/private URLs with production URLs before launch.`
 }
 
-async function checkDraftLeakage(context: BuildContext, fail: (m: string) => void) {
-  const content = await compileContentFrom({ rootDir: context.rootDir, srcDir: context.srcDir }).catch(() => [])
+// Production builds skip drafts, so a draft's output in dist means it leaked, unless a source page
+// owns that same slug. A draft that duplicates a published content slug fails the draft compile,
+// and an SNZ_DEV build would fail the same way, so that case is reported as skipped.
+async function checkDraftLeakage(context: BuildContext, fail: (m: string) => void, warn: (m: string) => void) {
+  let content: ContentRoute[]
+  try {
+    content = await compileContentFrom({ rootDir: context.rootDir, srcDir: context.srcDir, includeDrafts: true })
+  } catch (err) {
+    warn(`draft leak check skipped: ${err instanceof Error ? err.message : String(err)}`)
+    return
+  }
+  const owned = new Set((await discoverSourceRoutes({ srcDir: context.srcDir })).map((route) => route.slug))
   for (const route of content) {
-    if (route.draft)
+    if (!route.draft || owned.has(route.slug)) continue
+    const outputs = [
+      `${publicPathFromSlug(route.slug)}index.html`,
+      publicMarkdownPathFromSlug(route.slug),
+      routeMarkdownPathFromSlug(route.slug),
+      routeJsonPathFromSlug(route.slug),
+    ]
+    for (const output of outputs) {
+      if (!(await Bun.file(join(context.distDir, output)).exists())) continue
       fail(
-        `${route.source}: draft content included in production build\n  hint: Draft content must not emit during launch checks.`,
+        `${route.source}: draft content emitted to dist${output}\n  hint: Rebuild without SNZ_DEV, or set draft: false to publish it.`,
       )
+    }
   }
 }
 
@@ -801,12 +820,16 @@ async function checkLaunchReadiness(
     const error = privateOutputUrl(file, await readFile(file, 'utf8').catch(() => ''))
     if (error) fail(error)
   }
-  await checkDraftLeakage(context, fail)
-  await checkPostAuthors(context, warn)
+  const published = await compileContentFrom({
+    rootDir: context.rootDir,
+    srcDir: context.srcDir,
+    includeDrafts: false,
+  }).catch(() => [])
+  await checkDraftLeakage(context, fail, warn)
+  checkPostAuthors(published, warn)
 }
 
-async function checkPostAuthors(context: BuildContext, warn: (m: string) => void) {
-  const content = await compileContentFrom({ rootDir: context.rootDir, srcDir: context.srcDir }).catch(() => [])
+function checkPostAuthors(content: ContentRoute[], warn: (m: string) => void) {
   for (const route of content) {
     if (route.collection !== 'posts' || route.draft) continue
     if (route.data.author?.trim()) continue

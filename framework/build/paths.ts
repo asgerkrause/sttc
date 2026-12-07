@@ -7,9 +7,6 @@ export const root = process.cwd()
 export const src = join(root, 'src')
 export const dist = join(root, 'dist')
 
-export const componentsDir = join(src, 'components')
-export const pagesDir = join(src, 'pages')
-
 const packageRuntimeDir = join(packageRoot, 'runtime')
 
 export function projectPaths(projectRoot = root) {
