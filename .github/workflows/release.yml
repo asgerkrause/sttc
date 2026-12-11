@@ -28,6 +28,7 @@ jobs:
           test "v$version" = "$GITHUB_REF_NAME"
           case "$version" in *-*) echo "Prerelease versions are not published to latest"; exit 1;; esac
           git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+          grep -qx "## $version" CHANGELOG.md || { echo "CHANGELOG.md has no '## $version' section"; exit 1; }
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
@@ -58,6 +59,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Setup Node
         uses: actions/setup-node@v4
@@ -69,14 +72,18 @@ jobs:
       - name: Update npm
         run: npm install -g npm@11.21.2
 
+      # Re-runs skip work that already succeeded.
       - name: Publish
-        run: npm publish
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          npm view "@byak/sttc@$version" version >/dev/null 2>&1 || npm publish
 
       - name: GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           version="${GITHUB_REF_NAME#v}"
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 && exit 0
           awk -v h="## $version" '$0==h{f=1;next} /^## /{f=0} f' CHANGELOG.md > notes.md
           test -s notes.md
           gh release create "$GITHUB_REF_NAME" --title "STTC $version" --notes-file notes.md --latest
