@@ -1,5 +1,5 @@
 import { decodeEntities } from './html'
-import { htmlTokens, readAttr } from './tags'
+import { htmlTokens, readAttr, readAttrs, type HtmlToken } from './tags'
 
 const BLOCK_TAGS = new Set([
   'address',
@@ -73,6 +73,26 @@ const IMPLIED_END = new Map(
   ),
 )
 
+// A value that ends inside a tag: a component printed quotes of its own there, as in `srcdoc="<b class="x">W</b>"`.
+const CUT_VALUE_RE = /<[a-z][^<>]*=\s*$/i
+const MARKUP = `<(?:[^a-z/]|/?[a-z](?:[^"'<>]|"[^"]*"|'[^']*')*>)`
+const MARKUP_VALUE = `"(?:[^"<]|${MARKUP})*"|'(?:[^'<]|${MARKUP})*'`
+const MARKUP_VALUE_RE = new RegExp(MARKUP_VALUE, 'gi')
+const MARKUP_TAG_RE = new RegExp(`(?:[^"'>]|${MARKUP_VALUE})*>`, 'iy')
+
+/** The attributes and end of a tag. Markup in an attribute stays part of it, also when its quotes cut the value short. */
+function readTag(html: string, { kind, name, attrs, index, end }: HtmlToken) {
+  if (kind !== 'open' || !attrs.includes('<')) return { attrs, end }
+  if (![...readAttrs(attrs)].some(([, value]) => CUT_VALUE_RE.test(value))) return { attrs, end }
+  MARKUP_TAG_RE.lastIndex = index + 1 + name.length
+  const tag = MARKUP_TAG_RE.exec(html)?.[0]
+  if (!tag) return { attrs, end }
+  return {
+    attrs: tag.slice(0, -1).replace(MARKUP_VALUE_RE, (value) => (value.includes('<') ? '""' : value)),
+    end: MARKUP_TAG_RE.lastIndex,
+  }
+}
+
 function parse(html: string) {
   const root: Element = { name: '', attrs: '', children: [], closed: true }
   const open = [root]
@@ -91,10 +111,11 @@ function parse(html: string) {
     open.length = depth
   }
   for (const token of htmlTokens(html)) {
-    if (token.kind === 'broken') continue
+    if (token.kind === 'broken' || token.index < at) continue
     const name = token.name.toLowerCase()
     if (token.index > at) add(html.slice(at, token.index))
-    at = token.end
+    const { attrs, end: tagEnd } = readTag(html, token)
+    at = tagEnd
     if (token.kind === 'open') {
       const implied = IMPLIED_END.get(name)
       if (implied) {
@@ -103,7 +124,7 @@ function parse(html: string) {
         if (implied.ends.includes(open[depth]?.name ?? '')) end(depth)
       }
       const empty = VOID_TAGS.has(name)
-      const element: Element = { name, attrs: token.attrs, children: [], closed: empty }
+      const element: Element = { name, attrs, children: [], closed: empty }
       add(element)
       if (!empty && !token.selfClosing) open.push(element)
     } else if (token.kind === 'close') {
