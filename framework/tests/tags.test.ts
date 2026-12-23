@@ -177,6 +177,15 @@ describe('component tag parser', () => {
     expect(process.cpuUsage(started).user / 1000).toBeLessThan(1500)
   })
 
+  test('leaves out only plain tags that are not wanted', () => {
+    const html =
+      '<head><title>a</title></head><!-- c --><p><h1>b</h1><a href="/">c</a><Card /><textarea></p></textarea>'
+    const names = [...htmlTokens(html, 0, /^h1$/)].map(({ kind, name }) => `${kind} ${name}`.trim())
+    expect(names.join()).toBe(
+      'open head,open title,close title,close head,comment,open h1,close h1,open a,open Card,open textarea,close textarea',
+    )
+  })
+
   test('reads a self-closed SVG style and literal markup in a text element', () => {
     for (const inert of [
       '<svg><style/></svg><style>a{}</style>',

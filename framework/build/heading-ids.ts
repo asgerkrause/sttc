@@ -2,11 +2,15 @@
 
 import { BuildError } from './errors'
 import { slugify, stripTags } from './markdown'
-import { htmlTokens, readAttr } from './tags'
+import { htmlTokens, readAttr, type HtmlToken } from './tags'
+
+// Headings, and what their text or place depends on. Comments have no name.
+const RELEVANT_NAME_RE = /^(?:|svg|script|style|h[1-6])$/i
 
 export function ensureHeadingIds(html: string, fileHint: string): string {
   const used = new Set<string>()
-  const tokens = [...htmlTokens(html)]
+  const tokens: HtmlToken[] = []
+  for (const token of htmlTokens(html, 0, RELEVANT_NAME_RE)) if (RELEVANT_NAME_RE.test(token.name)) tokens.push(token)
   let out = ''
   let cursor = 0
   let svgDepth = 0

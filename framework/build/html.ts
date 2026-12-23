@@ -184,7 +184,7 @@ export function extractHtmlMetadata(html: string) {
   const links = new Set<string>()
   const schemas = new Set<string>()
 
-  new HTMLRewriter()
+  const rewriter = new HTMLRewriter()
     .on('title', {
       // The head title comes first. A later one names an inline SVG.
       element() {
@@ -199,12 +199,6 @@ export function extractHtmlMetadata(html: string) {
         if (!description) description = el.getAttribute('content') ?? ''
       },
     })
-    .on('[itemtype]', {
-      element(el) {
-        const type = schemaTypeName(el.getAttribute('itemtype'))
-        if (type) schemas.add(type)
-      },
-    })
     .on('a[href]', {
       element(el) {
         const href = decodeEntities(el.getAttribute('href') ?? '')
@@ -213,7 +207,16 @@ export function extractHtmlMetadata(html: string) {
         if (path) links.add(path)
       },
     })
-    .transform(html)
+
+  // Few pages have one, and matching this selector is slow.
+  if (/itemtype/i.test(html))
+    rewriter.on('[itemtype]', {
+      element(el) {
+        const type = schemaTypeName(el.getAttribute('itemtype'))
+        if (type) schemas.add(type)
+      },
+    })
+  rewriter.transform(html)
 
   return {
     title: decodeEntities(title).trim(),

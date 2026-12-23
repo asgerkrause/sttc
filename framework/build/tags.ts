@@ -7,7 +7,7 @@ import { dropLines, lineMark } from './marks'
 
 const COMMENT = '<!--(?:-?>|[\\s\\S]*?(?:--!?>|$))'
 // A quote opens a value only after `=`; a quote that never closes leaves the tag unmatched.
-const ATTRS = `(?:[^>=]|=(?!\\s*["'])|=\\s*"[^"]*"|=\\s*'[^']*')*`
+const ATTRS = `[^>=]*(?:=(?:(?!\\s*["'])|\\s*"[^"]*"|\\s*'[^']*')[^>=]*)*`
 // The last two parts match the start of a tag that ends nowhere, or only after a component inside it.
 const HTML_TOKEN_RE = new RegExp(
   `${COMMENT}|<!\\[CDATA\\[|<(/?)([A-Za-z][^\\s/<>]*)(?=[\\s/>])(${ATTRS})>|<([A-Z][A-Za-z0-9]*)|<(/?)([a-z][^\\s/<>]*)(?=[\\s/])`,
@@ -24,20 +24,10 @@ const INERT_OR_COMPONENT_RE = new RegExp(
 const RAW_NAME_RE = /^(?!Script$|Style$)(?i:script|style)$/
 const TEXT_NAME_RE = /^(?![A-Z]\w*[a-z])(?i:textarea|iframe|xmp|noembed|noframes)$/
 // Names that change how the text after them is read.
-const STATEFUL_NAMES = new Set([
-  'head',
-  'body',
-  'svg',
-  'title',
-  'script',
-  'style',
-  'textarea',
-  'iframe',
-  'xmp',
-  'noembed',
-  'noframes',
-])
+const STATEFUL_RE = /^(?:head|body|svg|title|script|style|textarea|iframe|xmp|noembed|noframes)$/
 const ATTR_RE = /([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>][^\s>]*)))?/g
+// Its own copy, because a loop that stops early leaves a position behind.
+const READ_ATTR_RE = new RegExp(ATTR_RE)
 
 // A single quote, the rest of a tag, and more markup.
 const VALUE_END_RE = /'(?:\s+[\w-]+(?:=[^\s>"']*)?)*\s*\/?>[^<]*</
@@ -80,10 +70,11 @@ export type HtmlToken = {
  * The tags of an HTML source in order. Markup inside comments, scripts, and styles is never reported as a
  * tag. Inside attribute values, CDATA, <textarea>, the page <title>, and other text-only elements only component
  * tags are, so `srcdoc="<Card />"` expands. With `inText`, plain tags in text-only elements and CDATA are too.
+ * With `wanted`, a tag without attributes may be left out when its name does not match.
  */
-export function* htmlTokens(html: string, from = 0, inText = false): Generator<HtmlToken> {
+export function* htmlTokens(html: string, from = 0, wanted?: RegExp, inText = false): Generator<HtmlToken> {
   const textTokens = (to: number) =>
-    inText ? htmlTokens(html.slice(0, to), pos, inText) : componentTags(html.slice(0, to), pos, to)
+    inText ? htmlTokens(html.slice(0, to), pos, wanted, inText) : componentTags(html.slice(0, to), pos, to)
   const unclosed = new Set<string>()
   let inHead = false
   let svgDepth = 0
@@ -92,12 +83,13 @@ export function* htmlTokens(html: string, from = 0, inText = false): Generator<H
   while (true) {
     const index = html.indexOf('<', pos)
     if (index < 0) return
-    const kind = html[index + 1] === '/' ? 'close' : 'open'
+    const kind = html.charCodeAt(index + 1) === 47 ? 'close' : 'open'
     const nameAt = index + (kind === 'close' ? 2 : 1)
     const plain = plainTagName(html, nameAt)
-    if (plain && !STATEFUL_NAMES.has(plain)) {
+    if (plain && !STATEFUL_RE.test(plain)) {
       pos = nameAt + plain.length + 1
-      yield { kind, name: plain, attrs: '', selfClosing: false, body: '', index, end: pos }
+      if (!wanted || wanted.test(plain))
+        yield { kind, name: plain, attrs: '', selfClosing: false, body: '', index, end: pos }
       continue
     }
     HTML_TOKEN_RE.lastIndex = index
@@ -112,7 +104,9 @@ export function* htmlTokens(html: string, from = 0, inText = false): Generator<H
       continue
     }
     let token = tagToken(m)
-    if (token.kind === 'comment' || token.kind === 'broken') {
+    const name = token.name.toLowerCase()
+    const plainTag = !m[6] && /^[a-z]/.test(token.name) && !STATEFUL_RE.test(name) && !token.attrs.includes('<')
+    if (token.kind === 'comment' || token.kind === 'broken' || plainTag) {
       yield token
       continue
     }
@@ -130,7 +124,6 @@ export function* htmlTokens(html: string, from = 0, inText = false): Generator<H
       token = { ...token, ...tag }
       pos = token.end
     }
-    const name = token.name.toLowerCase()
     if (token.name === 'head' || token.name === 'body') inHead = token.name === 'head' && token.kind === 'open'
     if (token.name === 'svg' && !token.selfClosing) {
       svgDepth = Math.max(0, svgDepth + (token.kind === 'open' ? 1 : -1))
@@ -207,7 +200,7 @@ function plainTagName(html: string, from: number) {
   let to = from
   for (let c = html.charCodeAt(to); (c >= 97 && c <= 122) || (to > from && c >= 48 && c <= 57); c = html.charCodeAt(to))
     to++
-  return html[to] === '>' ? html.slice(from, to) : ''
+  return html.charCodeAt(to) === 62 ? html.slice(from, to) : ''
 }
 
 /** The component tags after `open` up to its own close tag; none when it is never closed. */
@@ -329,7 +322,8 @@ export function* readAttrs(attrs: string): Generator<[name: string, value: strin
 
 /** Source text of one attribute, entities not decoded. A bare attribute is `''`; a missing one is undefined. */
 export function readAttr(attrs: string, name: string) {
-  for (const m of attrs.matchAll(ATTR_RE)) {
+  READ_ATTR_RE.lastIndex = 0
+  for (let m = READ_ATTR_RE.exec(attrs); m; m = READ_ATTR_RE.exec(attrs)) {
     if (m[1]?.toLowerCase() === name) return m[2] ?? m[3] ?? m[4] ?? ''
   }
   return undefined
@@ -381,6 +375,7 @@ export function* components(
   fileHint?: string,
   at: (index: number) => BuildErrorFrame = (index) => ({ file: fileHint, line: lineOf(html, index) }),
 ): Generator<ComponentMatch, undefined> {
+  if (!/<[A-Z]/.test(html)) return
   // One stream for the whole source, so text after a component inside a <textarea> is still text.
   const tokens = htmlTokens(html)
   for (let next = tokens.next(); !next.done; next = tokens.next()) {
