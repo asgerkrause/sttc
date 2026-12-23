@@ -104,6 +104,7 @@ function throughLastTag(text: string) {
 
 /** Commented-out tags count too. */
 function assertSafeTags(src: string, opts: MarkdownOptions, line: (index: number) => number | undefined) {
+  if (!src.includes('>')) return
   const text = throughLastTag(src).replace(/<!--|<!\[CDATA\[/g, (open) => ' '.repeat(open.length))
   for (const token of htmlTokens(text)) assertSafeTag(token, opts, line)
 }
@@ -320,6 +321,7 @@ function inline(raw: string, opts: MarkdownOptions): string {
 
 /** Holds bare allowlisted tags that pair up. An unpaired one stays text, so it cannot style the rest of the page. */
 function holdInlineHtml(text: string, hold: (html: string, source: string) => string) {
+  if (!text.includes('<')) return text
   const open: { name: string; index: number }[] = []
   const paired = new Set<number>()
   for (const m of text.matchAll(INLINE_HTML_RE)) {
@@ -339,15 +341,20 @@ function holdInlineHtml(text: string, hold: (html: string, source: string) => st
   )
 }
 
+const PUNCTUATION_RE = /[\p{P}\p{S}\0]/u
+
 /**
  * CommonMark delimiter runs: `*` beside whitespace and `_` inside a word stay text. Held spans count as punctuation.
  * Unlike CommonMark, punctuation does not limit `*`, so `**Note:**text` is bold.
  */
 function emphasis(text: string): string {
+  if (!/[*_]/.test(text)) return text
   const runs = [...text.matchAll(/(?<=(.|^))(\*+|_+)(?=(.|$))/gsu)].map((m) => {
     const [, before = '', marks = '', after = ''] = m
-    const [spaceBefore, spaceAfter] = [before, after].map((c) => !c || /\s/.test(c))
-    const [punctBefore, punctAfter] = [before, after].map((c) => /[\p{P}\p{S}\0]/u.test(c))
+    const spaceBefore = !before || /\s/.test(before)
+    const spaceAfter = !after || /\s/.test(after)
+    const punctBefore = PUNCTUATION_RE.test(before)
+    const punctAfter = PUNCTUATION_RE.test(after)
     const word = marks.startsWith('_')
     const left = !spaceAfter && (!word || !punctAfter || spaceBefore || punctBefore)
     const right = !spaceBefore && (!word || !punctBefore || spaceAfter || punctAfter)

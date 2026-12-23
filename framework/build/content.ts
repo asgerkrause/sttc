@@ -162,17 +162,21 @@ type MediaRef = {
   inCode: boolean
 }
 
+const IMAGE_LINE_RE = /(?<![^\n])[^\n]*\/(?:src|assets)\/images\/[^\n]*/gi
+
 /** Swaps each site image path for what `swap` returns. `path` is the optimized WebP file. */
 function replaceMediaRefs(value: string, siteUrl: string | undefined, swap: (ref: MediaRef) => string) {
-  return value.replace(
-    mediaRefPattern(value, siteUrl),
-    (written: string, base = '', image: string | undefined, index) => {
+  if (!/\/(?:src|assets)\/images\//i.test(value)) return value
+  const pattern = mediaRefPattern(value, siteUrl)
+  // No match crosses a line, so only the lines with an image path need the slow pattern.
+  return value.replace(IMAGE_LINE_RE, (line: string, start: number) =>
+    line.replace(pattern, (written: string, base = '', image: string | undefined, index) => {
       if (!image) return written
       const supported = CONTENT_MEDIA_EXT_RE.test(image)
       const name = image.split('/').at(-1)?.replace(CONTENT_MEDIA_EXT_RE, '')
       const path = supported ? `${base}/assets/images/${name}.webp` : written
-      return swap({ written, path, supported, index, inCode: false })
-    },
+      return swap({ written, path, supported, index: start + index, inCode: false })
+    }),
   )
 }
 
