@@ -1,7 +1,8 @@
 import { watch } from 'fs'
-import { readdir, realpath, stat } from 'fs/promises'
+import { lstat, readdir, realpath, stat } from 'fs/promises'
 import { basename, join, relative, sep } from 'path'
 import { spawn } from 'bun'
+import { loadContentCollections } from './build/content'
 import { findDistFile, requestPath } from './build/dist-file'
 import { imageSourceRoots } from './build/images'
 import { isAssetPath } from './runtime/lib/paths.js'
@@ -53,6 +54,7 @@ async function runBuild() {
 /** The source files as they were just before the last build started. */
 let builtFrom = new Map<string, string>()
 let checkTimer: ReturnType<typeof setTimeout> | undefined
+let previousIdleScanMs = 0
 
 /** Build when a source file differs from the last build. Watch events only make this run sooner. */
 async function check() {
@@ -67,8 +69,11 @@ async function check() {
     await runBuild()
   }
   checking = false
-  // Scanning takes at most about 1% of idle time, however large the project is.
-  scheduleCheck(changed || changedWhileChecking ? DEBOUNCE_MS : Math.max(RESCAN_MS, scanMs * 100))
+  // Target 1% idle work on large sites without letting one slow scan hide an edit for minutes.
+  const busy = changed || changedWhileChecking
+  const idleDelay = Math.max(RESCAN_MS, Math.min(previousIdleScanMs, scanMs) * 100)
+  previousIdleScanMs = busy ? 0 : scanMs
+  scheduleCheck(busy ? DEBOUNCE_MS : idleDelay)
 }
 
 function scheduleCheck(delay: number) {
@@ -85,9 +90,11 @@ function onWatch(_event: string, filename: string | null) {
 function shouldIgnoreWatch(filename: string) {
   const base = basename(filename)
   if (base.startsWith('.') && base !== '.pages.yml') return true
-  if (base === 'dist' || base.startsWith('dist.__')) return true
-  if (base === '__build-error.html') return true
-  return false
+  return isBuildOutput(base)
+}
+
+function isBuildOutput(base: string) {
+  return base === 'dist' || base.startsWith('dist.__') || base === '__build-error.html' || base === '.snz'
 }
 
 const HMR_CLIENT = `
@@ -289,30 +296,42 @@ async function fileStamps(dir: string, recursive: boolean): Promise<[string, str
   return stamps.flat()
 }
 
-/** PagesCMS media directories the build reads, without the project root and hidden, generated or installed ones. */
-async function mediaWatchRoots() {
+/** Only validated media roots may be followed through a link. Poll explicitly configured hidden inputs. */
+async function mediaWatchRoots(files: Map<string, string>) {
   const projectReal = await realpath(root)
   const dirs: string[] = []
-  for (const { dir } of await imageSourceRoots(root)) {
+  for (const { dir, label } of await imageSourceRoots(root)) {
     const real = await realpath(dir).catch(() => projectReal)
     const parts = relative(projectReal, real).split(sep)
-    if (!parts.some((part) => !part || part === 'node_modules' || shouldIgnoreWatch(part))) dirs.push(dir)
+    if (parts.some((part) => !part || part === '.git' || part === 'node_modules' || isBuildOutput(part))) continue
+    if (label.split('/').some((part) => part.startsWith('.'))) {
+      for (const [path, stamp] of await fileStamps(dir, true)) files.set(path, stamp)
+    } else dirs.push(dir)
   }
   return dirs
 }
 
 async function scanSources() {
   const files = new Map<string, string>()
-  const media = await mediaWatchRoots().catch((error: unknown) => {
+  const media = await mediaWatchRoots(files).catch((error: unknown) => {
     // The build reports an invalid media.input. Recording it makes a repair outside .pages.yml count as a change.
     files.set('media.input', String(error))
     return []
   })
+  // Recursive scans skip symlinks. The content compiler reads just the files directly in each named collection.
+  for (const { path } of await loadContentCollections(root).catch(() => [])) {
+    const dir = join(root, path)
+    if ((await realpath(dir).catch(() => dir)) !== dir) {
+      for (const [file, stamp] of await fileStamps(dir, false)) files.set(file, stamp)
+    }
+  }
+  const optional = new Set([join(root, 'content'), ...media])
+  const uploads = join(root, 'media')
+  if ((await lstat(uploads).catch(() => null))?.isDirectory()) optional.add(uploads)
   // The app can import modules from any source folder, including those created while dev is running.
-  const optional = new Set([join(root, 'content'), join(root, 'media'), ...media])
   for (const entry of await readdir(src, { withFileTypes: true }).catch(() => [])) {
     if (entry.name === 'node_modules' || shouldIgnoreWatch(entry.name)) continue
-    // Linked image roots have already passed the media path checks above.
+    // A linked src/images must pass imageSourceRoots, including when its target changes.
     if (entry.isDirectory() || (entry.isSymbolicLink() && entry.name !== 'images')) optional.add(join(src, entry.name))
   }
   for (const [path, { required }] of watchers) if (!required && !optional.has(path)) closeWatcher(path)

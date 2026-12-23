@@ -59,6 +59,20 @@ async function watchProbe() {
     file,
     `const fs = require('fs')
 const watch = fs.watch
+if (process.env.SLOW_SCAN) {
+  const fsp = require('fs/promises')
+  const readdir = fsp.readdir
+  let scans = 0
+  fsp.readdir = async (dir, options) => {
+    const entries = await readdir(dir, options)
+    if (dir === process.env.SLOW_SCAN && entries.some((file) => file.name === 'guide.html') && ++scans === 2) {
+      // One slow idle read after the rename would defer the next scan for 20 seconds.
+      await Bun.sleep(200)
+      console.log('[slow scan]')
+    }
+    return entries
+  }
+}
 fs.watch = (path, options, listener) => {
   console.log('[watch] ' + path + ';')
   if (path === process.env.FAIL_WATCH) throw new Error('fixture watch limit')
@@ -280,7 +294,10 @@ exit $code
     const dir = await makeDevProject()
     const page = join(dir, 'src', 'pages', 'docs.html')
     await writeFile(page, '<h1>First</h1>')
-    const dev = spawnDev(dir, { preload: await watchProbe(), env: { DROP_EVENTS: '1' } })
+    const dev = spawnDev(dir, {
+      preload: await watchProbe(),
+      env: { DROP_EVENTS: '1', SLOW_SCAN: join(dir, 'src/pages') },
+    })
     const base = await dev.ready
     await writeFile(page, '<h1>Saved at once</h1>')
     await waitFor(async () => (await text(`${base}/docs/`)).body.includes('Saved at once'))
@@ -288,6 +305,7 @@ exit $code
     await rename(page, join(dir, 'src', 'pages', 'guide.html'))
     await waitFor(async () => (await text(`${base}/guide/`)).body.includes('Saved at once'))
     expect((await text(`${base}/docs/`)).response.status).toBe(404)
+    await waitFor(async () => dev.output().includes('[slow scan]'))
     await rm(join(dir, 'src', 'pages', 'guide.html'))
     await waitFor(async () => (await text(`${base}/guide/`)).response.status === 404)
   }, 40_000)
@@ -306,6 +324,55 @@ exit $code
     expect((await text(docs)).body).toContain('Version one')
     await writeFile(card, '<p>Version two</p>')
     await waitFor(async () => (await text(docs)).body.includes('Version two'))
+  }, 40_000)
+
+  test('tracks linked and configured hidden image sources without watching outside the project', async () => {
+    const dir = await makeDevProject()
+    const brand = join(dir, '.brand/images')
+    const uploads = join(dir, '.uploads')
+    const images = join(dir, 'src/images')
+    await mkdir(brand, { recursive: true })
+    await mkdir(uploads)
+    await symlink(brand, images, 'dir')
+    await writeFile(join(dir, '.pages.yml'), 'media:\n  input: .uploads\n')
+    const dev = spawnDev(dir, { preload: await watchProbe(), env: { DROP_EVENTS: '1' } })
+    const base = await dev.ready
+    for (const [name, source] of Object.entries({ logo: brand, photo: uploads })) {
+      await writeFile(join(source, name + '.png'), PNG)
+      await waitFor(async () => (await fetch(`${base}/assets/images/${name}.webp`)).ok)
+    }
+
+    const before = dev.count(`[watch] ${images};`)
+    await rm(images)
+    await symlink(await tempDir('snz-dev-outside-'), images, 'dir')
+    await waitFor(async () => (await text(base)).body.includes('Image source root escapes the project'))
+    expect(dev.count(`[watch] ${images};`)).toBe(before)
+
+    await rm(images)
+    await symlink(brand, images, 'dir')
+    const media = join(dir, 'media')
+    await symlink(await tempDir('snz-dev-media-'), media, 'dir')
+    await writeFile(join(dir, '.pages.yml'), 'media:\n  input: media\n')
+    await waitFor(async () => (await text(base)).body.includes('Image source root escapes the project: media'))
+    expect(dev.output()).not.toContain(`[watch] ${media};`)
+  }, 40_000)
+
+  test('rebuilds edits to posts in a linked content collection', async () => {
+    const dir = await makeDevProject()
+    const posts = await tempDir('snz-dev-shared-posts-')
+    await mkdir(join(dir, 'content'))
+    await symlink(posts, join(dir, 'content/posts'), 'dir')
+    await mkdir(join(dir, 'src/templates'))
+    await writeFile(join(dir, 'src/components/Section.html'), '<section>{{slot}}</section>')
+    await writeFile(join(dir, 'src/templates/post.html'), '<h1>{{title}}</h1>{{body}}')
+    const file = join(posts, 'hello.md')
+    const post = '---\ntitle: Hello\ndescription: A post.\ndate: 2026-01-01\n---\n'
+    await writeFile(file, post + 'First version')
+    const dev = spawnDev(dir, { preload: await watchProbe(), env: { DROP_EVENTS: '1' } })
+    const base = await dev.ready
+    expect((await text(`${base}/insights/hello/`)).body).toContain('First version')
+    await writeFile(file, post + 'Next version')
+    await waitFor(async () => (await text(`${base}/insights/hello/index.md`)).body.includes('Next version'))
   }, 40_000)
 
   test('rebuilds imported modules outside public asset folders after a same-size replacement', async () => {
