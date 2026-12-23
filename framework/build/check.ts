@@ -117,14 +117,18 @@ function readPage(file: string, html: string, launch: boolean): Page {
   const tokens: HtmlToken[] = []
   const tags: Page['tags'] = new Map()
   let head = tags
+  let svgDepth = 0
   for (const token of htmlTokens(html, 0, launch ? undefined : /^(?:head|title)$/)) {
     tokens.push(token)
+    const name = token.name.toLowerCase()
+    if (name === 'svg' && !token.selfClosing) svgDepth = Math.max(0, svgDepth + (token.kind === 'open' ? 1 : -1))
     if (token.kind === 'open' || token.kind === 'raw') {
-      const name = token.name.toLowerCase()
+      // The title of an SVG names that image, not the page.
+      if (name === 'title' && svgDepth) continue
       const named = tags.get(name)
       if (named) named.push(token)
       else tags.set(name, [token])
-    } else if (head === tags && token.kind === 'close' && token.name.toLowerCase() === 'head')
+    } else if (head === tags && token.kind === 'close' && name === 'head')
       head = new Map([...tags].map(([name, named]) => [name, [...named]]))
   }
   return { file, html, tokens, tags, head }

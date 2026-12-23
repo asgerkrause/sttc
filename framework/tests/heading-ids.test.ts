@@ -58,6 +58,18 @@ describe('ensureHeadingIds', () => {
     ).toContain('<h2 id="hi-there">')
   })
 
+  test('leaves attribute values out of a heading id', () => {
+    for (const html of [
+      '<h2><span title="a > b">Hello</span></h2>',
+      `<h2><img alt='x > y' src=/a.png>Hello</h2>`,
+      '<h2><a href="/x" title="</h2> > <b>">Hel<b>lo</b></a></h2>',
+      '<h2><a title="<H2>x</H2> > y">Hello</a></h2>',
+    ]) {
+      expect(ensureHeadingIds(html, 'test.html')).toBe(html.replace('<h2>', '<h2 id="hello">'))
+    }
+    expect(ensureHeadingIds('<h2>a < b > c</h2>', 'test.html')).toBe('<h2 id="a-c">a < b > c</h2>')
+  })
+
   test('reads an id only from the id attribute', () => {
     const page = 'src/pages/index.html'
     expect(ensureHeadingIds('<h2 title="Your id=42">Team</h2>', page)).toBe(

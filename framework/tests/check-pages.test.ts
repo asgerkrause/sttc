@@ -210,6 +210,19 @@ describe('public asset references', () => {
 })
 
 describe('page title', () => {
+  test('an SVG title in the shell head is not the page title', async () => {
+    const svg = '<svg><title>Sprite</title></svg>'
+    for (const head of [svg, `<noscript>${svg}</noscript>`]) {
+      const shell = `<!doctype html>
+<html lang="en"><head>${head}<script src="/router.js" type="module"></script>
+<script src="/assets/js/app.js" type="module"></script></head><body><main></main></body></html>`
+      await withSite({ 'src/shell.html': shell }, async (site) => {
+        await site.build()
+        expect(JSON.parse(await site.dist('routes/index.json')).title).toBe('Fixture')
+      })
+    }
+  })
+
   test('an inline SVG title is not part of the page title', async () => {
     const svg = '<svg role="img" viewBox="0 0 1 1"><title>GitHub</title></svg>'
     await withSite({ 'src/pages/a.html': `<head><SEO title="Page A" /></head><h1>A</h1>${svg}` }, async (site) => {

@@ -79,6 +79,8 @@ describe('HTML discovery helpers', () => {
     const html = '<head><title>Page</title></head><svg role="img"><title>GitHub</title></svg>'
 
     expect(extractHtmlTitle(html)).toBe('Page')
+    expect(extractHtmlTitle(`<svg/>${html}`)).toBe('Page')
+    expect(extractHtmlTitle(`<svg><title/><title>A</title><title></title></svg>${html}<title>B</title>`)).toBe('Page')
   })
 
   test('decodes entities in internal links', () => {

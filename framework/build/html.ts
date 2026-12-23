@@ -180,18 +180,29 @@ function schemaTypeName(value: string | null) {
 export function extractHtmlMetadata(html: string) {
   let title = ''
   let titles = 0
+  let own = false
+  let svgDepth = 0
   let description = ''
   const links = new Set<string>()
   const schemas = new Set<string>()
 
   const rewriter = new HTMLRewriter()
+    // An SVG's title names that image, not the page.
+    .on('svg', {
+      element(el) {
+        if (el.selfClosing) return
+        svgDepth++
+        el.onEndTag(() => {
+          svgDepth--
+        })
+      },
+    })
     .on('title', {
-      // The head title comes first. A later one names an inline SVG.
       element() {
-        titles++
+        own = !svgDepth && titles++ === 0
       },
       text(chunk) {
-        if (titles === 1) title += chunk.text
+        if (own) title += chunk.text
       },
     })
     .on('meta[name="description"]', {
