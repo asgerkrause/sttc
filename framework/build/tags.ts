@@ -7,8 +7,11 @@ import { buildErrorAt, BuildError, lineOf } from './errors'
 const COMMENT = '<!--(?:-?>|[\\s\\S]*?(?:--!?>|$))'
 // A quote opens a value only after `=`; a quote that never closes leaves the tag unmatched.
 const ATTRS = `(?:[^>=]|=(?!\\s*["'])|=\\s*"[^"]*"|=\\s*'[^']*')*`
-const HTML_TOKEN_RE = new RegExp(`${COMMENT}|<(/?)([A-Za-z][^\\s/<>]*)(?=[\\s/>])(${ATTRS})>|<([A-Z][A-Za-z0-9]*)`, 'g')
-const COMPONENT_TAG_RE = new RegExp(`<(/?)([A-Z][^\\s/<>]*)(?=[\\s/>])(${ATTRS})>`, 'g')
+const HTML_TOKEN_RE = new RegExp(
+  `${COMMENT}|<!\\[CDATA\\[|<(/?)([A-Za-z][^\\s/<>]*)(?=[\\s/>])(${ATTRS})>|<([A-Z][A-Za-z0-9]*)`,
+  'g',
+)
+const COMPONENT_TAG_RE = new RegExp(`<(/?)([A-Z][^\\s/<>]*)(?=[\\s/>])(${ATTRS})>|<([A-Z][A-Za-z0-9]*)`, 'g')
 // <Script>, <Title>, and <TextArea> are component names, not the HTML elements.
 const RAW_NAME_RE = /^(?!Script$|Style$)(?i:script|style)$/
 const TEXT_NAME_RE = /^(?![A-Z]\w*[a-z])(?i:textarea|title|iframe|xmp|noembed|noframes)$/
@@ -34,8 +37,9 @@ export type HtmlToken = {
 }
 
 /**
- * The tags of an HTML source in order. Markup inside comments, scripts, styles, and attribute values is
- * never reported as a tag. Inside <textarea>, <title>, and other text-only elements only component tags are.
+ * The tags of an HTML source in order. Markup inside comments, scripts, and styles is never reported as a
+ * tag. Inside attribute values, CDATA, <textarea>, <title>, and other text-only elements only component
+ * tags are, so `srcdoc="<Card />"` expands.
  */
 export function* htmlTokens(html: string, from = 0): Generator<HtmlToken> {
   const unclosed = new Set<string>()
@@ -45,12 +49,18 @@ export function* htmlTokens(html: string, from = 0): Generator<HtmlToken> {
     const m = HTML_TOKEN_RE.exec(html)
     if (!m) return
     pos = m.index + m[0].length
-    if (m[2] === undefined) {
-      const at = { attrs: '', selfClosing: false, body: '', index: m.index, end: pos }
-      yield m[4] === undefined ? { ...at, kind: 'comment', name: '' } : { ...at, kind: 'broken', name: m[4] }
+    if (m[0] === '<![CDATA[') {
+      const end = html.indexOf(']]>', pos)
+      if (end < 0) continue
+      yield* componentTags(html.slice(pos, end), pos)
+      pos = end
       continue
     }
     const token = tagToken(m, 0)
+    if (token.kind === 'comment' || token.kind === 'broken') {
+      yield token
+      continue
+    }
     const raw = RAW_NAME_RE.test(token.name)
     const close =
       token.kind === 'open' && !token.selfClosing && (raw || TEXT_NAME_RE.test(token.name))
@@ -62,10 +72,23 @@ export function* htmlTokens(html: string, from = 0): Generator<HtmlToken> {
       continue
     }
     yield token
-    if (!close) continue
-    for (const inner of html.slice(pos, close.index).matchAll(COMPONENT_TAG_RE)) yield tagToken(inner, pos)
+    if (!/^[A-Z]/.test(token.name) && /<[A-Z]/.test(token.attrs)) {
+      for (const inner of componentTags(html.slice(token.index), token.index)) {
+        if (inner.index >= token.end) break
+        if (inner.kind === 'broken') continue
+        yield inner
+        // `srcdoc="<Card title="x" />"` ends the outer tag at the component's `>`, or before it.
+        pos = Math.max(pos, inner.end)
+      }
+    }
+    if (!close || close.index < pos) continue
+    yield* componentTags(html.slice(pos, close.index), pos)
     pos = close.index
   }
+}
+
+function* componentTags(text: string, offset: number) {
+  for (const m of text.matchAll(COMPONENT_TAG_RE)) yield tagToken(m, offset)
 }
 
 function tagToken(m: RegExpExecArray, offset: number): HtmlToken {
@@ -73,9 +96,10 @@ function tagToken(m: RegExpExecArray, offset: number): HtmlToken {
   const index = offset + m.index
   const last = attrs.endsWith('/') ? [...attrs.matchAll(ATTR_RE)].at(-1) : undefined
   const inValue = last?.[4] !== undefined && last.index + last[0].length === attrs.length
+  const kind = m[2] === undefined ? (m[4] === undefined ? 'comment' : 'broken') : m[1] ? 'close' : 'open'
   return {
-    kind: m[1] ? 'close' : 'open',
-    name: m[2] ?? '',
+    kind,
+    name: m[2] ?? m[4] ?? '',
     attrs,
     selfClosing: attrs.endsWith('/') && !inValue,
     body: '',
@@ -122,11 +146,14 @@ export function parseAttrs(attrPart: string) {
 }
 
 /**
- * Find the next component invocation in `html`, supporting both self-closing
- * (`<Card />`) and paired (`<Card>children</Card>`) forms. Returns null if none.
+ * The component invocations of `html` in order, both self-closing (`<Card />`) and paired
+ * (`<Card>children</Card>`). A component inside another's children is part of those children.
  */
-export function nextComponent(html: string, from = 0, fileHint?: string): ComponentMatch | null {
-  for (const token of htmlTokens(html, from)) {
+export function* components(html: string, fileHint?: string): Generator<ComponentMatch, undefined> {
+  // One stream for the whole source, so text after a component inside a <textarea> is still text.
+  const tokens = htmlTokens(html)
+  for (let next = tokens.next(); !next.done; next = tokens.next()) {
+    const token = next.value
     if ((token.kind !== 'open' && token.kind !== 'broken') || !/^[A-Z]/.test(token.name)) continue
     const { name, index, end, selfClosing } = token
     const attrPart = selfClosing ? token.attrs.slice(0, -1) : token.attrs
@@ -139,9 +166,11 @@ export function nextComponent(html: string, from = 0, fileHint?: string): Compon
       })
     }
     const attrs = parseAttrs(attrPart)
-    if (selfClosing) return { full: html.slice(index, end), name, attrs, selfClosing, index, children: '' }
-
-    const close = pairedClose(html, name, end)
+    if (selfClosing) {
+      yield { full: html.slice(index, end), name, attrs, selfClosing, index, children: '' }
+      continue
+    }
+    const close = closingToken(tokens, name)
     if (!close) {
       throw new BuildError(`Unclosed <${name}> tag`, {
         file: fileHint,
@@ -150,9 +179,8 @@ export function nextComponent(html: string, from = 0, fileHint?: string): Compon
       })
     }
     const children = html.slice(end, close.index)
-    return { full: html.slice(index, close.index + close.length), name, attrs, selfClosing, index, children }
+    yield { full: html.slice(index, close.end), name, attrs, selfClosing, index, children }
   }
-  return null
 }
 
 /**
@@ -160,11 +188,17 @@ export function nextComponent(html: string, from = 0, fileHint?: string): Compon
  * Returns null when the tag is never closed.
  */
 export function pairedClose(html: string, name: string, openEnd: number): { index: number; length: number } | null {
+  const close = closingToken(htmlTokens(html, openEnd), name)
+  return close && { index: close.index, length: close.end - close.index }
+}
+
+function closingToken(tokens: Generator<HtmlToken>, name: string) {
   let depth = 1
-  for (const token of htmlTokens(html, openEnd)) {
+  for (let next = tokens.next(); !next.done; next = tokens.next()) {
+    const token = next.value
     if (token.name !== name) continue
     if (token.kind === 'open' && !token.selfClosing) depth++
-    else if (token.kind === 'close' && --depth === 0) return { index: token.index, length: token.end - token.index }
+    else if (token.kind === 'close' && --depth === 0) return token
   }
   return null
 }

@@ -45,6 +45,7 @@ describe('route body in the shell', () => {
       ['<textarea><main id="t"></main><template></textarea><main></main>', '</textarea><main>'],
       ['<textarea>Paste a <script> or <!-- tag</textarea><main></main><script>1</script>', '</textarea><main>'],
       ['<template data-base=/docs/><main id="t"></main></template><main></main>', '</template><main>'],
+      ['<svg><metadata><![CDATA[<main></main>]]></metadata></svg><main></main>', '</svg><main>'],
       ['<noscript><main></main></noscript><main></main>', '</noscript><main>'],
       ['<sCript type="text/plain"><main></main></sCript><main></main>', '</sCript><main>'],
       ['<!-- <Image /> --><main></main>', '<main>'],

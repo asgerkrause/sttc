@@ -4,7 +4,7 @@ import type { TemplateContext } from '../build/template-directives'
 import { BuildError } from '../build/errors'
 import { extractRouteTopScripts } from '../build/extract-js'
 import { extractRouteStyleBlocks } from '../build/extract-css'
-import { nextComponent } from '../build/tags'
+import { components } from '../build/tags'
 import { parseInlineSchema } from '../build/component-meta'
 
 const seo = '<title>{{title}}</title>'
@@ -128,7 +128,7 @@ describe('build error source spans', () => {
 
   test('reports unclosed component line', () => {
     try {
-      nextComponent('<p>Intro</p>\n<Card>', 0, 'src/pages/page.html')
+      components('<p>Intro</p>\n<Card>', 'src/pages/page.html').next()
       throw new Error('expected BuildError')
     } catch (err) {
       expectBuildError(err, 2, 'src/pages/page.html')

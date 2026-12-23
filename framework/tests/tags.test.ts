@@ -4,7 +4,9 @@ import { autoGenerateIndexes } from '../build/generated-routes'
 import { normalizeContentTags, type ContentRoute } from '../build/content'
 import { slugify } from '../build/markdown'
 import type { RouteOwner } from '../build/route-graph'
-import { htmlTokens, nextComponent, parseAttrs, readAttr } from '../build/tags'
+import { components, htmlTokens, parseAttrs, readAttr } from '../build/tags'
+
+const nextComponent = (html: string, file?: string) => components(html, file).next().value ?? null
 
 describe('component tag parser', () => {
   test('parses attrs including boolean flags', () => {
@@ -48,7 +50,7 @@ describe('component tag parser', () => {
     for (const tag of ["<Card title='x' />", '<Card title=y />', "<Card title='x'>Body</Card>"]) {
       let error: unknown
       try {
-        nextComponent(`<p>Intro</p>\n${tag}`, 0, 'src/pages/page.html')
+        nextComponent(`<p>Intro</p>\n${tag}`, 'src/pages/page.html')
       } catch (err) {
         error = err
       }
@@ -67,15 +69,41 @@ describe('component tag parser', () => {
     expect(nextComponent('<Card>\n<Card title="in" />\n</Card>')?.children).toBe('\n<Card title="in" />\n')
   })
 
-  test('skips components in comments, scripts, and attribute values', () => {
-    const inert = '<!-- <Gone /> --><script>const t = "<Gone />"</script><p title="<Gone />">x</p>'
+  test('skips components in comments and scripts', () => {
+    const inert = '<!-- <Gone /> --><script>const t = "<Gone />"</script>'
     expect(nextComponent(inert)).toBeNull()
     expect(nextComponent(`${inert}<Card>a<!-- </Card> -->b</Card>`)?.children).toBe('a<!-- </Card> -->b')
   })
 
+  test('finds components inside attribute values and CDATA', () => {
+    for (const html of [
+      '<iframe srcdoc="<Card />"></iframe>',
+      `<iframe srcdoc='<Card title="x" />'></iframe>`,
+      '<iframe srcdoc="<Card title="x" />"></iframe>',
+      '<svg><![CDATA[<Card />]]></svg>',
+    ])
+      expect(nextComponent(html)?.name).toBe('Card')
+    expect(nextComponent('<iframe srcdoc="<Card>a</Card>"></iframe>')?.children).toBe('a')
+    expect(nextComponent('<Card title="<Card>">a</Card>')?.children).toBe('a')
+    expect([...htmlTokens('<svg><![CDATA[<main></main><!--]]></svg>')]).toHaveLength(2)
+  })
+
+  test('keeps its place after a component inside a text element, CDATA, or an attribute', () => {
+    for (const html of [
+      '<textarea><Card /> a <script> tag</textarea><Card /><script>1</script>',
+      '<textarea><Card>a</Card> <!-- note</textarea><Card />',
+      '<svg><![CDATA[<Card /> <!-- ]]></svg><Card />',
+      '<div data-a="<Card />" data-b="<!--">x</div><Card />',
+    ])
+      expect([...components(html)].map((match) => match.name)).toEqual(['Card', 'Card'])
+  })
+
   test('rejects a component whose last quote never closes', () => {
-    expect(() => nextComponent('<h1>Hi</h1>\n<Note text="Hello />\n<p>After</p>', 0, 'src/pages/a.html')).toThrow(
+    expect(() => nextComponent('<h1>Hi</h1>\n<Note text="Hello />\n<p>After</p>', 'src/pages/a.html')).toThrow(
       '<Note /> has malformed attributes: <Note text="Hello />',
+    )
+    expect(() => nextComponent('<textarea><Card title="bad /></textarea><p title="x">y</p>')).toThrow(
+      '<Card /> has malformed attributes',
     )
   })
 

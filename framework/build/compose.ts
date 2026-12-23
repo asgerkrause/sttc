@@ -5,7 +5,7 @@ import { absoluteUrl, buildSchemaGraph, type SiteConfig } from './seo'
 import { loadSiteConfig as readSiteConfig } from './site-config'
 import { buildYear } from './source-files'
 import { publicMarkdownPathFromSlug, routeJsonPathFromSlug, slugFromPath } from '../runtime/lib/paths.js'
-import { nextComponent, pairedClose, parseAttrs, type ComponentMatch } from './tags'
+import { components, pairedClose, parseAttrs, type ComponentMatch } from './tags'
 import { decodeEntities, escapeHtml } from './html'
 import { html as safeHtml, renderPlaceholders, renderTemplate, type TemplateContext } from './template-directives'
 import { ensureHeadingIds } from './heading-ids'
@@ -355,21 +355,18 @@ export function createComposer(
   }
 
   async function compose(html: string, fileHint: string): Promise<string> {
-    let out = html
+    let out = ''
     let cursor = 0
     let guard = 0
-    while (true) {
-      if (guard++ > 1024) {
+    // expandOne resolves the components inside each fragment, so only the source is scanned here.
+    for (const m of components(html, fileHint)) {
+      if (guard++ >= 1024) {
         throw new BuildError('Component expansion exceeded 1024 iterations (cycle?)', { file: fileHint })
       }
-      const m = nextComponent(out, cursor, fileHint)
-      if (!m) return out
-      const fragment = await expandOne(m, fileHint, out)
-      out = out.slice(0, m.index) + fragment + out.slice(m.index + m.full.length)
-      // expandOne recursively resolves components introduced by this fragment, so resume after it
-      // instead of rescanning the already-rendered prefix for every sibling component.
-      cursor = m.index + fragment.length
+      out += html.slice(cursor, m.index) + (await expandOne(m, fileHint, html))
+      cursor = m.index + m.full.length
     }
+    return out + html.slice(cursor)
   }
 
   /**
