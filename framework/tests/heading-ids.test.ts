@@ -20,6 +20,11 @@ describe('ensureHeadingIds', () => {
     )
   })
 
+  test('terminates when a page holds several scripts', () => {
+    const html = '<script>1</script><script>2</script>'
+    expect(ensureHeadingIds(`${html}<h2>Hello</h2>`, 'src/pages/index.html')).toBe(`${html}<h2 id="hello">Hello</h2>`)
+  })
+
   test('throws BuildError on collision', () => {
     try {
       ensureHeadingIds('<h2>Hello</h2><h2>Hello</h2>', 'src/pages/about.html')

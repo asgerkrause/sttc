@@ -69,7 +69,7 @@ function skippedBlockEnd(html: string, start: number, tag: string) {
   if (name === 'svg' && html[gt - 1] === '/') return openEnd
 
   if (name === 'script' || name === 'style') {
-    const close = new RegExp(`</${name}>`, 'i')
+    const close = new RegExp(`</${name}>`, 'gi')
     close.lastIndex = openEnd
     const match = close.exec(html)
     return match ? match.index + match[0].length : html.length

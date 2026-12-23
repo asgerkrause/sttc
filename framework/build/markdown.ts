@@ -98,28 +98,32 @@ function assertNoUnsafeHtml(src: string, opts: MarkdownOptions) {
   }
 }
 
+const HELD_RE = /\0(\d+)\0/g
+
+/** Escapes once. Finished code, links, and images are held aside so emphasis never rewrites their URLs or text. */
 function inline(src: string, opts: MarkdownOptions, fullSource: string): string {
-  let s = esc(src)
+  const held: string[] = []
+  const hold = (html: string) => `\0${held.push(html) - 1}\0`
+  const restore = (s: string): string => s.replace(HELD_RE, (_, index) => restore(held[Number(index)] ?? ''))
+  const attr = (name: string, value: string | undefined) => (value ? ` ${name}="${value}"` : '')
 
-  s = s.replace(/`([^`\n]+)`/g, (_, code) => `<code>${esc(code)}</code>`)
+  const spans = (escaped: string): string =>
+    escaped
+      .replace(/`([^`\n]+)`/g, (_, code) => hold(`<code>${code}</code>`))
+      .replace(/!\[([^\]]*)\]\(([^)\s]+)(?:\s+&quot;(.*?)&quot;)?\)/g, (_, alt, url, title, offset) => {
+        assertSafeUrl(url, opts.file, fullSource, offset)
+        return hold(`<img src="${url}" alt="${alt}"${attr('title', title)} loading="lazy">`)
+      })
+      .replace(/\[([^\]]+)\]\(([^)\s]+)(?:\s+&quot;(.*?)&quot;)?\)/g, (_, text, url, title, offset) => {
+        assertSafeUrl(url, opts.file, fullSource, offset)
+        return hold(`<a href="${url}"${attr('title', title)}>${spans(text)}</a>`)
+      })
+      .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
+      .replace(/__([^_\n]+)__/g, '<strong>$1</strong>')
+      .replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<em>$2</em>')
+      .replace(/(^|[^_])_([^_\n]+)_/g, '$1<em>$2</em>')
 
-  s = s.replace(/!\[([^\]]*)\]\(([^)\s]+)(?:\s+"([^"]*)")?\)/g, (match, alt, url, title, offset) => {
-    assertSafeUrl(url, opts.file, fullSource, offset)
-    const t = title ? ` title="${esc(title)}"` : ''
-    return `<img src="${esc(url)}" alt="${esc(alt)}"${t} loading="lazy">`
-  })
-
-  s = s.replace(/\[([^\]]+)\]\(([^)\s]+)(?:\s+"([^"]*)")?\)/g, (match, text, url, title, offset) => {
-    assertSafeUrl(url, opts.file, fullSource, offset)
-    const t = title ? ` title="${esc(title)}"` : ''
-    return `<a href="${esc(url)}"${t}>${inline(text, opts, fullSource)}</a>`
-  })
-
-  s = s.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
-  s = s.replace(/__([^_\n]+)__/g, '<strong>$1</strong>')
-  s = s.replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<em>$2</em>')
-  s = s.replace(/(^|[^_])_([^_\n]+)_/g, '$1<em>$2</em>')
-  return s
+  return restore(spans(esc(src.replaceAll('\0', '\ufffd'))))
 }
 
 type Block = {

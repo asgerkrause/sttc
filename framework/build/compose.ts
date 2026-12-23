@@ -82,9 +82,10 @@ export function createComposer(
       .join(' ')
   }
 
+  /** Drops declarations with an unresolved placeholder. A `;` inside an entity or `url(...)` does not end one. */
   function cleanStyleAttr(value: string) {
-    return value
-      .split(';')
+    if (!UNRESOLVED_PLACEHOLDER_RE.test(value)) return value
+    return (value.match(/(?:&#?\w+;|\([^)]*\)|[^;])+/g) ?? [])
       .map((decl) => decl.trim())
       .filter((decl) => decl && !UNRESOLVED_PLACEHOLDER_RE.test(decl))
       .join('; ')

@@ -22,6 +22,17 @@ const ok = true
     expect(html).toContain('<pre><code class="lang-ts">const ok = true</code></pre>')
   })
 
+  test('escapes code, URLs, alt text, and titles once', () => {
+    expect(render('`a < b && c`')).toContain('<code>a &lt; b &amp;&amp; c</code>')
+    expect(render('[Go](/x?a=1&b=2 "Tom & Co")')).toContain('<a href="/x?a=1&amp;b=2" title="Tom &amp; Co">Go</a>')
+    expect(render('![Q&A](/a.png)')).toContain('alt="Q&amp;A"')
+  })
+
+  test('emphasis leaves code and URLs alone', () => {
+    expect(render('`a*b*c` and [x](/foo_bar_baz)')).toContain('<code>a*b*c</code> and <a href="/foo_bar_baz">x</a>')
+    expect(render('[**bold** `a_b_c`](/x)')).toContain('<a href="/x"><strong>bold</strong> <code>a_b_c</code></a>')
+  })
+
   test('rejects unsafe URLs and unsafe HTML', () => {
     expect(() => render('[Bad](javascript:alert(1))', { file: 'post.md' })).toThrow(BuildError)
     expect(() => render('<script>alert(1)</script>', { file: 'post.md' })).toThrow(BuildError)

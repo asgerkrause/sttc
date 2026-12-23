@@ -48,6 +48,16 @@ describe('engine correctness', () => {
     expect(html).not.toMatch(/<slot\b/)
   })
 
+  test('style attributes keep semicolons inside entities and url()', async () => {
+    const style = 'font-family: &quot;A B&quot;, serif; background: url(data:image/png;base64,AA==)'
+    const box = createComposer(new Map([['Box', '<div style="{{css}}">{{slot}}</div>']]), new Map(), () => ({}))
+    const html = await box.prepareRouteSource(`<Box css="${style}">x</Box>`, {
+      slug: 'page',
+      fileHint: 'src/pages/page.html',
+    })
+    expect(html).toContain(`style="${style}"`)
+  })
+
   test('route error lines count the stripped <head> wrapper', async () => {
     const err = await catchBuildError(
       composer().prepareRouteSource('<head><SEO title="x" /></head>\n\n<Faqq />', {
