@@ -28,10 +28,23 @@ const ok = true
     expect(render('![Q&A](/a.png)')).toContain('alt="Q&amp;A"')
   })
 
+  test('long paragraphs keep their code and links, quickly', () => {
+    const started = process.cpuUsage()
+    expect(render(`${'word '.repeat(50_000)}\`x*y*z\``)).toEndWith('<code>x*y*z</code></p>')
+    for (const part of ['[', '![', '](/a ', '[a](/b) ', '[![a](/b)](/c) ', '`', '[a`b`'])
+      expect(render(part.repeat(5_000) + '[Go](/go)')).toEndWith('<a href="/go">Go</a></p>')
+    // CPU time, so a busy machine does not fail it.
+    expect(process.cpuUsage(started).user / 1000).toBeLessThan(1500)
+  })
+
   test('a backtick in a link title or URL does not start code', () => {
     expect(render('[B](/keys "Press `") and ![T](/t.png "Shift + `") and [a `]` b](/c`d) `e`')).toBe(
       '<p><a href="/keys" title="Press `">B</a> and <img src="/t.png" alt="T" title="Shift + `" loading="lazy"> and <a href="/c`d">a <code>]</code> b</a> <code>e</code></p>',
     )
+    expect(render('[![a](/i "Photo (jpg) [1]")](/g "Try ![a](/b.png)")')).toBe(
+      '<p><a href="/g" title="Try ![a](/b.png)"><img src="/i" alt="a" title="Photo (jpg) [1]" loading="lazy"></a></p>',
+    )
+    expect(render('[a [b](/c) d](/e) [[1]](/f)')).toBe('<p>[a <a href="/c">b</a> d](/e) <a href="/f">[1]</a></p>')
     expect(render('Press [ then [Go](/go)')).toBe('<p>Press [ then <a href="/go">Go</a></p>')
     expect(render('[![a](/a.png)](/keys "Press `") `x`')).toBe(
       '<p><a href="/keys" title="Press `"><img src="/a.png" alt="a" loading="lazy"></a> <code>x</code></p>',

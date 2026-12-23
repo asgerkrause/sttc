@@ -99,42 +99,68 @@ function assertNoUnsafeHtml(src: string, opts: MarkdownOptions) {
 }
 
 const HELD_RE = /\0(\d+)\0/g
-// Takes the `](url "title")` of a link first, so nothing in a title reads as code or an image.
-const CODE_RE =
-  /(?<=\[(?:[^\]`]|`[^`\n]+`|!\[[^\]]*\]\([^)]*\))+)(\]\([^)\s]+)(?:(\s+&quot;)(.*?)(?=&quot;\)))?|`([^`\n]+)`/g
+// Code, `![`, `[`, `](url "title")`, and `]`, whichever comes first.
+const INLINE_RE = /`([^`\n]+)`|!?\[|\]\(([^)\s]+)(?:\s+&quot;(.*?)&quot;)?\)|\]/g
 
-/** Escapes once. Finished code, links, and images are held aside so emphasis never rewrites their URLs or text. */
+/**
+ * Escapes once and reads left to right, so nothing inside code, a URL, or a title is read as markup. Finished
+ * code, links, and images are held aside, so emphasis never rewrites them.
+ */
 function inline(src: string, opts: MarkdownOptions, fullSource: string): string {
-  const held: { html: string; source: string }[] = []
-  const hold = (source: string, html: string) => `\0${held.push({ html, source }) - 1}\0`
-  const restore = (s: string, as: 'html' | 'source'): string =>
-    s.replace(HELD_RE, (_, index) => restore(held[Number(index)]?.[as] ?? '', as))
-  // Attribute values are plain text, so anything held inside one goes back to what the author typed.
-  const attr = (name: string, value = '') => ` ${name}="${restore(value, 'source')}"`
+  const text = esc(src.replaceAll('\0', '\ufffd'))
+  const held: string[] = []
+  const hold = (html: string) => `\0${held.push(html) - 1}\0`
+  const restore = (s: string): string => s.replace(HELD_RE, (_, index) => restore(held[Number(index)] ?? ''))
+  const parts: string[] = []
+  const openers: { part: number; index: number; image: boolean; active: boolean }[] = []
+  let cursor = 0
 
-  const spans = (escaped: string): string =>
-    escaped
-      .replace(CODE_RE, (source, url, quote, title, code) => {
-        if (code) return hold(source, `<code>${code}</code>`)
-        return title ? `${url}${quote}${hold(title, title)}` : source
-      })
-      .replace(/!\[([^\]]*)\]\(([^)\s]+)(?:\s+&quot;(.*?)&quot;)?\)/g, (source, alt, url, title, offset) => {
-        assertSafeUrl(restore(url, 'source'), opts.file, fullSource, offset)
-        return hold(
-          source,
-          `<img${attr('src', url)}${attr('alt', alt)}${title ? attr('title', title) : ''} loading="lazy">`,
-        )
-      })
-      .replace(/\[([^[\]]+)\]\(([^)\s]+)(?:\s+&quot;(.*?)&quot;)?\)/g, (source, text, url, title, offset) => {
-        assertSafeUrl(restore(url, 'source'), opts.file, fullSource, offset)
-        return hold(source, `<a${attr('href', url)}${title ? attr('title', title) : ''}>${spans(text)}</a>`)
-      })
-      .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
-      .replace(/__([^_\n]+)__/g, '<strong>$1</strong>')
-      .replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<em>$2</em>')
-      .replace(/(^|[^_])_([^_\n]+)_/g, '$1<em>$2</em>')
+  INLINE_RE.lastIndex = 0
+  for (let m = INLINE_RE.exec(text); m; m = INLINE_RE.exec(text)) {
+    const [mark, code, url, title] = m
+    parts.push(text.slice(cursor, m.index))
+    cursor = m.index + mark.length
+    if (code) {
+      parts.push(hold(`<code>${code}</code>`))
+      continue
+    }
+    if (mark.endsWith('[')) {
+      openers.push({ part: parts.push(mark), index: m.index, image: mark === '![', active: true })
+      continue
+    }
+    const opener = openers.pop()
+    const label = opener && text.slice(opener.index + (opener.image ? 2 : 1), m.index)
+    if (!opener?.active || !url || !(label || opener.image)) {
+      // Only the bracket is text; what follows may still be code or a link.
+      parts.push(']')
+      INLINE_RE.lastIndex = cursor = m.index + 1
+      continue
+    }
+    assertSafeUrl(url, opts.file, fullSource, opener.index)
+    const inner = parts
+      .splice(opener.part - 1)
+      .slice(1)
+      .join('')
+    const titleAttr = title ? ` title="${title}"` : ''
+    if (opener.image) {
+      parts.push(hold(`<img src="${url}" alt="${label}"${titleAttr} loading="lazy">`))
+      continue
+    }
+    parts.push(hold(`<a href="${url}"${titleAttr}>${emphasis(inner)}</a>`))
+    // A link holds no other link, so brackets still open around it are text.
+    for (let i = openers.length - 1; i >= 0 && openers[i]?.active; i--) {
+      if (!openers[i].image) openers[i].active = false
+    }
+  }
+  return restore(emphasis(parts.join('') + text.slice(cursor)))
+}
 
-  return restore(spans(esc(src.replaceAll('\0', '\ufffd'))), 'html')
+function emphasis(text: string) {
+  return text
+    .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
+    .replace(/__([^_\n]+)__/g, '<strong>$1</strong>')
+    .replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<em>$2</em>')
+    .replace(/(^|[^_])_([^_\n]+)_/g, '$1<em>$2</em>')
 }
 
 type Block = {

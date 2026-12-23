@@ -44,6 +44,7 @@ export type HtmlToken = {
  */
 export function* htmlTokens(html: string, from = 0): Generator<HtmlToken> {
   const unclosed = new Set<string>()
+  let svgDepth = 0
   let pos = from
   while (true) {
     HTML_TOKEN_RE.lastIndex = pos
@@ -62,11 +63,13 @@ export function* htmlTokens(html: string, from = 0): Generator<HtmlToken> {
       yield token
       continue
     }
+    const name = token.name.toLowerCase()
+    if (name === 'svg' && !token.selfClosing) svgDepth = Math.max(0, svgDepth + (token.kind === 'open' ? 1 : -1))
     const raw = RAW_NAME_RE.test(token.name)
+    // An SVG <title> holds markup, unlike the document's.
+    const textOnly = TEXT_NAME_RE.test(token.name) && !(svgDepth && name === 'title')
     const close =
-      token.kind === 'open' && !token.selfClosing && (raw || TEXT_NAME_RE.test(token.name))
-        ? closeTag(html, token.name.toLowerCase(), pos, unclosed)
-        : null
+      token.kind === 'open' && !token.selfClosing && (raw || textOnly) ? closeTag(html, name, pos, unclosed) : null
     if (raw && close) {
       pos = close.index + close[0].length
       yield { ...token, kind: 'raw', body: html.slice(token.end, close.index), end: pos }
