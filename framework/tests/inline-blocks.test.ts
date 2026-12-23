@@ -92,6 +92,23 @@ describe('app bundle scopes', () => {
   const names = Array.from({ length: 54 }, (_, index) => `let local${index} = Math.random()`)
   const app = `${names.join('\n')}\nwindow.sample = () => [${names.map((_, index) => `local${index}`).join()}]\n`
 
+  test('scripts resolve the subpath imports of the project', async () => {
+    await withSite(
+      {
+        'package.json': '{"sideEffects":false,"imports":{"#unit":"./src/unit.ts"}}',
+        'src/unit.ts': 'export const unit = 7',
+        'src/app.ts': 'window.app = 1',
+        'src/shell.html': shell('<script>import { unit } from "#unit"; window.unit = unit</script>'),
+      },
+      async (site) => {
+        await site.build()
+        const page = { app: 0, unit: 0 }
+        new Function('window', await appJs(site))(page)
+        expect(page).toEqual({ app: 1, unit: 7 })
+      },
+    )
+  })
+
   test('app names never capture the globals of authored scripts', async () => {
     await withSite(
       {

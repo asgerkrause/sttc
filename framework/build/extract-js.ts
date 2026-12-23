@@ -153,14 +153,16 @@ async function removeOldAppBundles(distAppDir: string, keep: string) {
 export async function writeAppJs(srcAppPath: string, distAppDir: string, blocks: ScriptBlock[]): Promise<string> {
   await mkdir(distAppDir, { recursive: true })
   const tempDir = join(distAppDir, '.app-build')
+  // The app gets a folder of its own, away from the scripts that still resolve imports through the project.
+  const appDir = join(tempDir, 'app')
   await rm(tempDir, { recursive: true, force: true })
-  await mkdir(tempDir, { recursive: true })
+  await mkdir(appDir, { recursive: true })
 
   let appImport = ''
   if (await Bun.file(srcAppPath).exists()) {
     const result = await Bun.build({
       entrypoints: [srcAppPath],
-      outdir: tempDir,
+      outdir: appDir,
       target: 'browser',
       format: 'esm',
       minify: true,
@@ -182,11 +184,11 @@ export async function writeAppJs(srcAppPath: string, distAppDir: string, blocks:
     }
     // The app stays a module of its own: its minified names and the scripts below cannot capture each other.
     const output = result.outputs.find((file) => file.path.endsWith('.js'))
-    if (output) appImport = `import './${basename(output.path)}'\n`
+    if (output) appImport = `import './app/${basename(output.path)}'\n`
   }
 
-  // Shields these files from a project package.json with "sideEffects": false, which would drop the import.
-  await writeFile(join(tempDir, 'package.json'), '{}')
+  // Shields the app from a project package.json with "sideEffects": false, which would drop the import.
+  await writeFile(join(appDir, 'package.json'), '{}')
   const out = await minifyBrowserJs(
     appImport + generatedScriptCode(blocks),
     join(tempDir, 'app.combined.js'),
