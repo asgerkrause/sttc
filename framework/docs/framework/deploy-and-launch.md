@@ -42,6 +42,8 @@ Framework changes are verified with `bun run framework:verify` and the separate 
 
 Dev starts its watchers before building and announces the URL after the first build. Saves during a build trigger another pass. A watcher failure at startup exits with the affected path. Later failures log once per path while dev retries and periodically checks the files. Fix the path or system watch limit to restore immediate feedback.
 
+Keep `src/images/` and configured PagesCMS media directories inside the project, even through links. Dev rechecks their targets after a folder is moved or replaced. If a link points outside the project, fix the link and save. Dev picks up the repair without a restart.
+
 ## Vercel
 
 Project includes Vercel config:

@@ -114,9 +114,14 @@ function uniqueRoots(roots: ImageSourceRoot[]) {
   return out
 }
 
-export async function imageSourceRoots(projectRoot = process.cwd()): Promise<ImageSourceRoot[]> {
+/** Every image root the project names, before checking that it exists and stays inside the project. */
+export async function configuredImageRoots(projectRoot: string): Promise<ImageSourceRoot[]> {
   const mediaRoots = (await pagesCmsMediaInputs(projectRoot)).map((input) => sourceRoot(projectRoot, input, input))
-  const roots = uniqueRoots([sourceRoot(projectRoot, 'src/images'), ...mediaRoots])
+  return uniqueRoots([sourceRoot(projectRoot, 'src/images'), ...mediaRoots])
+}
+
+export async function imageSourceRoots(projectRoot = process.cwd()): Promise<ImageSourceRoot[]> {
+  const roots = await configuredImageRoots(projectRoot)
   const projectReal = await realpath(projectRoot)
 
   for (const root of roots) {

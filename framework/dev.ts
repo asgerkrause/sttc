@@ -1,14 +1,14 @@
-import { watch } from 'fs'
-import { lstat, readdir, realpath, stat } from 'fs/promises'
+import { realpathSync, watch } from 'fs'
+import { lstat, readdir, stat } from 'fs/promises'
 import { basename, join, relative, sep } from 'path'
 import { spawn } from 'bun'
 import { loadContentCollections } from './build/content'
 import { findDistFile, requestPath } from './build/dist-file'
-import { imageSourceRoots } from './build/images'
+import { configuredImageRoots } from './build/images'
 import { isAssetPath } from './runtime/lib/paths.js'
 
 const packageRoot = import.meta.dir
-const root = process.cwd()
+const root = realpathSync(process.cwd())
 const src = join(root, 'src')
 const dist = join(root, 'dist')
 const preferredPort = Number(process.env.PORT ?? 3000)
@@ -55,6 +55,7 @@ async function runBuild() {
 let builtFrom = new Map<string, string>()
 let checkTimer: ReturnType<typeof setTimeout> | undefined
 let previousIdleScanMs = 0
+let nextCheck = 0
 
 /** Build when a source file differs from the last build. Watch events only make this run sooner. */
 async function check() {
@@ -78,13 +79,15 @@ async function check() {
 
 function scheduleCheck(delay: number) {
   clearTimeout(checkTimer)
+  nextCheck = performance.now() + delay
   checkTimer = setTimeout(check, delay)
 }
 
 function onWatch(_event: string, filename: string | null) {
   if (filename && shouldIgnoreWatch(filename)) return
   if (checking) changedWhileChecking = true
-  else scheduleCheck(DEBOUNCE_MS)
+  // Later events must not keep pushing an already scheduled scan into the future.
+  else if (nextCheck > performance.now() + DEBOUNCE_MS) scheduleCheck(DEBOUNCE_MS)
 }
 
 function shouldIgnoreWatch(filename: string) {
@@ -252,13 +255,25 @@ function watchFailed(path: string, error: unknown) {
   process.exit(1)
 }
 
-/** Keep one watcher on the directory now at `path`, and return its files with their modification time and size. */
+/** Recheck the target without yielding before opening or listing it. */
+function resolveNow(path: string) {
+  try {
+    return realpathSync(path)
+  } catch {
+    return ''
+  }
+}
+
+/** Optional paths were resolved during discovery. Skip one if a link has taken its place. */
 async function watchTree(path: string, recursive: boolean, required = true) {
   // A watcher stays on the directory it opened, so a replaced directory needs a new one.
-  const id = await stat(path).then(
+  const found = await stat(path).then(
     (entry) => (entry.isDirectory() ? `${entry.dev}:${entry.ino}:${entry.birthtimeMs}` : ''),
     () => '',
   )
+  const real = resolveNow(path)
+  const moved = !required && real !== path
+  const id = moved ? '' : found
   if (watchers.has(path) && watchers.get(path)?.id !== id) closeWatcher(path)
   if (!watchers.has(path) && (id || required)) {
     try {
@@ -275,64 +290,90 @@ async function watchTree(path: string, recursive: boolean, required = true) {
       watchFailed(path, error)
     }
   }
-  return fileStamps(path, recursive)
+  return moved ? [] : fileStamps(real, recursive)
 }
 
-async function fileStamps(dir: string, recursive: boolean): Promise<[string, string][]> {
+function isProjectFolder(path: string) {
+  if (!path.startsWith(root + sep)) return false
+  return !relative(root, path)
+    .split(sep)
+    .some((part) => part === '.git' || part === 'node_modules' || isBuildOutput(part))
+}
+
+/** List a resolved directory, unless a link has taken its place since. */
+async function fileStamps(dir: string, recursive: boolean, seen = new Set<string>()): Promise<[string, string][]> {
+  if (!dir || seen.has(dir) || resolveNow(dir) !== dir) return []
+  seen.add(dir)
   const entries = await readdir(dir, { withFileTypes: true }).catch(() => [])
   const stamps = await Promise.all(
     entries.map(async (entry): Promise<[string, string][]> => {
       const path = join(dir, entry.name)
       if (entry.isDirectory()) {
-        return recursive && entry.name !== '.git' && entry.name !== 'node_modules' ? fileStamps(path, true) : []
+        return recursive && entry.name !== '.git' && entry.name !== 'node_modules' ? fileStamps(path, true, seen) : []
       }
       if (shouldIgnoreWatch(entry.name)) return []
       // `sttc dev > dev.log` in the project root must not rebuild on its own output.
       if (dir === root && /\.(log|out)$/.test(entry.name)) return []
       const file = await stat(path).catch(() => null)
+      if (entry.isSymbolicLink() && file?.isDirectory()) {
+        const target = resolveNow(path)
+        if (!isProjectFolder(target)) return []
+        // A module link can switch between two directories whose files are already tracked.
+        const linked = recursive && dir.startsWith(src + sep) ? await fileStamps(target, true, seen) : []
+        return [[path, target], ...linked]
+      }
       return file?.isFile() ? [[path, `${file.ino}:${file.ctimeMs}:${file.mtimeMs}:${file.size}`]] : []
     }),
   )
   return stamps.flat()
 }
 
-/** Only validated media roots may be followed through a link. Poll explicitly configured hidden inputs. */
-async function mediaWatchRoots(files: Map<string, string>) {
-  const projectReal = await realpath(root)
-  const dirs: string[] = []
-  for (const { dir, label } of await imageSourceRoots(root)) {
-    const real = await realpath(dir).catch(() => projectReal)
-    const parts = relative(projectReal, real).split(sep)
-    if (parts.some((part) => !part || part === '.git' || part === 'node_modules' || isBuildOutput(part))) continue
+/** Resolve each optional directory once. Only ordinary sources can point outside the project. */
+async function sourceFolders(files: Map<string, string>) {
+  const roots = await configuredImageRoots(root).catch((error: unknown) => {
+    // The build reports invalid media.input. Keep tracking the default directory while the config is broken.
+    files.set('media.input', String(error))
+    return [{ dir: join(src, 'images'), label: 'src/images' }]
+  })
+  const uploads = join(root, 'media')
+  if ((await lstat(uploads).catch(() => null))?.isDirectory()) roots.push({ dir: uploads, label: 'media' })
+
+  const dirs = new Set<string>()
+  for (const { dir, label } of roots) {
+    const real = resolveNow(dir)
+    // Moving an empty directory back inside the project must clear the build error.
+    files.set(label, real)
+    if (!isProjectFolder(real)) continue
     if (label.split('/').some((part) => part.startsWith('.'))) {
-      for (const [path, stamp] of await fileStamps(dir, true)) files.set(path, stamp)
-    } else dirs.push(dir)
+      for (const [file, stamp] of await fileStamps(real, true)) files.set(file, stamp)
+    } else dirs.add(real)
+  }
+
+  function addSource(path: string) {
+    if (roots.some(({ dir }) => dir === path)) return
+    const real = resolveNow(path)
+    // Following the project root or an ancestor would pick up every build.
+    if (!real || real === root || root.startsWith(join(real, sep))) return
+    const containsMedia = roots.some(({ dir }) => dir.startsWith(path + sep))
+    if ((containsMedia || real.startsWith(root + sep)) && !isProjectFolder(real)) return
+    dirs.add(real)
+  }
+  addSource(join(root, 'content'))
+  for (const entry of await readdir(src, { withFileTypes: true }).catch(() => [])) {
+    if (entry.name === 'node_modules' || shouldIgnoreWatch(entry.name)) continue
+    if (entry.isDirectory() || entry.isSymbolicLink()) addSource(join(src, entry.name))
   }
   return dirs
 }
 
 async function scanSources() {
   const files = new Map<string, string>()
-  const media = await mediaWatchRoots(files).catch((error: unknown) => {
-    // The build reports an invalid media.input. Recording it makes a repair outside .pages.yml count as a change.
-    files.set('media.input', String(error))
-    return []
-  })
+  const optional = await sourceFolders(files)
   // Recursive scans skip symlinks. The content compiler reads just the files directly in each named collection.
   for (const { path } of await loadContentCollections(root).catch(() => [])) {
     const dir = join(root, path)
-    if ((await realpath(dir).catch(() => dir)) !== dir) {
-      for (const [file, stamp] of await fileStamps(dir, false)) files.set(file, stamp)
-    }
-  }
-  const optional = new Set([join(root, 'content'), ...media])
-  const uploads = join(root, 'media')
-  if ((await lstat(uploads).catch(() => null))?.isDirectory()) optional.add(uploads)
-  // The app can import modules from any source folder, including those created while dev is running.
-  for (const entry of await readdir(src, { withFileTypes: true }).catch(() => [])) {
-    if (entry.name === 'node_modules' || shouldIgnoreWatch(entry.name)) continue
-    // A linked src/images must pass imageSourceRoots, including when its target changes.
-    if (entry.isDirectory() || (entry.isSymbolicLink() && entry.name !== 'images')) optional.add(join(src, entry.name))
+    const real = resolveNow(dir)
+    if (real && real !== dir) for (const [file, stamp] of await fileStamps(real, false)) files.set(file, stamp)
   }
   for (const [path, { required }] of watchers) if (!required && !optional.has(path)) closeWatcher(path)
   const trees = await Promise.all([
