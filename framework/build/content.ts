@@ -130,13 +130,21 @@ const CONTENT_MEDIA_EXT_RE = /\.(jpe?g|png|webp)$/i
 function mediaRefPattern(siteUrl?: string) {
   const host = siteUrl?.replace(/^https?:\/\//i, '').replace(/\W/g, String.raw`\$&`)
   const own = host ? String.raw`(?:https?:)?//${host}(?![\w.:-])` : '(?!)'
-  const urlEnd = String.raw`\||\]\(|!?\[[^\]\n]*\]\(`
+  const base = String.raw`(?:\.\.?/)*(?:\.\.?)?`
+  // A `|`, the next link, or a `,` or `;` before a site image ends a URL.
+  const urlEnd = String.raw`\||\]\(|!?\[[^\]\n]*\]\(|[,;](?:${own})?${base}/(?:src|assets)/images/`
   const foreign = String.raw`(?!${own})(?:(?<![a-z0-9+.-])[a-z][a-z0-9+.-]*:)?//(?:(?!${urlEnd})(?:[^\s"'<>()]|\([^\s"'<>()]*\)))+`
-  const image = String.raw`((?:\.\.?/)*(?:\.\.?)?)/(?:src|assets)/images/([^\s)"'${'`'}]+)`
+  const image = String.raw`(${base})/(?:src|assets)/images/([^\s)"'${'`'}]+)`
   return new RegExp(String.raw`${foreign}|(?:(?<=${own})|(?<![\w~%./-]))${image}`, 'gi')
 }
 
-type MediaRef = { written: string; path: string; supported: boolean; index: number; inCode: boolean }
+type MediaRef = {
+  written: string
+  path: string
+  supported: boolean
+  index: number
+  inCode: boolean
+}
 
 /** Swaps each site image path for what `swap` returns. `path` is the optimized WebP file. */
 function replaceMediaRefs(value: string, siteUrl: string | undefined, swap: (ref: MediaRef) => string) {
@@ -160,6 +168,10 @@ function unsupportedMedia(ref: MediaRef, file: string, line: number) {
 // A mark is a number in U+FDD0 to U+FDD9 and an end sign. Unicode reserves these for use inside a program.
 const MEDIA_MARK_RE = /([\ufdd0-\ufdd9]+)\ufdda/g
 
+function mediaMark(id: number) {
+  return `${String(id).replace(/\d/g, (digit) => String.fromCharCode(0xfdd0 + Number(digit)))}\ufdda`
+}
+
 /**
  * Renders a markdown body with its site image paths optimized, except in code. Only the renderer knows what
  * is code, so each new path carries a mark, and the renderer hands back the code it finds.
@@ -167,8 +179,7 @@ const MEDIA_MARK_RE = /([\ufdd0-\ufdd9]+)\ufdda/g
 function renderBody(raw: string, start: number, file: string, siteUrl?: string) {
   const refs: MediaRef[] = []
   const marked = replaceMediaRefs(raw.slice(start), siteUrl, (ref) => {
-    const id = String(refs.push(ref) - 1)
-    return `${ref.path}${id.replace(/\d/g, (digit) => String.fromCharCode(0xfdd0 + Number(digit)))}\ufdda`
+    return ref.path + mediaMark(refs.push(ref) - 1)
   })
   const resolve = (text: string, pick: (ref: MediaRef) => string) => {
     let out = ''
@@ -182,15 +193,25 @@ function renderBody(raw: string, start: number, file: string, siteUrl?: string) 
     }
     return out + text.slice(cursor)
   }
-  const html = renderMarkdown(marked, {
-    file,
-    line: lineOf(raw, start),
-    code: (text) =>
-      resolve(text, (ref) => {
-        ref.inCode = true
-        return ref.written
-      }),
-  })
+  let html: string
+  try {
+    html = renderMarkdown(marked, {
+      file,
+      line: lineOf(raw, start),
+      code: (text) =>
+        resolve(text, (ref) => {
+          ref.inCode = true
+          return ref.written
+        }),
+    })
+  } catch (error) {
+    if (error instanceof BuildError) {
+      error.message = refs
+        .reduce((text, ref, id) => text.replaceAll(ref.path + mediaMark(id), ref.written), error.message)
+        .replace(MEDIA_MARK_RE, '')
+    }
+    throw error
+  }
   const unsupported = refs.find((ref) => !ref.supported && !ref.inCode)
   if (unsupported) throw unsupportedMedia(unsupported, file, lineOf(raw, start + unsupported.index))
   return {

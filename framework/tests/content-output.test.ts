@@ -21,7 +21,13 @@ function posts(files: SiteFiles) {
 }
 
 function boats(frontMatter: string, required = ['title']) {
-  const collection = { name: 'boats', path: 'content/boats', template: 'boat.html', route: 'fleet/{slug}', required }
+  const collection = {
+    name: 'boats',
+    path: 'content/boats',
+    template: 'boat.html',
+    route: 'fleet/{slug}',
+    required,
+  }
   return {
     'content/collections.json': JSON.stringify({ collections: [collection] }),
     'content/boats/solo.md': `---\ntitle: Solo\n${frontMatter}---\nBody\n`,
@@ -49,7 +55,9 @@ describe('media references', () => {
       '![Q](https://cdn.test/resize?src=/assets/images/photo.jpg)',
       '```md\n![x](/src/images/logo.svg)\n![x](/src/images/a.png)\n```',
     ].join('\n\n')
-    const files = posts({ 'content/posts/one.md': post(`${kept}\n\n![R](../../src/images/a.png)`) })
+    const files = posts({
+      'content/posts/one.md': post(`${kept}\n\n![R](../../src/images/a.png)`),
+    })
     await withSite(files, async ({ dir }) => {
       const [route] = await compileContentFrom({ rootDir: dir })
       expect(route?.markdown.trim()).toBe(`${kept}\n\n![R](../../assets/images/a.webp)`)
@@ -116,7 +124,9 @@ describe('absolute image URLs', () => {
 })
 
 test('an unsupported image outside code fails with its line', async () => {
-  const files = posts({ 'content/posts/one.md': post('`/src/images/a.svg`\n\n![x](/src/images/a.svg)') })
+  const files = posts({
+    'content/posts/one.md': post('`/src/images/a.svg`\n\n![x](/src/images/a.svg)'),
+  })
   await withSite(files, async ({ dir }) => {
     await expect(compileContentFrom({ rootDir: dir })).rejects.toMatchObject({
       message: 'Unsupported CMS media reference "/src/images/a.svg"',
@@ -125,10 +135,45 @@ test('an unsupported image outside code fails with its line', async () => {
   })
 })
 
+test.each([
+  ['https://a.test/a.png,/src/images/b.png', 'https://a.test/a.png,/assets/images/b.webp'],
+  ['https://a.test/a.png;../src/images/b.png', 'https://a.test/a.png;../assets/images/b.webp'],
+  ['//a.test/a.png,https://own.test/src/images/b.png', '//a.test/a.png,https://own.test/assets/images/b.webp'],
+  ['https://a.test/f_auto,q_1/assets/images/b.png', 'https://a.test/f_auto,q_1/assets/images/b.png'],
+])('a site image after an absolute URL and a separator is optimized: %s', async (written, published) => {
+  const files = posts({
+    'src/templates/post.html': '<article data-image="{{image}}">{{body}}</article>',
+    'content/posts/one.md': post(written, `image: ${written}\n`),
+  })
+  await withSite(files, async ({ dir }) => {
+    const [route] = await compileContentFrom({ rootDir: dir, siteUrl: 'https://own.test' })
+    expect(route?.body).toBe(`<article data-image="${published}"><p>${published}</p></article>`)
+  })
+})
+
+test('an unsafe URL error shows the image path as written', async () => {
+  for (const [url, body] of [
+    ['@/src/images/a.png', '![x](@/src/images/a.png)'],
+    ['</src/images/a.png>', '![x](</src/images/a.png>)'],
+    ['blob:/src/images/a.png', '<Card href="blob:/src/images/a.png" />'],
+    ['@/src/images/b.svg', '/src/images/a.png![x](@/src/images/b.svg)'],
+  ]) {
+    await withSite(posts({ 'content/posts/one.md': post(body ?? '') }), async ({ dir }) => {
+      await expect(compileContentFrom({ rootDir: dir })).rejects.toMatchObject({
+        message: `Unsafe markdown URL "${url}"`,
+        line: 6,
+      })
+    })
+  }
+})
+
 test('unsafe content errors count the front matter lines', async () => {
   const files = posts({ 'content/posts/one.md': post('one\n\nsee [x](javascript:alert)') })
   await withSite(files, async ({ dir }) => {
-    await expect(compileContentFrom({ rootDir: dir })).rejects.toMatchObject({ file: 'content/posts/one.md', line: 8 })
+    await expect(compileContentFrom({ rootDir: dir })).rejects.toMatchObject({
+      file: 'content/posts/one.md',
+      line: 8,
+    })
   })
 })
 
@@ -213,7 +258,9 @@ console.log(['2026-05-26 00:30', '2026-05-26T00:30:00', 'May 26, 2026', '2026/05
 })
 
 test('the RSS feed drops characters XML forbids', async () => {
-  const files = posts({ 'content/posts/one.md': post('Body', '', '2026-01-02', '"Line\\vone\\u0000 \\U0001F600"') })
+  const files = posts({
+    'content/posts/one.md': post('Body', '', '2026-01-02', '"Line\\vone\\u0000 \\U0001F600"'),
+  })
   await withSite(files, async (site) => {
     await site.build()
     expect(await site.dist('feed.xml')).toContain('<title>Lineone \u{1f600}</title>')

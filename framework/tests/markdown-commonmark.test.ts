@@ -61,6 +61,14 @@ describe('inline markdown', () => {
     )
   })
 
+  test('punctuation does not limit an asterisk', () => {
+    expect(render('**Note:**text and a**"b"**c')).toBe(
+      '<p><strong>Note:</strong>text and a<strong>&quot;b&quot;</strong>c</p>',
+    )
+    expect(render('**注意：**文字')).toBe('<p><strong>注意：</strong>文字</p>')
+    expect(render('a:_b_c ** d **')).toBe('<p>a:_b_c ** d **</p>')
+  })
+
   test('a backslash escapes punctuation outside code', () => {
     expect(render('\\*a\\* snake\\_case \\[x](/y) \\<br> \\d `\\*`')).toBe(
       '<p>*a* snake_case [x](/y) &lt;br&gt; \\d <code>\\*</code></p>',
@@ -105,7 +113,7 @@ describe('inline markdown', () => {
 
 describe('lists', () => {
   test('simple lists keep their output', () => {
-    expect(render('- a\n- **b**\n* c')).toBe('<ul><li>a</li><li><strong>b</strong></li><li>c</li></ul>')
+    expect(render('- a\n- **b**')).toBe('<ul><li>a</li><li><strong>b</strong></li></ul>')
     expect(render('1. a\n2. b')).toBe('<ol><li>a</li><li>b</li></ol>')
     expect(render('- # a\n- 2019. b\n- > 5')).toBe('<ul><li># a</li><li>2019. b</li><li>&gt; 5</li></ul>')
     expect(render('- a\n---')).toBe('<ul><li>a</li></ul>\n<hr>')
@@ -114,8 +122,39 @@ describe('lists', () => {
   test('numbers survive', () => {
     expect(render('1. Install\n\n2. Build')).toBe('<ol><li><p>Install</p></li><li><p>Build</p></li></ol>')
     expect(render('3. c\n4. d')).toBe('<ol start="3"><li>c</li><li>d</li></ol>')
-    expect(render('founded in\n1984. It moved')).toBe('<p>founded in 1984. It moved</p>')
     expect(render('steps\n1. a')).toBe('<p>steps</p>\n<ol><li>a</li></ol>')
+    expect(render('Steps:\n3. a\n4. b')).toBe('<p>Steps:</p>\n<ol start="3"><li>a</li><li>b</li></ol>')
+  })
+
+  test('another bullet marker starts another list', () => {
+    expect(render('- a\n\n* b\n* c')).toBe('<ul><li>a</li></ul>\n<ul><li>b</li><li>c</li></ul>')
+    expect(render('* a\n\n* b\n- c')).toBe('<ul><li><p>a</p></li><li><p>b</p></li></ul>\n<ul><li>c</li></ul>')
+    expect(render('- a\n  + b\n  * c')).toBe('<ul><li>a\n<ul><li>b</li></ul>\n<ul><li>c</li></ul></li></ul>')
+    expect(render('9. a\n10. b')).toBe('<ol start="9"><li>a</li><li>b</li></ol>')
+  })
+
+  test('a blank line after a nested list makes the item loose', () => {
+    expect(render('- a\n  - b\n\n  c')).toBe('<ul><li><p>a</p>\n<ul><li>b</li></ul>\n<p>c</p></li></ul>')
+  })
+
+  test.each([
+    ['- <Your name>\n- <Your email>', '<ul><li>&lt;Your name&gt;</li><li>&lt;Your email&gt;</li></ul>'],
+    ['1. <Company>\n2. <mark>', '<ol><li>&lt;Company&gt;</li><li>&lt;mark&gt;</li></ol>'],
+    ['* <Promise<void>>\n* </Card>', '<ul><li>&lt;Promise&lt;void&gt;&gt;</li><li>&lt;/Card&gt;</li></ul>'],
+    ['- <T>\n  text', '<ul><li>&lt;T&gt;\ntext</li></ul>'],
+    ['- a\n  > <Name>', '<ul><li>a\n<blockquote><p>&lt;Name&gt;</p></blockquote></li></ul>'],
+    ['- <Card>\n\n  `</Card>`', '<ul><li><p>&lt;Card&gt;</p>\n<p><code>&lt;/Card&gt;</code></p></li></ul>'],
+    ['  <Your name>', '<p>&lt;Your name&gt;</p>'],
+    ['<Card>\n<Icon>', '<p>&lt;Card&gt;\n&lt;Icon&gt;</p>'],
+  ])('a tag with no closing tag is text: %s', (src, html) => {
+    expect(render(src)).toBe(html)
+  })
+
+  test('items hold complete tags', () => {
+    expect(render('- <Card>x</Card>\n- <mark>y</mark>\n- <Chip />')).toBe(
+      '<ul><li><Card>x</Card></li><li><mark>y</mark></li><li><Chip /></li></ul>',
+    )
+    expect(render('- <Card>\n\n  *t*\n\n  </Card>')).toBe('<ul><li><Card>\n<p><em>t</em></p>\n</Card></li></ul>')
   })
 
   test('items hold nested lists, wrapped lines, and code', () => {
@@ -168,6 +207,7 @@ describe('components in markdown', () => {
     ['<base href="https://other.test/">', 'base'],
     ['<iframe src="/x"></iframe>', 'iframe'],
     ['<IFRAME src="/x"></IFRAME>', 'iframe'],
+    ['<svg><title><img src=x onerror=alert(1)></title></svg>', 'onerror'],
   ])('rejects unsafe markup inside a component: %s', (unsafe, message) => {
     for (const src of [`<Section id="a">${unsafe}</Section>`, `<Card>\n<Card title="b">${unsafe}</Card>\n</Card>`])
       expect(failure(src).message).toMatch(new RegExp(`^Unsafe .*${message}`))
@@ -193,7 +233,8 @@ describe('components in markdown', () => {
     '<a title="<Card><img src=x onerror=alert(1)></Card>">y</a>',
     "<a href='<Empty/>javascript:alert(1)'>y</a>",
     '<a hr{{x}}ef="javascript:alert(1)">y</a>',
-    '<svg><title><img src=x onerror=alert(1)></title></svg>',
+    // The composer reads named slots before it reads the component they are written in.
+    '<Card title="<slot name=\'top\'><img src=x onerror=alert(1)></slot>" />',
   ])('rejects malformed markup inside a component: %s', (html) => {
     expect(failure(`<Card>${html}</Card>`).message).toBe('Malformed HTML in markdown')
   })
@@ -206,6 +247,12 @@ describe('components in markdown', () => {
   <a href="mailto:a@b.test">m</a> <a href="tel:+45">t</a> <a href="#top">u</a> <br/>
 </Card>`
     expect(render(html)).toBe(html)
+  })
+
+  test('a component attribute may hold markup, because the component escapes it', () => {
+    for (const value of ['Learn more -->', '<!-- x', 'The <slot> element', 'Use </slot>', 'How </title> works'])
+      expect(render(`<Card cta="${value}">Body</Card>`)).toBe(`<Card cta="${value}">Body</Card>`)
+    expect(failure('<Card><p title="Learn more -->">x</p></Card>').message).toBe('Malformed HTML in markdown')
   })
 
   test('text that looks like a script URL or a handler passes', () => {

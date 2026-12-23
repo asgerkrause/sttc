@@ -138,6 +138,9 @@ const OPEN_TEXT_RE = /<(?:[A-Za-z/!?]|\s+[\w:-]+="|$)/
 const HIDDEN_MARKUP_RE =
   /<\/?slot\b|<\/(?:title|noscript|noembed|noframes|xmp)\b|\s(?:class|style)="\s*"|="[^"]*\{\{|<!--|-->/i
 
+// A component escapes its attributes when it prints them. Only a named slot is read from the source, before that.
+const HIDDEN_SLOT_RE = /<slot\s+name=/i
+
 /** A component block ships as written, so it must meet the rules that escaping gives all other markdown. */
 function assertSafePassthrough(html: string, opts: MarkdownOptions) {
   const line = (index: number) => lineAt(opts, html, index)
@@ -193,7 +196,8 @@ function assertSafeAttrs(
     const written = m[1] ?? ''
     const name = written.toLowerCase()
     const value = m[2] ?? m[3] ?? m[4] ?? ''
-    if (HIDDEN_MARKUP_RE.test(value) || (!isComponent && name.includes('{'))) throw malformed(index)
+    const hidden = isComponent ? HIDDEN_SLOT_RE : HIDDEN_MARKUP_RE
+    if (hidden.test(value) || (!isComponent && name.includes('{'))) throw malformed(index)
     // A component attribute is a handler only if the project's template makes it one.
     if (name === 'srcdoc' || (!isComponent && /^on[a-z]{3,}$/.test(name) && value)) {
       throw new BuildError(`Unsafe ${name} attribute in markdown`, {
@@ -230,10 +234,10 @@ const HELD_RE = /\0(\d+)\0/g
 const ESCAPE_RE = /\\([!-/:-@[-`{-~])/g
 // A backslash escape, a code span, a backtick run that opens no code span, or a bracket.
 const SPAN_RE = /\\([!-/:-@[-`{-~])|(`+)(?!`)([\s\S]*?[^`])\2(?!`)|`+|!?\[|\]/g
-// `(url "title")`. The URL has balanced parentheses, or ends at the first `)`.
-// A title may hold quotes, but no parenthesis after one, so it never runs into the next link.
+// `(url "title")`. The URL has balanced parentheses, or ends at the first `)`. A title stands in `"`, `'`, or `()`.
+// A double-quoted title may hold quotes, but no parenthesis after one, so it never runs into the next link.
 const TARGET_RE =
-  /\(((?:\\[!-/:-@[-`{-~]|[^()\s]|\((?:[^()\s]|\([^()\s]*\))*\))+|[^)\s]+)(?:\s+"((?:\\[\s\S]|[^"\\])*(?:"(?:\\[\s\S]|[^"\\()\n])*)*)")?\s*\)/y
+  /\(\s*((?:\\[!-/:-@[-`{-~]|[^()\s]|\((?:[^()\s]|\([^()\s]*\))*\))+|[^)\s]+)(?:\s+(?:"((?:\\[\s\S]|[^"\\])*(?:"(?:\\[\s\S]|[^"\\()\n])*)*)"|'((?:\\.|[^'\\\n])*)'|\(((?:\\.|[^()\\\n])*)\)))?\s*\)/y
 
 /**
  * Escapes once. Reads left to right as CommonMark does: a `]` closes the nearest open `[`, and its target is
@@ -281,9 +285,11 @@ function inline(raw: string, opts: MarkdownOptions): string {
         continue
       }
       cursor = SPAN_RE.lastIndex = TARGET_RE.lastIndex
-      const url = (target[1] ?? '').replace(ESCAPE_RE, '$1')
+      const [, written = '', ...titles] = target
+      const url = written.replace(ESCAPE_RE, '$1')
       if (!isSafeUrl(url)) throw unsafeUrl(url, opts, lineAt(opts, src, opener.index))
-      const title = target[2] ? ` title="${esc(target[2].replace(ESCAPE_RE, '$1'))}"` : ''
+      const text = titles.find(Boolean)
+      const title = text ? ` title="${esc(text.replace(ESCAPE_RE, '$1'))}"` : ''
       const html = opener.image
         ? `<img src="${esc(url)}" alt="${esc(
             restore(
@@ -321,15 +327,18 @@ function holdInlineHtml(text: string, hold: (html: string, source: string) => st
   )
 }
 
-/** CommonMark delimiter runs: `*` beside whitespace and `_` inside a word stay text. Held spans count as punctuation. */
+/**
+ * CommonMark delimiter runs: `*` beside whitespace and `_` inside a word stay text. Held spans count as punctuation.
+ * Unlike CommonMark, punctuation does not limit `*`, so `**Note:**text` is bold.
+ */
 function emphasis(text: string): string {
   const runs = [...text.matchAll(/(?<=(.|^))(\*+|_+)(?=(.|$))/gsu)].map((m) => {
     const [, before = '', marks = '', after = ''] = m
     const [spaceBefore, spaceAfter] = [before, after].map((c) => !c || /\s/.test(c))
     const [punctBefore, punctAfter] = [before, after].map((c) => /[\p{P}\p{S}\0]/u.test(c))
-    const left = !spaceAfter && (!punctAfter || spaceBefore || punctBefore)
-    const right = !spaceBefore && (!punctBefore || spaceAfter || punctAfter)
     const word = marks.startsWith('_')
+    const left = !spaceAfter && (!word || !punctAfter || spaceBefore || punctBefore)
+    const right = !spaceBefore && (!word || !punctBefore || spaceAfter || punctAfter)
     return {
       char: marks.slice(0, 1),
       size: marks.length,
@@ -377,7 +386,11 @@ type Block = { content: string; paragraph: boolean; spaced: boolean }
 const HR_RE = /^[-*_]{3,}\s*$/
 // Deeper indentation is text, for the closing line too.
 const FENCE_RE = /^ {0,3}(`{3,})([^`]*)$/
-const LIST_ITEM_RE = /^( {0,3})(?:[-*+]|(\d{1,9})\.)(\s+)(.*)$/
+// Closed fences, and code spans within a paragraph.
+const CODE_RE =
+  /^[^`\n]*(`{3,})[^`\n]*\n[\s\S]*?\n[ \t>]*\1`*[ \t]*$|(?<!`)(`+)(?!`)(?:(?!\n[ \t]*\n)[\s\S])*?(?<!`)\2(?!`)/gm
+const COMPONENT_TAG_RE = /<(\/?)([A-Z][A-Za-z0-9]*)(?=[\s/>])(?:"[^"]*"|'[^']*'|[^"'>])*>/g
+const LIST_ITEM_RE = /^( {0,3})([-*+]|\d{1,9}\.)(\s+)(.*)$/
 
 function isTableStart(lines: string[], i: number) {
   return !!lines[i]?.includes('|') && /^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)+\|?\s*$/.test(lines[i + 1] ?? '')
@@ -402,10 +415,10 @@ function renderTable(lines: string[], opts: MarkdownOptions, line: number) {
 }
 
 /**
- * Length of the component tags that open `text`: self-closing, closing, and paired tags, and an open tag
- * that is alone on its line. Other text starting with `<Name` is prose.
+ * Length of the component tags that open `text`: self-closing and paired tags, and an open or closing tag that
+ * `lone` accepts. Other text starting with `<Name` is prose. An open tag must be alone on its line.
  */
-function componentLength(text: string) {
+function componentLength(text: string, open: string[] = [], lone: (token: HtmlToken) => boolean = () => true) {
   const tags = throughLastTag(text)
   let end = 0
   for (const token of htmlTokens(tags)) {
@@ -415,33 +428,75 @@ function componentLength(text: string) {
       const closes = tags.includes(`</${token.name}`, token.end)
       const close = closes && closingToken(htmlTokens(tags, token.end), token.name)
       if (close) end = close.end
-      else if (/^[ \t]*(?:\n|$)/.test(text.slice(token.end))) end = token.end
+      else if (/^[ \t]*(?:\n|$)/.test(text.slice(token.end)) && lone(token)) end = token.end
       else break
     } else if (token.kind === 'broken') {
       // An unclosed quote: hand the tag over, so it fails as malformed instead of printing its source.
-      if (text.trimEnd().endsWith('>')) return text.length
+      if (/^<[A-Z][A-Za-z0-9]*\s[^>]*>$|<\/[A-Z][A-Za-z0-9]*>$/.test(text.trimEnd()) && lone(token)) return text.length
       break
-    } else end = token.end
+    } else if (token.kind === 'close' && !lone(token)) break
+    else end = token.end
   }
   // `<A>one</A> and <B>two</B>` is one block.
-  return end && /<\/[A-Z][A-Za-z0-9]*\s*>$/.test(text.trimEnd()) ? text.length : end
+  return end && closesTags(text.slice(end), open) ? text.length : end
 }
 
-function isListItem(line: string) {
-  const item = line.match(LIST_ITEM_RE)
-  return !!item?.[4] && (!item[2] || Number(item[2]) === 1)
+/** Identifies a tag by its line and the characters left on it. Those stay the same when the line's start is cut off. */
+function tagPlace(text: string, index: number, line: number) {
+  const end = text.indexOf('\n', index)
+  return `${line}:${(end < 0 ? text.length : end) - index}`
 }
 
-/** Whether line `i` ends the paragraph above it. As in CommonMark, a numbered list must start at 1 to do so. */
+/** The places of the open component tags that a later tag closes, both outside code. */
+function pairedTags(lines: string[]) {
+  const text = lines.join('\n').replace(CODE_RE, (code) => code.replace(/[^\n]/g, ' '))
+  const paired = new Set<string>()
+  const open = new Map<string, string[]>()
+  let line = 0
+  let cursor = 0
+  for (const m of throughLastTag(text).matchAll(COMPONENT_TAG_RE)) {
+    const [tag, slash, name = ''] = m
+    line += text.slice(cursor, m.index).split('\n').length - 1
+    cursor = m.index
+    if (tag.endsWith('/>')) continue
+    const places = open.get(name) ?? []
+    open.set(name, places)
+    if (!slash) places.push(tagPlace(text, m.index, line))
+    else {
+      const place = places.pop()
+      if (place) paired.add(place)
+    }
+  }
+  return paired
+}
+
+/** Whether `text` ends in a component's closing tag and leaves none open. It may close the ones in `open`. */
+function closesTags(text: string, open: string[]) {
+  if (!/<\/[A-Z][A-Za-z0-9]*\s*>$/.test(text.trimEnd())) return false
+  const names = [...open]
+  for (const { kind, name, selfClosing } of htmlTokens(text)) {
+    if (!COMPONENT_NAME_RE.test(name) || selfClosing) continue
+    if (kind !== 'close') names.push(name)
+    else if (names.pop() !== name) return false
+  }
+  if (names.length > open.length) return false
+  open.length = names.length
+  return true
+}
+
+/** Whether line `i` ends the paragraph above it. */
 function interruptsParagraph(lines: string[], i: number) {
   const line = (lines[i] ?? '').replace(/^ {1,3}(?=\S)/, '')
-  if (/^(?:#{1,6}\s|>)/.test(line) || FENCE_RE.test(line) || isListItem(line) || isTableStart(lines, i)) return true
+  if (/^(?:#{1,6}\s|>)/.test(line) || FENCE_RE.test(line) || LIST_ITEM_RE.test(line) || isTableStart(lines, i))
+    return true
   if (!/^<\/?[A-Z]/.test(line) || componentLength(line) < line.trimEnd().length) return false
   // A lone open tag is more likely prose about a component.
   return /\/>\s*$|<\/[^>]*>\s*$/.test(line)
 }
 
 function renderList(lines: string[], start: number, opts: MarkdownOptions) {
+  // Another bullet starts another list. Numbers only have to be numbers.
+  const kind = (marker = '') => marker.replace(/\d+/, '')
   const first = lines[start]?.match(LIST_ITEM_RE)?.[2]
   const items: Block[][] = []
   let loose = false
@@ -449,12 +504,12 @@ function renderList(lines: string[], start: number, opts: MarkdownOptions) {
   let i = start
   while (i < lines.length) {
     const item = lines[i]?.match(LIST_ITEM_RE)
-    if (!item || (item[2] === undefined) !== (first === undefined)) break
+    if (!item || kind(item[2]) !== kind(first)) break
     loose ||= blank
     blank = false
-    const [, indent = '', number = '', space = '', text = ''] = item
+    const [, indent = '', marker = '', space = '', text = ''] = item
     // The item's text column. Later lines indented this far belong to the item.
-    const column = indent.length + number.length + 1 + (text && /^ {1,4}$/.test(space) ? space.length : 1)
+    const column = indent.length + marker.length + (text && /^ {1,4}$/.test(space) ? space.length : 1)
     const body = [text]
     const line = (opts.line ?? 1) + i
     let fence = text.match(FENCE_RE)?.[1]
@@ -482,14 +537,22 @@ function renderList(lines: string[], start: number, opts: MarkdownOptions) {
     (blocks) =>
       `<li>${blocks.map((block) => (block.paragraph && !loose ? block.content.slice(3, -4) : block.content)).join('\n')}</li>`,
   )
-  const tag = first === undefined ? 'ul' : 'ol'
-  const from = first === undefined || Number(first) === 1 ? '' : ` start="${Number(first)}"`
-  return { content: `<${tag}${from}>${html.join('')}</${tag}>`, end: i }
+  const number = parseInt(first ?? '')
+  const tag = Number.isNaN(number) ? 'ul' : 'ol'
+  const from = tag === 'ul' || number === 1 ? '' : ` start="${number}"`
+  // A blank line after the last item also separates the list from what follows.
+  return { content: `<${tag}${from}>${html.join('')}</${tag}>`, end: blank ? i - 1 : i }
 }
 
-/** In a list item, the first line is text, code, or a component, so `- 2019. A year` and `- > 90%` keep their characters. */
-function tokenize(source: string[], opts: MarkdownOptions, inItem = false): Block[] {
+/**
+ * In a list item, the first line is text, code, or a component, so `- 2019. A year` and `- > 90%` keep their
+ * characters. `inList` also counts for quotes inside the item.
+ */
+function tokenize(source: string[], opts: MarkdownOptions, inItem = false, inList = inItem): Block[] {
   const lines = [...source]
+  /** Component tags whose closing tag is in a later block. */
+  const open: string[] = []
+  let pairs: Set<string> | undefined
   const blocks: Block[] = []
   let spaced = false
   let i = 0
@@ -551,7 +614,7 @@ function tokenize(source: string[], opts: MarkdownOptions, inItem = false): Bloc
         buf.push(lines[i].replace(/^ {0,3}>\s?/, ''))
         i++
       }
-      add(`<blockquote>${renderLines(buf, at)}</blockquote>`)
+      add(`<blockquote>${renderLines(buf, at, inList)}</blockquote>`)
       continue
     }
 
@@ -575,17 +638,34 @@ function tokenize(source: string[], opts: MarkdownOptions, inItem = false): Bloc
 
     if (line.startsWith('<')) {
       // Kept for the next component of the same block, so many of them do not each scan to its end.
-      if (end <= i) {
+      const first = end <= i
+      if (first) {
         end = i + 1
         while (end < lines.length && lines[end].trim() !== '') end++
       }
       const html = [line, ...lines.slice(i + 1, end)].join('\n')
-      if (SAFE_HTML_RE.test(html.trim())) {
+      // A tag that is a whole unindented block is meant as a tag. Another one with no closing tag, such as
+      // `- <Your name>`, is text.
+      const strict = inList || indent > 0
+      if (!strict && SAFE_HTML_RE.test(html.trim())) {
         add(html)
         i = end
         continue
       }
-      const length = componentLength(html)
+      const length = componentLength(html, open, (token) => {
+        if (token.kind === 'broken') return !strict
+        const alone = !strict && first && token.index === 0 && !html.slice(token.end).trim()
+        if (token.kind === 'close') {
+          const at = open.lastIndexOf(token.name)
+          if (at >= 0) open.length = at
+          return at >= 0 || alone
+        }
+        pairs ??= pairedTags(source)
+        const row = i + lineOf(html, token.index) - 1
+        if (!alone && !pairs.has(tagPlace(html, token.index, row))) return false
+        open.push(token.name)
+        return true
+      })
       if (length) {
         const rest = html.slice(length)
         const block = rest.trim() ? html.slice(0, length) : html
@@ -614,8 +694,8 @@ function tokenize(source: string[], opts: MarkdownOptions, inItem = false): Bloc
   return blocks
 }
 
-function renderLines(lines: string[], opts: MarkdownOptions) {
-  return tokenize(lines, opts)
+function renderLines(lines: string[], opts: MarkdownOptions, inList = false) {
+  return tokenize(lines, opts, false, inList)
     .map((block) => block.content)
     .join('\n')
 }

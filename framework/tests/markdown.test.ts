@@ -31,8 +31,20 @@ const ok = true
   test('long paragraphs keep their code and links, quickly', () => {
     const started = process.cpuUsage()
     expect(render(`${'word '.repeat(50_000)}\`x*y*z\``)).toEndWith('<code>x*y*z</code></p>')
-    for (const part of ['[', '![', '](/a ', '](/a "', '[a](/b "', '[a](/b) ', '[![a](/b)](/c) ', '`', '[a`b`'])
-      expect(render(part.repeat(5_000) + '[Go](/go)')).toEndWith('<a href="/go">Go</a></p>')
+    for (const part of [
+      '[',
+      '![',
+      '](/a ',
+      '](/a "',
+      "](/a '",
+      '](/a (',
+      '[a](/b "',
+      '[a](/b) ',
+      '[![a](/b)](/c) ',
+      '`',
+      '[a`b`',
+    ])
+      expect(render(`Go ${part.repeat(5_000)}[Go](/go)`)).toEndWith('<a href="/go">Go</a></p>')
     // CPU time, so a busy machine does not fail it.
     expect(process.cpuUsage(started).user / 1000).toBeLessThan(1500)
   })
