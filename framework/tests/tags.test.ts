@@ -152,13 +152,14 @@ describe('component tag parser', () => {
       '<svg><style/></svg><style>a{}</style>',
       '<svg><script href="/graph.js" /></svg><script>1</script>',
       '<textarea>Paste a <script> or <!-- tag, <b title=" </textarea><script>1</script>',
-      '<title>How <style> works</title><style>a{}</style>',
+      '<head><title>How <style> works</title><style>a{}</style>',
       '<script data-base=/docs/>"<Gone />"</script>',
     ])
       expect(nextComponent(`${inert}<Card />`)?.name).toBe('Card')
     expect(nextComponent('<textarea>a <!-- <Card /></textarea>')?.name).toBe('Card')
     expect(nextComponent('<title>a<!-- <Gone /> --></title><Card />')?.name).toBe('Card')
-    expect(nextComponent('<title>a <Card title="<!-- b -->" /></title>')?.attrs).toEqual({ title: '<!-- b -->' })
+    expect(nextComponent('<svg><title>a<!-- <title>b</title> <Gone /> --></title></svg><Card />')?.name).toBe('Card')
+    expect(nextComponent('<head><title>a <!-- <Card /></title></head>')?.name).toBe('Card')
     expect(nextComponent('<Title>a <!-- </Title> --></Title>')?.children).toBe('a <!-- </Title> -->')
     expect([...htmlTokens('<img src=/a/><br/><hr class="x" />')].map((token) => token.selfClosing)).toEqual([
       false,

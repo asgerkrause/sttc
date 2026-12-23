@@ -100,7 +100,8 @@ function assertNoUnsafeHtml(src: string, opts: MarkdownOptions) {
 
 const HELD_RE = /\0(\d+)\0/g
 const INLINE_RE = /`([^`\n]+)`|!?\[|\]/g
-const LINK_TAIL_RE = /\(([^)\s]+)(?:\s+&quot;(.*?)&quot;)?\)/y
+// A title may hold quotes, but no parenthesis after one, so it never runs into the next link.
+const LINK_TAIL_RE = /\(([^)\s]+)(?:\s+&quot;((?:(?!&quot;).)*(?:&quot;(?:(?!&quot;)[^()\n])*)*)&quot;)?\s*\)/y
 
 /**
  * Escapes once and reads left to right, so nothing inside code, a URL, or a title is read as markup. Finished

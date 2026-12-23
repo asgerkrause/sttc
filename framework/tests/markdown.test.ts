@@ -31,7 +31,7 @@ const ok = true
   test('long paragraphs keep their code and links, quickly', () => {
     const started = process.cpuUsage()
     expect(render(`${'word '.repeat(50_000)}\`x*y*z\``)).toEndWith('<code>x*y*z</code></p>')
-    for (const part of ['[', '![', '](/a ', '](/a "', '[a](/b) ', '[![a](/b)](/c) ', '`', '[a`b`'])
+    for (const part of ['[', '![', '](/a ', '](/a "', '[a](/b "', '[a](/b) ', '[![a](/b)](/c) ', '`', '[a`b`'])
       expect(render(part.repeat(5_000) + '[Go](/go)')).toEndWith('<a href="/go">Go</a></p>')
     // CPU time, so a busy machine does not fail it.
     expect(process.cpuUsage(started).user / 1000).toBeLessThan(1500)
@@ -45,6 +45,12 @@ const ok = true
       '<p><a href="/g" title="Try ![a](/b.png)"><img src="/i" alt="a" title="Photo (jpg) [1]" loading="lazy"></a></p>',
     )
     expect(render('[a [b](/c) d](/e) [[1]](/f)')).toBe('<p>[a <a href="/c">b</a> d](/e) <a href="/f">[1]</a></p>')
+    expect(render('[Docs](/ "Home" ) and `setup` and [Help](/ "Help")')).toBe(
+      '<p><a href="/" title="Home">Docs</a> and <code>setup</code> and <a href="/" title="Help">Help</a></p>',
+    )
+    expect(render('[a](/b "Say "hi" now") [c](/d "x" y) "z")')).toBe(
+      '<p><a href="/b" title="Say &quot;hi&quot; now">a</a> [c](/d &quot;x&quot; y) &quot;z&quot;)</p>',
+    )
     expect(render('Press [ then [Go](/go)')).toBe('<p>Press [ then <a href="/go">Go</a></p>')
     expect(render('[![a](/a.png)](/keys "Press `") `x`')).toBe(
       '<p><a href="/keys" title="Press `"><img src="/a.png" alt="a" loading="lazy"></a> <code>x</code></p>',

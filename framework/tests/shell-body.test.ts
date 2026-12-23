@@ -61,7 +61,7 @@ describe('route body in the shell', () => {
   })
 
   test('leaves a comment in an SVG title of a component alone', async () => {
-    const title = '<title>Home<!-- <Gone /> <Image src="bad.jpg" /> --></title>'
+    const title = '<title>Home<!-- <title>Old</title> <Gone /> <Image src="bad.jpg" /> --></title>'
     await withSite(
       { 'src/shell.html': shell('<svg><IconTitle /></svg><main></main>'), 'src/components/IconTitle.html': title },
       async (site) => {
