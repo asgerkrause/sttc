@@ -223,9 +223,13 @@ describe('slots', () => {
   })
 
   test('code that only looks like an attribute with no value still fails the build', async () => {
-    for (const html of [`<p onclick="const a = '{{c}}'">x</p>`, `<!-- a = '{{c}}' --><p>x</p>`]) {
-      expect(await failure(page('<A />', { A: `<p>y</p>${html}` })).then((e) => e.message)).toContain('{{c}}')
-    }
+    const A = `<p>y</p><p onclick="const a = '{{c}}'">x</p>`
+    expect((await failure(page('<A />', { A }))).message).toContain('{{c}}')
+  })
+
+  test('such code in a comment stays as written', async () => {
+    const A = `<p>y</p><!-- a = '{{c}}' --><p>x</p>`
+    expect(await main(page('<A />', { A }))).toBe(A)
   })
 })
 

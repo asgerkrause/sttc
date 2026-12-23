@@ -7,6 +7,7 @@ import { loadSiteConfig as readSiteConfig } from './site-config'
 import { buildYear } from './source-files'
 import { publicMarkdownPathFromSlug, routeJsonPathFromSlug, slugFromPath } from '../runtime/lib/paths.js'
 import {
+  blankComments,
   closingToken,
   components,
   htmlTokens,
@@ -519,8 +520,9 @@ export function createComposer(
     const lead = raw.slice(0, raw.length - html.length)
     const match = html.match(HEAD_WRAPPER_RE)
     if (!match) return { seoAttrs: {} as Record<string, string>, extraHead: '', body: newlines(lead) + html.trimEnd() }
-    const seoMatch = match[1].match(SEO_RE)
-    if (!seoMatch && /<SEO\b/i.test(match[1])) {
+    const live = blankComments(match[1])
+    const seoMatch = live.match(SEO_RE)
+    if (!seoMatch && /<SEO\b/i.test(live)) {
       throw new BuildError('<SEO> must be self-closing', { file: fileHint, hint: 'Use <SEO ... /> inside <head>.' })
     }
     let end = 0
@@ -538,7 +540,8 @@ export function createComposer(
       )
     }
     const seoAttrs = seoMatch ? decodeAttrs(parseAttrs(seoMatch[1] ?? '')) : {}
-    const extraHead = seoMatch ? match[1].replace(seoMatch[0], '').trim() : match[1].trim()
+    const seoAt = seoMatch?.index ?? 0
+    const extraHead = (match[1].slice(0, seoAt) + match[1].slice(seoAt + (seoMatch?.[0].length ?? 0))).trim()
     const body = newlines(lead + match[0]) + html.slice(match[0].length).trimEnd()
     return { seoAttrs, extraHead, body }
   }
@@ -625,7 +628,7 @@ export function createComposer(
       rejectStyleInRoute(routedRaw, fileHint)
 
       const { seoAttrs, extraHead: seoHead, body } = stripHeadWrapper(routedRaw, fileHint)
-      const inlineSeo = body.search(/<SEO\b/i)
+      const inlineSeo = blankComments(body).search(/<SEO\b/i)
       if (inlineSeo !== -1) {
         throw buildErrorAt('<SEO /> is only accepted inside the route <head>', body, inlineSeo, {
           file: fileHint,
@@ -656,7 +659,7 @@ export function createComposer(
 
   async function prepareShellSource(raw: string) {
     const fileHint = 'src/shell.html'
-    if (/<SEO\b/i.test(raw)) {
+    if (/<SEO\b/i.test(blankComments(raw))) {
       throw new BuildError('<SEO /> is route-only and cannot appear in src/shell.html', {
         file: fileHint,
         hint: 'Put one <SEO ... /> directive in each route <head>.',

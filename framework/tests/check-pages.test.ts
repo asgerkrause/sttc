@@ -209,6 +209,61 @@ describe('public asset references', () => {
   })
 })
 
+describe('comments', () => {
+  const Promo = '<div><h2>{{slot:heading}}</h2>{{slot}}</div>'
+  const components = { 'src/components/Promo.html': Promo, 'src/components/Tip.html': '<b title="{{title}}">T</b>' }
+  /** The same markup in a page, a component, a content template, and the shell. */
+  const everywhere = (html: string): SiteFiles[] => [
+    page(html),
+    { ...page('<Card />'), 'src/components/Card.html': `<i>c</i>${html}` },
+    { ...post('Hi'), 'src/templates/post.html': `<h1>{{title}}</h1>${html}{{body}}` },
+    shell('', html),
+    shell(html),
+  ]
+
+  test('a slot or a placeholder in a comment is not live', async () => {
+    const dead = '<!-- <Promo><slot name="heading">Old</slot></Promo>\n<Tip title="{{missing}}" /> {{gone}} -->'
+    for (const files of everywhere(dead)) expect(await buildError({ ...components, ...files })).toBe('')
+    const inside = page('<Promo><!-- <slot name="heading">Old</slot> --></Promo>')
+    expect(await buildError({ ...components, ...inside })).toBe('')
+    expect(await buildError({ 'src/files/old.html': '<!-- {{gone}} <slot> --><p>Old</p>' })).toBe('')
+  })
+
+  test('a real one next to a comment still fails', async () => {
+    for (const files of everywhere('<!--\n<slot> {{gone}} --><p>{{missing}}</p><slot name="x">y</slot><!-- x -->')) {
+      const error = await buildError({ ...components, ...files })
+      expect(error).toContain('unresolved template placeholder "{{missing}}"')
+      expect(error).toContain('stray <slot> tag "<slot name="x">" in output')
+      expect(error).not.toContain('gone')
+    }
+    const error = await buildError(page('<!--\n<slot> --><textarea><!-- {{missing}} --></textarea>'))
+    expect(error).toContain('unresolved template placeholder "{{missing}}"')
+  })
+
+  test('a commented-out <SEO /> neither names the page nor fails', async () => {
+    const dead = '<!-- <SEO title="Old" /> -->'
+    await withSite(
+      {
+        ...shell(`<meta charset="utf-8">${dead}`, dead),
+        'src/pages/a.html': `<head>${dead}\n<SEO title="New" />\n<meta name="x" content="y"></head>${dead}<h1>A</h1>`,
+        'src/pages/b.html': `<head>${dead}</head><h1>B</h1>`,
+      },
+      async (site) => {
+        await site.build()
+        expect(await site.dist('a/index.html')).toContain('<title data-snz-head>New</title>')
+        expect(await site.dist('a/index.html')).toContain('<meta name="x" content="y" data-snz-head>')
+        expect(await site.dist('b/index.html')).toContain('<title data-snz-head>B — Fixture</title>')
+      },
+    )
+    const starter = await Bun.file(new URL('../../templates/default/src/pages/index.html', import.meta.url)).text()
+    const old = starter.match(/<SEO[^>]*>/)?.[0]
+    const index = `<head><!-- ${old} --><SEO title="New" /></head><h1>Home</h1>`
+    expect(await buildError({ 'src/pages/index.html': index }, ['--launch'])).not.toContain('launch title')
+    expect(await buildError(page('<SEO title="Real" />'))).toContain('only accepted inside the route <head>')
+    expect(await buildError(shell('<SEO title="Real" />'))).toContain('route-only')
+  })
+})
+
 describe('page title', () => {
   test('an SVG title in the shell head is not the page title', async () => {
     const svg = '<svg><title>Sprite</title></svg>'

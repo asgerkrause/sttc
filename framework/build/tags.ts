@@ -225,6 +225,19 @@ function throughClose(html: string, open: HtmlToken, unclosed: Set<string>) {
   return []
 }
 
+/** The source with its comments blanked out. Every other character keeps its index and line. */
+export function blankComments(html: string, tokens?: Iterable<HtmlToken>) {
+  if (!html.includes('<!--')) return html
+  let out = ''
+  let cursor = 0
+  for (const { kind, index, end } of tokens ?? htmlTokens(html)) {
+    if (kind !== 'comment') continue
+    out += html.slice(cursor, index) + html.slice(index, end).replace(/[^\n]/g, ' ')
+    cursor = end
+  }
+  return out + html.slice(cursor)
+}
+
 /** Component tags that start between `from` and `to`; they may end after `to`. */
 function* componentTags(html: string, from: number, to: number) {
   let pos = from
