@@ -7,18 +7,14 @@ import { buildErrorAt, BuildError, lineOf } from './errors'
 const COMMENT = '<!--(?:-?>|[\\s\\S]*?(?:--!?>|$))'
 // A quote opens a value only after `=`; a quote that never closes leaves the tag unmatched.
 const ATTRS = `(?:[^>=]|=(?!\\s*["'])|=\\s*"[^"]*"|=\\s*'[^']*')*`
+// The last two parts match the start of a tag that ends nowhere, or only after a component inside it.
 const HTML_TOKEN_RE = new RegExp(
-  `${COMMENT}|<!\\[CDATA\\[|<(/?)([A-Za-z][^\\s/<>]*)(?=[\\s/>])(${ATTRS})>|<([A-Z][A-Za-z0-9]*)`,
+  `${COMMENT}|<!\\[CDATA\\[|<(/?)([A-Za-z][^\\s/<>]*)(?=[\\s/>])(${ATTRS})>|<([A-Z][A-Za-z0-9]*)|<(/?)([a-z][^\\s/<>]*)(?=[\\s/])`,
   'g',
 )
-// The rest of a tag from outside a quoted value, or from inside a double- or single-quoted one.
-const TAG_REST_RES = new Map(
-  Object.entries({ '': '', '"': '[^"]*"', "'": "[^']*'" }).map(([quote, value]) => [
-    quote,
-    new RegExp(`(${value}${ATTRS})>`, 'y'),
-  ]),
-)
-const COMPONENT_TAG_RE = new RegExp(`<(/?)([A-Z][^\\s/<>]*)(?=[\\s/>])(${ATTRS})>|<([A-Z][A-Za-z0-9]*)`, 'g')
+const COMPONENT_TAG = `<(/?)([A-Z][^\\s/<>]*)(?=[\\s/>])(${ATTRS})>|<([A-Z][A-Za-z0-9]*)`
+const COMPONENT_TAG_RE = new RegExp(COMPONENT_TAG, 'g')
+const COMPONENT_HERE_RE = new RegExp(COMPONENT_TAG, 'y')
 // <Script> and <TextArea> are component names, not the HTML elements.
 const RAW_NAME_RE = /^(?!Script$|Style$)(?i:script|style)$/
 const TEXT_NAME_RE = /^(?![A-Z]\w*[a-z])(?i:textarea|iframe|xmp|noembed|noframes)$/
@@ -53,6 +49,7 @@ export function* htmlTokens(html: string, from = 0): Generator<HtmlToken> {
   const unclosed = new Set<string>()
   let inHead = false
   let svgDepth = 0
+  let endless = 0
   let pos = from
   while (true) {
     HTML_TOKEN_RE.lastIndex = pos
@@ -60,120 +57,136 @@ export function* htmlTokens(html: string, from = 0): Generator<HtmlToken> {
     if (!m) return
     pos = m.index + m[0].length
     if (m[0] === '<![CDATA[') {
-      const end = html.indexOf(']]>', pos)
-      if (end < 0) continue
-      yield* componentTags(html.slice(0, end), pos, end)
-      pos = end
+      pos = yield* textComponents(html, pos, '<![cdata[', (at) => html.indexOf(']]>', at))
       continue
     }
-    const token = tagToken(m)
+    let token = tagToken(m)
     if (token.kind === 'comment' || token.kind === 'broken') {
       yield token
       continue
     }
+    const inner: HtmlToken[] = []
+    if (m[6] || (!/^[A-Z]/.test(token.name) && /<\/?[A-Z]/.test(token.attrs))) {
+      const nameEnd = html.indexOf(token.name, m.index) + token.name.length
+      // Each tag that never ends is read to the end of the source, so stop trying after a few.
+      const tag = endless < 20 ? readTag(html, nameEnd, unclosed, inner) : null
+      if (!tag) {
+        endless++
+        if (!m[6]) yield token
+        pos = nameEnd
+        continue
+      }
+      token = { ...token, ...tag }
+      pos = token.end
+    }
     const name = token.name.toLowerCase()
     if (token.name === 'head' || token.name === 'body') inHead = token.name === 'head' && token.kind === 'open'
-    let { selfClosing } = token
-    const inner: HtmlToken[] = []
-    if (!/^[A-Z]/.test(token.name)) {
-      // The tag's attributes with each component as one word: in `href=/<Locale />/` the last slash is in the value.
-      let words = ''
-      let quote = ''
-      let from = token.end - 1 - token.attrs.length
-      for (let part = token; /<\/?[A-Z]/.test(part.attrs);) {
-        const tags = [...attrComponents(html, part)]
-        const spans = closeSpans(html, tags, unclosed)
-        inner.push(...tags)
-        for (const span of spans) {
-          const text = `${html.slice(from, span.index)}x`
-          quote = openQuote(quote, text)
-          words += text
-          from = span.end
-        }
-        // A `>` in a component inside the tag ends the match early, so read on to the tag's own `>`.
-        pos = Math.max(pos, from)
-        const restRe = spans.length > 0 && pos === from ? TAG_REST_RES.get(quote) : undefined
-        if (!restRe) break
-        restRe.lastIndex = pos
-        const rest = restRe.exec(html)
-        if (!rest) break
-        pos += rest[0].length
-        part = { ...part, attrs: rest[1] ?? '', end: pos }
-      }
-      if (inner.length > 0) selfClosing = endsInSlash(words + html.slice(from, pos - 1))
+    if (token.name === 'svg' && !token.selfClosing) {
+      svgDepth = Math.max(0, svgDepth + (token.kind === 'open' ? 1 : -1))
     }
-    if (token.name === 'svg' && !selfClosing) svgDepth = Math.max(0, svgDepth + (token.kind === 'open' ? 1 : -1))
     const raw = RAW_NAME_RE.test(token.name)
     // Only the page's own <title> is text. An SVG's holds markup, and outside <head> there is no other.
     const textOnly = TEXT_NAME_RE.test(token.name) || (inHead && !svgDepth && token.name === 'title')
     const close =
-      token.kind === 'open' && !selfClosing && (raw || textOnly) ? closeTag(html, name, pos, unclosed) : null
-    const end = close && close.index + close[0].length
-    if (raw && close && end) yield { ...token, kind: 'raw', body: html.slice(pos, close.index), end }
-    else yield token
+      token.kind === 'open' && !token.selfClosing && (raw || textOnly) ? closeTag(html, name, pos, unclosed) : null
+    if (raw && close) {
+      pos = close.index + close[0].length
+      yield { ...token, kind: 'raw', body: html.slice(token.end, close.index), end: pos }
+    } else yield token
     yield* inner
-    if (raw && end) pos = end
-    else if (close) {
-      yield* componentTags(html.slice(0, close.index), pos, close.index)
-      pos = close.index
+    if (textOnly && close) {
+      pos = yield* textComponents(html, pos, `<${name}`, (at) => closeTag(html, name, at, unclosed)?.index ?? -1)
     }
   }
 }
 
-/** The outermost components among `tags`. One still open is read on to its close tag, and `tags` gets what it holds. */
-function closeSpans(html: string, tags: HtmlToken[], unclosed: Set<string>) {
-  const spans: { index: number; end: number }[] = []
-  let name = ''
-  let depth = 0
-  const add = ({ kind, name: tagName, selfClosing, index, end }: HtmlToken) => {
-    const span = spans.at(-1)
-    if (depth > 0 && span) span.end = end
-    else {
-      spans.push({ index, end })
-      name = tagName
+/**
+ * Reads an HTML tag from the end of its name to its own `>`, past any quotes, `>`, and close tags of the components
+ * in its attributes, which go to `inner`. Returns null when the tag never ends.
+ */
+function readTag(html: string, from: number, unclosed: Set<string>, inner: HtmlToken[]) {
+  const step = /=\s*(["'])|["'>]|<\/?[A-Z]/g
+  let quote = ''
+  // Where the open value ends unless a component holds that character.
+  let limit = -1
+  // The attributes with each component as one word: in `href=/<Locale />/` the last slash is in the value.
+  let words = ''
+  let pos = from
+  step.lastIndex = from
+  for (let m = step.exec(html); m; m = step.exec(html)) {
+    const char = m[1] ?? m[0]
+    if (char === '>' && !quote) {
+      const selfClosing = endsInSlash(words + html.slice(pos, m.index))
+      return { attrs: html.slice(from, m.index), selfClosing, end: m.index + 1 }
     }
-    if (tagName === name && !selfClosing) depth = Math.max(0, depth + (kind === 'close' ? -1 : 1))
+    if (quote ? char === quote : m[1]) {
+      quote = quote ? '' : char
+      limit = -1
+    }
+    if (!char.startsWith('<')) continue
+    if (limit < m.index) limit = html.indexOf(quote || '>', m.index)
+    if (limit < 0) limit = html.length
+    let token = componentHere(html, m.index)
+    // A single-quoted value may hold `title="It's"`, but a missing quote must not swallow the end of the tag.
+    if (token && quote === "'" && /'\s*\/?>/.test(html.slice(limit, token.end))) {
+      token = componentHere(html.slice(0, limit), m.index)
+    }
+    if (!token || !isComponent(html, token, limit)) continue
+    const pair = token.kind === 'open' && !token.selfClosing ? throughClose(html, token, unclosed) : []
+    inner.push(token, ...pair)
+    words += `${html.slice(pos, m.index)}x`
+    pos = pair.at(-1)?.end ?? token.end
+    step.lastIndex = pos
   }
-  for (const tag of tags) add(tag)
-  const last = tags.at(-1)
-  if (!last || depth === 0 || unclosed.has(name)) return spans
-  const more: HtmlToken[] = []
-  const end = last.end
-  for (const tag of componentTags(html, end, html.length)) {
-    more.push(tag)
-    add(tag)
-    if (depth > 0) continue
-    tags.push(...more)
-    return spans
-  }
-  unclosed.add(name)
-  const open = spans.at(-1)
-  if (open) open.end = end
-  return spans
+  return null
 }
 
-/** Component tags in the attributes of an HTML tag. One in a single-quoted value ends inside that value. */
-function* attrComponents(html: string, { attrs, end }: HtmlToken) {
-  const start = end - 1 - attrs.length
-  let pos = start
-  for (const m of attrs.matchAll(ATTR_RE)) {
-    if (m[3] === undefined) continue
-    const to = start + m.index + m[0].length - 1
-    const from = to - m[3].length
-    for (const [source, stop] of [
-      [html, from],
-      [html.slice(0, to), to],
-    ] as const)
-      for (const inner of componentTags(source, pos, stop)) {
-        yield inner
-        pos = inner.end
+function componentHere(html: string, index: number) {
+  COMPONENT_HERE_RE.lastIndex = index
+  const m = COMPONENT_HERE_RE.exec(html)
+  return m && tagToken(m)
+}
+
+/** The component tags after `open` up to its own close tag; none when it is never closed. */
+function throughClose(html: string, open: HtmlToken, unclosed: Set<string>) {
+  const tags: HtmlToken[] = []
+  if (unclosed.has(open.name)) return tags
+  let depth = 1
+  for (const tag of componentTags(html, open.end, html.length)) {
+    tags.push(tag)
+    if (tag.name === open.name && !tag.selfClosing) depth += tag.kind === 'close' ? -1 : 1
+    if (depth === 0) return tags
+  }
+  unclosed.add(open.name)
+  return []
+}
+
+/** The components in text that ends at `findEnd` and began with `open`. Returns where it ends. */
+function* textComponents(html: string, from: number, open: string, findEnd: (at: number) => number) {
+  let pos = from
+  let end = findEnd(pos)
+  if (end < 0) return from
+  for (let tag = firstComponent(html, pos, end); tag; tag = firstComponent(html, pos, end)) {
+    if (tag.end > end) {
+      // An attribute may hold the end of the text, `title="</textarea>"`, but a missing quote must not swallow it.
+      const next = findEnd(tag.end)
+      if (next < 0 || html.slice(tag.end, next).toLowerCase().includes(open)) {
+        yield* componentTags(html.slice(0, end), tag.index, end)
+        return end
       }
-    pos = Math.max(pos, to)
+      end = next
+    }
+    yield tag
+    pos = tag.end
   }
-  yield* componentTags(html, pos, end)
+  return end
 }
 
-/** Component tags that start between `from` and `to`; they may end after `to`. Text like `Map<K, V` is not one; a tag with an attribute list is. */
+function firstComponent(html: string, from: number, to: number) {
+  for (const tag of componentTags(html, from, to)) return tag
+}
+
+/** Component tags that start between `from` and `to`; they may end after `to`. */
 function* componentTags(html: string, from: number, to: number) {
   let pos = from
   while (true) {
@@ -181,37 +194,33 @@ function* componentTags(html: string, from: number, to: number) {
     const m = COMPONENT_TAG_RE.exec(html)
     if (!m || m.index >= to) return
     const token = tagToken(m)
-    const attrs = token.selfClosing ? token.attrs.slice(0, -1) : token.attrs
-    const valid = token.kind !== 'broken' && STRICT_ATTRS_RE.test(attrs)
-    if (/^\w+$/.test(token.name) && (valid || ATTR_LIST_RE.test(html.slice(m.index + 1 + token.name.length, to)))) {
+    if (isComponent(html, token, to)) {
       yield token
       pos = token.end
     } else pos = m.index + 1
   }
 }
 
+/** Text like `Map<K, V` is not a component; a tag with an attribute list before `to` is, also when malformed. */
+function isComponent(html: string, { kind, name, attrs, selfClosing, index }: HtmlToken, to: number) {
+  if (!/^\w+$/.test(name)) return false
+  if (kind !== 'broken' && STRICT_ATTRS_RE.test(selfClosing ? attrs.slice(0, -1) : attrs)) return true
+  return ATTR_LIST_RE.test(html.slice(index + 1 + name.length, to))
+}
+
 function tagToken(m: RegExpExecArray): HtmlToken {
   const attrs = m[3] ?? ''
-  const kind = m[2] === undefined ? (m[4] === undefined ? 'comment' : 'broken') : m[1] ? 'close' : 'open'
+  const name = m[2] ?? m[6]
+  const kind = name === undefined ? (m[4] === undefined ? 'comment' : 'broken') : m[1] || m[5] ? 'close' : 'open'
   return {
     kind,
-    name: m[2] ?? m[4] ?? '',
+    name: name ?? m[4] ?? '',
     attrs,
     selfClosing: endsInSlash(attrs),
     body: '',
     index: m.index,
     end: m.index + m[0].length,
   }
-}
-
-/** The quote of the attribute value that is open after `text`, or `''`. `quote` is the one open before it. */
-function openQuote(quote: string, text: string) {
-  for (const m of text.matchAll(/=\s*(["'])|["']/g)) {
-    if (quote) {
-      if (m[0].endsWith(quote)) quote = ''
-    } else quote = m[1] ?? ''
-  }
-  return quote
 }
 
 /** Whether the attributes end in a `/` that is not part of an unquoted value. */
