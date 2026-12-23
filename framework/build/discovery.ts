@@ -18,7 +18,7 @@ import {
   routeMarkdownPathFromSlug,
 } from '../runtime/lib/paths.js'
 import type { ComponentSchema, ComposeInstance } from './compose'
-import { isoDate, type ContentRoute } from './content'
+import { contentDateModified, type ContentRoute } from './content'
 import { extractHtmlMetadata } from './html'
 import { GENERATOR_NAME, GENERATOR_VERSION } from './version'
 import { mapConcurrent } from './concurrency'
@@ -36,7 +36,7 @@ export type RouteRecord = {
   unlisted?: boolean
   /** Composed route HTML used to derive the public Markdown representation. */
   renderedHtml?: string
-  /** Content front-matter dateModified ?? date as ISO; authored routes have none. */
+  /** Content front-matter modified date, else date, as ISO; authored routes have none. */
   lastModified?: string
 }
 
@@ -69,10 +69,6 @@ function componentSchemaExtras(record: RouteRecord, schemas: Map<string, Compone
   }
 
   return { schemas: uniqueStrings([...record.schemas, ...schemaTypes]), extraJsonLd }
-}
-
-function contentDateModified(content: ContentRoute) {
-  return isoDate(content.data.dateModified) ?? isoDate(content.data.modified) ?? isoDate(content.data.updated)
 }
 
 function blogPostingFor(record: RouteRecord, content: ContentRoute, site: SiteConfig): JsonLdNode {

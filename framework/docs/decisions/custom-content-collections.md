@@ -63,7 +63,7 @@ Collection definition:
 | `path` | yes | repo-relative folder, normally `content/{name}` |
 | `template` | yes | file in `src/templates/`; no path traversal |
 | `route` | yes | public slug pattern with exactly one `{slug}` token; no leading/trailing slash required |
-| `required` | no | front-matter keys required by compiler; default `['title']` |
+| `required` | no | front-matter keys required by compiler; default `['title']`; a non-empty list or object counts, except for `title` and `description` |
 | `fields` | no | docs/scaffold/PagesCMS mirror; compiler only validates required keys in v1 |
 
 Route slug source:
@@ -124,7 +124,7 @@ Rules:
 - `.pages.yml` may include custom fields for editing, but build does not infer route/template from it.
 - `fields` in `content/collections.json` should match `.pages.yml` fields to prevent author confusion.
 - relation/reference fields are editor data only in v1; compiler passes their front-matter value through as string/JSON placeholder data and does not join records.
-- media keeps current behavior: image refs from `/src/images/*` or `/assets/images/*` normalize to `/assets/images/*.webp`.
+- media keeps current behavior: image refs from `/src/images/*` or `/assets/images/*` normalize to `/assets/images/*.webp`. URLs on other hosts and code in the body stay as written.
 
 Scaffolder command:
 

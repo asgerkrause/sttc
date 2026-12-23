@@ -5,8 +5,17 @@
 import { readdir, readFile } from 'fs/promises'
 import { join } from 'path'
 import { BuildError, lineOf } from './errors'
-import { fmString, fmStringArray, parseFrontMatter, render as renderMarkdown, slugify } from './markdown'
+import {
+  fmString,
+  fmStringArray,
+  normalizeSource,
+  parseFrontMatter,
+  render as renderMarkdown,
+  slugify,
+} from './markdown'
+import { htmlTokens, readAttr } from './tags'
 import { exists, root } from './paths'
+import { discoverSourceRoutes } from './source-files'
 import { escapeHtml } from './html'
 import { IO_CONCURRENCY, mapConcurrent } from './concurrency'
 import { html as safeHtml, renderTemplate, type TemplateContext, type TemplateValue } from './template-directives'
@@ -40,7 +49,7 @@ export type ContentRoute = {
   date?: string
   /** Collection name. */
   collection: string
-  /** Raw markdown body (for llms-full.txt). */
+  /** Markdown body with site image paths normalized, for feed.json. */
   markdown: string
   /** Display labels parsed from front-matter `tags: [a, b]`; route slugs are derived with slugify. */
   tags: string[]
@@ -56,10 +65,31 @@ const POSTS_COLLECTION: ContentCollectionConfig = {
   required: ['title', 'description'],
 }
 
+const ISO_DATE_RE =
+  /^(\d{4}-\d{2}-\d{2})(?:[T\s]\s*(\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)\s*(?:Z|([+-]\d{2}):?(\d{2})?)?)?$/i
+const ZONE_RE = /(?<![a-z])(?:Z|UTC?|GMT|[ECMP][SD]T)(?![a-z])|:\d{2}(?:\.\d+)?\s*(?:[ap]m\s*)?[+-]\d/i
+
+/** Any date `new Date` reads, as ISO. A written calendar day must exist, and a date without a zone is UTC. */
 export function isoDate(value: string | undefined) {
-  if (!value) return undefined
-  const parsed = new Date(value)
-  return Number.isFinite(parsed.valueOf()) ? parsed.toISOString() : undefined
+  const text = value?.trim()
+  if (!text) return undefined
+  const written = text.match(/^\d{4}-\d{2}-\d{2}/)?.[0]
+  if (written && toIso(new Date(written))?.slice(0, 10) !== written) return undefined
+  const iso = text.match(ISO_DATE_RE)
+  if (iso?.[2]) return toIso(new Date(`${iso[1]}T${iso[2]}${iso[3] ? `${iso[3]}:${iso[4] ?? '00'}` : 'Z'}`))
+  // `new Date` skips text in parentheses.
+  if (ZONE_RE.test(text.replace(/\(.*?\)/g, ''))) return toIso(new Date(text))
+  // `2026-05T10:00` takes only the ISO form of a zone.
+  return toIso(new Date(`${text} UTC`)) ?? toIso(new Date(`${text}Z`))
+}
+
+function toIso(date: Date) {
+  return Number.isFinite(date.valueOf()) ? date.toISOString() : undefined
+}
+
+/** The modified date every output publishes. */
+export function contentDateModified(content: ContentRoute) {
+  return isoDate(content.data.dateModified) ?? isoDate(content.data.modified) ?? isoDate(content.data.updated)
 }
 
 async function markdownFiles(dir: string) {
@@ -94,47 +124,118 @@ export function normalizeContentTags(tags: string[]) {
   return out
 }
 
-const CONTENT_MEDIA_REF_RE = /\/(?:src|assets)\/images\/([^\s)"']+)/gi
 const CONTENT_MEDIA_EXT_RE = /\.(jpe?g|png|webp)$/i
 
-function normalizeContentMediaRefs(value: string) {
-  return value.replace(CONTENT_MEDIA_REF_RE, (match, file) => {
-    if (!CONTENT_MEDIA_EXT_RE.test(file)) return match
-    const name = file.split('/').pop()!.replace(CONTENT_MEDIA_EXT_RE, '')
-    return `/assets/images/${name}.webp`
+/** Matches an absolute URL on another host whole, or a site image path, alone or after `siteUrl`. */
+function mediaRefPattern(siteUrl?: string) {
+  const host = siteUrl?.replace(/^https?:\/\//i, '').replace(/\W/g, String.raw`\$&`)
+  const own = host ? String.raw`(?:https?:)?//${host}(?![\w.:-])` : '(?!)'
+  const base = String.raw`(?:\.\.?/)*(?:\.\.?)?`
+  // A `|`, the next link, or a `,` or `;` before a site image ends a URL.
+  const urlEnd = String.raw`\||\]\(|!?\[[^\]\n]*\]\(|[,;](?:${own})?${base}/(?:src|assets)/images/`
+  const foreign = String.raw`(?!${own})(?:(?<![a-z0-9+.-])[a-z][a-z0-9+.-]*:)?//(?:(?!${urlEnd})(?:[^\s"'<>()]|\([^\s"'<>()]*\)))+`
+  // `photo-<size>.png` is one path, and the `>` of `</src/images/a.png>` ends one.
+  const image = String.raw`(${base})/(?:src|assets)/images/((?:[^\s)<>"'${'`'}]|<[^\s)<>"'${'`'}]*>)+)`
+  return new RegExp(String.raw`${foreign}|(?:(?<=${own})|(?<![\w~%./-]))${image}`, 'gi')
+}
+
+type MediaRef = {
+  written: string
+  path: string
+  supported: boolean
+  index: number
+  inCode: boolean
+}
+
+/** Swaps each site image path for what `swap` returns. `path` is the optimized WebP file. */
+function replaceMediaRefs(value: string, siteUrl: string | undefined, swap: (ref: MediaRef) => string) {
+  return value.replace(mediaRefPattern(siteUrl), (written: string, base = '', image: string | undefined, index) => {
+    if (!image) return written
+    const supported = CONTENT_MEDIA_EXT_RE.test(image)
+    const name = image.split('/').at(-1)?.replace(CONTENT_MEDIA_EXT_RE, '')
+    const path = supported ? `${base}/assets/images/${name}.webp` : written
+    return swap({ written, path, supported, index, inCode: false })
   })
 }
 
-function normalizeContentTemplateValue(value: unknown, file: string, source: string): TemplateValue {
+function unsupportedMedia(ref: MediaRef, file: string, line: number) {
+  return new BuildError(`Unsupported CMS media reference "${ref.written}"`, {
+    file,
+    line,
+    hint: 'Use /src/images/name.jpg, .png, or .webp. CMS media is optimized to /assets/images/name.webp at build time. Encode spaces in file names as %20.',
+  })
+}
+
+// A mark is a number in U+FDD0 to U+FDD9 and an end sign. Unicode reserves these for use inside a program.
+const MEDIA_MARK_RE = /([\ufdd0-\ufdd9]+)\ufdda/g
+
+function mediaMark(id: number) {
+  return `${String(id).replace(/\d/g, (digit) => String.fromCharCode(0xfdd0 + Number(digit)))}\ufdda`
+}
+
+/**
+ * Renders a markdown body with its site image paths optimized, except in code. Only the renderer knows what
+ * is code, so each new path carries a mark, and the renderer hands back the code it finds.
+ */
+function renderBody(raw: string, start: number, file: string, siteUrl?: string) {
+  const refs: MediaRef[] = []
+  const marked = replaceMediaRefs(raw.slice(start), siteUrl, (ref) => {
+    return ref.path + mediaMark(refs.push(ref) - 1)
+  })
+  const resolve = (text: string, pick: (ref: MediaRef) => string) => {
+    let out = ''
+    let cursor = 0
+    for (const mark of text.matchAll(MEDIA_MARK_RE)) {
+      const id = (mark[1] ?? '').replace(/./g, (digit) => String(digit.charCodeAt(0) - 0xfdd0))
+      const ref = refs[Number(id)]
+      if (!ref) continue
+      out += text.slice(cursor, mark.index - ref.path.length) + pick(ref)
+      cursor = mark.index + mark[0].length
+    }
+    return out + text.slice(cursor)
+  }
+  let html: string
+  try {
+    html = renderMarkdown(marked, {
+      file,
+      line: lineOf(raw, start),
+      code: (text) =>
+        resolve(text, (ref) => {
+          ref.inCode = true
+          return ref.written
+        }),
+    })
+  } catch (error) {
+    if (error instanceof BuildError) {
+      error.message = refs
+        .reduce((text, ref, id) => text.replaceAll(ref.path + mediaMark(id), ref.written), error.message)
+        .replace(MEDIA_MARK_RE, '')
+    }
+    throw error
+  }
+  const unsupported = refs.find((ref) => !ref.supported && !ref.inCode)
+  if (unsupported) throw unsupportedMedia(unsupported, file, lineOf(raw, start + unsupported.index))
+  return {
+    html: refs.length ? html.replace(/[\ufdd0-\ufdda]/g, '') : html,
+    markdown: resolve(marked, (ref) => (ref.inCode ? ref.written : ref.path)),
+  }
+}
+
+function normalizeContentTemplateValue(value: unknown, file: string, source: string, siteUrl?: string): TemplateValue {
   if (typeof value === 'string') {
-    assertValidContentMediaRefs(value, file, source, Math.max(0, source.indexOf(value)))
-    return normalizeContentMediaRefs(value)
+    return replaceMediaRefs(value, siteUrl, (ref) => {
+      if (ref.supported) return ref.path
+      throw unsupportedMedia(ref, file, lineOf(source, Math.max(0, source.indexOf(value)) + ref.index))
+    })
   }
   if (typeof value === 'number' || typeof value === 'boolean' || value == null) return value as TemplateValue
-  if (Array.isArray(value)) return value.map((item) => normalizeContentTemplateValue(item, file, source))
+  if (Array.isArray(value)) return value.map((item) => normalizeContentTemplateValue(item, file, source, siteUrl))
   if (typeof value === 'object') {
     return Object.fromEntries(
-      Object.entries(value).map(([key, item]) => [key, normalizeContentTemplateValue(item, file, source)]),
+      Object.entries(value).map(([key, item]) => [key, normalizeContentTemplateValue(item, file, source, siteUrl)]),
     ) as TemplateValue
   }
   return String(value)
-}
-
-function assertValidContentMediaRefs(value: string, file: string, source: string, offset = 0) {
-  for (const match of value.matchAll(CONTENT_MEDIA_REF_RE)) {
-    const ref = match[0]
-    const image = match[1]
-    if (CONTENT_MEDIA_EXT_RE.test(image)) continue
-    throw new BuildError(`Unsupported CMS media reference "${ref}"`, {
-      file,
-      line: lineOf(source, offset + (match.index ?? 0)),
-      hint: 'Use /src/images/name.jpg, .png, or .webp. CMS media is optimized to /assets/images/name.webp at build time. Encode spaces in file names as %20.',
-    })
-  }
-}
-
-function markdownBodyStart(raw: string) {
-  return raw.match(/^---\n[\s\S]*?\n---\n?/)?.[0].length ?? 0
 }
 
 function frontMatterFieldLine(raw: string, field: string) {
@@ -157,40 +258,15 @@ function assertPostDate(data: Record<string, unknown>, file: string, raw: string
     })
   }
 
-  const parsed = new Date(value)
-  if (!Number.isFinite(parsed.valueOf())) {
+  const iso = isoDate(value)
+  if (!iso) {
     throw new BuildError(`${file} has invalid "date" in front-matter`, {
       file,
       line: frontMatterFieldLine(raw, 'date') ?? 1,
-      hint: 'Use date: YYYY-MM-DD or a valid ISO date.',
+      hint: 'Use a real calendar date like 2026-05-26, or a valid ISO date with a time.',
     })
   }
-
-  const iso = parsed.toISOString()
-  const datePart = value.match(/^(\d{4}-\d{2}-\d{2})(?:[T\s].*)?$/)?.[1]
-  if (datePart && iso.slice(0, 10) !== datePart) {
-    throw new BuildError(`${file} has invalid "date" in front-matter`, {
-      file,
-      line: frontMatterFieldLine(raw, 'date') ?? 1,
-      hint: 'Use a real calendar date like 2026-05-26.',
-    })
-  }
-
   return iso
-}
-
-export function assertSafeContentMarkdown(raw: string, file: string) {
-  const bodyStart = markdownBodyStart(raw)
-  const body = raw.slice(bodyStart)
-  const unsafe = body.match(/<\s*\/?\s*(script|style)\b/i)
-  if (!unsafe || unsafe.index == null) return
-  const tag = unsafe[1]?.toLowerCase()
-  if (!tag) return
-  throw new BuildError(`Unsafe <${tag}> tag in CMS markdown`, {
-    file,
-    line: lineOf(raw, bodyStart + unsafe.index),
-    hint: `Remove <${tag}> from markdown. Put scripts in src/app.ts and styles in component <style> blocks.`,
-  })
 }
 
 function configError(message: string, hint?: string): never {
@@ -362,16 +438,38 @@ function routeSlugFor(pattern: string, basename: string) {
   return pattern.replace('{slug}', basename).replace(/^\/+|\/+$/g, '')
 }
 
+/** Title and description print as text, so a list or an object there is as good as missing. */
+function hasValue(data: Record<string, unknown>, field: string) {
+  const value = data[field]
+  if (typeof value !== 'object' || field === 'title' || field === 'description') return !!fmString(data, field)
+  return value !== null && Object.keys(value).length > 0
+}
+
+/** Same rule as the route's own `<SEO unlisted>`, read before the route is composed. */
+function isUnlisted(body: string) {
+  for (const token of htmlTokens(body)) {
+    if (token.kind === 'close' && token.name.toLowerCase() === 'head') return false
+    if (token.name === 'SEO') return ['', '1', 'true'].includes(readAttr(token.attrs, 'unlisted') ?? 'false')
+  }
+  return false
+}
+
+function tagPage(tag: string) {
+  return `tags/${slugify(tag)}`
+}
+
+/** `compose` renders the template; with `pages`, only tags whose page is listed there become links. */
 async function compileFile(
   projectRoot: string,
   collection: ContentCollectionConfig,
   filename: string,
   template: string,
-): Promise<ContentRoute> {
+  siteUrl?: string,
+): Promise<{ route: ContentRoute; compose: (pages?: Set<string>) => string }> {
   const dir = join(projectRoot, collection.path)
   const fullPath = join(dir, filename)
   const sourceRel = `${collection.path}/${filename}`
-  const raw = await readFile(fullPath, 'utf8')
+  const raw = normalizeSource(await readFile(fullPath, 'utf8'))
   const { data, body } = parseFrontMatter(raw, sourceRel)
   const fromFrontMatter = data.slug !== undefined
   const basename = fromFrontMatter ? fmString(data, 'slug') : filename.replace(/\.md$/i, '')
@@ -379,8 +477,7 @@ async function compileFile(
   const slug = routeSlugFor(collection.route, basename)
 
   for (const field of collection.required) {
-    const ok = field === 'body' ? body.trim().length > 0 : !!fmString(data, field)
-    if (ok) continue
+    if (field === 'body' ? body.trim() : hasValue(data, field)) continue
     throw new BuildError(`${sourceRel} missing "${field}" in front-matter`, {
       file: sourceRel,
       line: frontMatterFieldLine(raw, field),
@@ -389,17 +486,14 @@ async function compileFile(
   }
   const date = collection.name === 'posts' ? assertPostDate(data, sourceRel, raw) : undefined
 
-  assertSafeContentMarkdown(raw, sourceRel)
-  assertValidContentMediaRefs(body, sourceRel, raw, markdownBodyStart(raw))
-  const normalizedBody = normalizeContentMediaRefs(body)
-  const html = renderMarkdown(normalizedBody, { file: sourceRel })
+  const { html, markdown } = renderBody(raw, raw.length - body.length, sourceRel, siteUrl)
   const frontMatterTags = fmStringArray(data, 'tags')
   const tags = normalizeContentTags(frontMatterTags.length ? frontMatterTags : parseTags(fmString(data, 'tags')))
   const draft = fmString(data, 'draft') === 'true' || fmString(data, 'draft') === '1'
   const flat: Record<string, string> = {}
   const typedData: TemplateContext = {}
   for (const [k, v] of Object.entries(data)) {
-    const normalized = normalizeContentTemplateValue(v, sourceRel, raw)
+    const normalized = normalizeContentTemplateValue(v, sourceRel, raw, siteUrl)
     typedData[k] = normalized
     flat[k] = typeof normalized === 'string' ? normalized : normalized == null ? '' : JSON.stringify(normalized)
   }
@@ -411,32 +505,36 @@ async function compileFile(
     basename,
     collection: collection.name,
     body: safeHtml(html),
-    tagsHtml: safeHtml(tags.map((t) => `<a href="/tags/${slugify(t)}/">${escapeHtml(t)}</a>`).join(' ')),
   }
-  let composed = renderTemplate(template, vars, {
-    allowEach: true,
-    placeholders: true,
-    preserveUnknownPlaceholders: true,
-    file: sourceRel,
-  })
-  if (draft && process.env.SNZ_DEV) {
-    composed = composed.replace(
+  const compose = (pages?: Set<string>) => {
+    const links = tags.map((tag) => {
+      const label = escapeHtml(tag)
+      return !pages || pages.has(tagPage(tag)) ? `<a href="/${tagPage(tag)}/">${label}</a>` : label
+    })
+    const composed = renderTemplate(
+      template,
+      { ...vars, tagsHtml: safeHtml(links.join(' ')) },
+      { allowEach: true, placeholders: true, preserveUnknownPlaceholders: true, file: sourceRel },
+    )
+    if (!draft || !process.env.SNZ_DEV) return composed
+    return composed.replace(
       /(<article[^>]*>)/,
       '$1\n<aside class="draft-banner">Draft — not in production build</aside>',
     )
   }
 
-  return {
+  const route = {
     slug,
-    body: composed,
+    body: compose(),
     source: sourceRel,
     data: flat,
     date,
     collection: collection.name,
-    markdown: body,
+    markdown,
     tags,
     draft,
   }
+  return { route, compose }
 }
 
 function parseTags(raw: string | undefined): string[] {
@@ -453,13 +551,15 @@ export async function compileContentFrom(
   options: {
     rootDir?: string
     srcDir?: string
+    /** Site origin, so absolute URLs to the site's own images count as site images. */
+    siteUrl?: string
     includeDrafts?: boolean
   } = {},
 ): Promise<ContentRoute[]> {
   const projectRoot = options.rootDir ?? root
   const sourceRoot = options.srcDir ?? join(projectRoot, 'src')
   const includeDrafts = options.includeDrafts ?? !!process.env.SNZ_DEV
-  const out: ContentRoute[] = []
+  const out: Awaited<ReturnType<typeof compileFile>>[] = []
   const seenSlugs = new Map<string, string>()
   const cmsPages = await markdownFiles(join(projectRoot, 'content', 'pages'))
   if (cmsPages.length) {
@@ -476,9 +576,10 @@ export async function compileContentFrom(
     if (files.length === 0) continue
     const template = await loadTemplate(sourceRoot, collection.template)
     const compiled = await mapConcurrent(files, IO_CONCURRENCY, async (file) =>
-      compileFile(projectRoot, collection, file, template),
+      compileFile(projectRoot, collection, file, template, options.siteUrl),
     )
-    for (const route of compiled) {
+    for (const file of compiled) {
+      const { route } = file
       if (route.draft && !includeDrafts) continue
       const existing = seenSlugs.get(route.slug)
       if (existing) {
@@ -488,8 +589,19 @@ export async function compileContentFrom(
         })
       }
       seenSlugs.set(route.slug, route.source)
-      out.push(route)
+      out.push(file)
     }
   }
-  return out
+
+  // The build adds a page for each tag of a public post. A tag without a page stays text.
+  const pages = new Set([
+    ...(await discoverSourceRoutes({ srcDir: sourceRoot })).map((route) => route.slug),
+    ...out.map(({ route }) => route.slug),
+    ...out
+      .filter(({ route }) => route.collection === 'posts' && !route.draft && !isUnlisted(route.body))
+      .flatMap(({ route }) => route.tags.map(tagPage)),
+  ])
+  return out.map(({ route, compose }) =>
+    route.tags.every((tag) => pages.has(tagPage(tag))) ? route : { ...route, body: compose(pages) },
+  )
 }

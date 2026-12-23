@@ -209,6 +209,11 @@ describe('slots', () => {
     ['style="margin:0; color:{{ c }}" class="a {{ c | lower }} b"', ' style="margin:0" class="a b"'],
     ['style="margin:0; color:{{c | lower}}" title="{{c|lower}}"', ' style="margin:0"'],
     [`style='--q:"{{c}}"; --r:"a;b"' class='{{c}}'`, ` style='--r:"a;b"'`],
+    // Cleaning adds a space, so the value takes quotes.
+    ['style=margin:0;top:0;color:{{c}}', ' style="margin:0; top:0"'],
+    // Text in one value that looks like the start of another attribute.
+    [`title='a style="' lang={{c}} dir="b"`, ` title='a style="' dir="b"`],
+    [`title='a class="b  b"' lang='{{c}}'`, ` title='a class="b  b"'`],
   ])('an attribute with no value goes from <p %s>', async (attrs, expected) => {
     expect(await main(page('<A />', { A: `<p ${attrs}>x</p>` }))).toBe(`<p${expected}>x</p>`)
     // Written with a value, each attribute stays.

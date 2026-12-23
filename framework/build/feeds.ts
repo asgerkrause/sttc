@@ -6,8 +6,13 @@ import { absoluteUrl, type SiteConfig } from './seo'
 import { publicPathFromSlug } from '../runtime/lib/paths.js'
 import type { ContentRoute } from './content'
 
+// Everything XML 1.0 allows. Other control characters make the whole feed unreadable.
+const NOT_XML_RE = /[^\t\n\r\u0020-\ud7ff\ue000-\ufffd\u{10000}-\u{10ffff}]/gu
+
 function esc(s: string) {
-  return s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!)
+  return s
+    .replace(NOT_XML_RE, '')
+    .replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!)
 }
 
 export async function writeFeeds(distDir: string, site: SiteConfig, posts: ContentRoute[]) {
