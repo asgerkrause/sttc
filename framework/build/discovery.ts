@@ -1,6 +1,6 @@
 // Agent-readable discovery projections, driven by RouteRecord after each route is composed.
 
-import { writeFile } from 'fs/promises'
+import { mkdir, writeFile } from 'fs/promises'
 import { join } from 'path'
 import {
   absoluteUrl,
@@ -252,14 +252,18 @@ export async function writeDiscovery(distDir: string, input: DiscoveryInput) {
     const jsonPath = distFromPublicPath(distDir, routeJsonPathFromSlug(route.slug))
     const markdownPath = distFromPublicPath(distDir, routeMarkdownPathFromSlug(route.slug))
     const publicMarkdownPath = distFromPublicPath(distDir, publicMarkdownPathFromSlug(route.slug))
+    await Promise.all([
+      mkdir(join(jsonPath, '..'), { recursive: true }),
+      mkdir(join(publicMarkdownPath, '..'), { recursive: true }),
+    ])
     const representation = routeRepresentation(site, route.slug)
     const markdown = htmlToMarkdown(route.renderedHtml ?? '')
     const markdownFile = `${markdown}\n`
     markdownBySlug.set(route.slug, markdown)
     await Promise.all([
-      Bun.write(markdownPath, markdownFile),
-      Bun.write(publicMarkdownPath, markdownFile),
-      Bun.write(
+      writeFile(markdownPath, markdownFile),
+      writeFile(publicMarkdownPath, markdownFile),
+      writeFile(
         jsonPath,
         JSON.stringify(
           {
