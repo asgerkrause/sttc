@@ -1,6 +1,5 @@
 import { describe, expect, test } from 'bun:test'
 import { BuildError } from '../build/errors'
-import { assertSafeContentMarkdown } from '../build/content'
 import { fmString, fmStringArray, parseFrontMatter, render } from '../build/markdown'
 import { escapeHtml } from '../build/html'
 
@@ -88,15 +87,11 @@ const ok = true
   })
 
   test('rejects script and style tags in CMS markdown with source file line and hint', () => {
-    const scriptSource = `---
-title: Bad
----
-
-Intro
+    const scriptSource = `Intro
 <script>alert(1)</script>`
 
     try {
-      assertSafeContentMarkdown(scriptSource, 'content/posts/bad.md')
+      render(scriptSource, { file: 'content/posts/bad.md', line: 5 })
       throw new Error('expected BuildError')
     } catch (err) {
       expect(err).toBeInstanceOf(BuildError)
@@ -107,9 +102,7 @@ Intro
       expect(build.hint).toContain('component <style> blocks')
     }
 
-    expect(() => assertSafeContentMarkdown('Safe line\n<style>.x{}</style>', 'content/pages/bad.md')).toThrow(
-      BuildError,
-    )
+    expect(() => render('Safe line\n<style>.x{}</style>', { file: 'content/pages/bad.md' })).toThrow(BuildError)
   })
 
   test('allows controlled bare HTML tags and escapes unsafe attributes', () => {

@@ -44,7 +44,9 @@ function claimId(id: string, used: Set<string>, fileHint: string) {
   if (used.has(id)) {
     throw new BuildError(`Duplicate heading id "${id}"`, {
       file: fileHint,
-      hint: 'Set an explicit unique id on one of the colliding headings.',
+      hint: fileHint.endsWith('.md')
+        ? 'Reword one of the colliding headings. Markdown takes the id from the heading text.'
+        : 'Set an explicit unique id on one of the colliding headings.',
     })
   }
   used.add(id)
