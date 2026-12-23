@@ -55,6 +55,7 @@ async function runBuild() {
 let builtFrom = new Map<string, string>()
 let checkTimer: ReturnType<typeof setTimeout> | undefined
 let previousIdleScanMs = 0
+let retryAt = Infinity
 let nextCheck = 0
 
 /** Build when a source file differs from the last build. Watch events only make this run sooner. */
@@ -65,18 +66,21 @@ async function check() {
   const { files, roots } = await scanSources()
   const scanMs = performance.now() - started
   const changed = !Bun.deepEquals(files, builtFrom)
-  if (changed) {
+  const build = changed || performance.now() >= retryAt
+  if (build) {
     builtFrom = files
     const folders = folderStamps(files, roots)
     await runBuild()
-    if (!Bun.deepEquals(folders, folderStamps(files, roots))) builtFrom.clear()
+    retryAt = Infinity
+    // A folder move needs one prompt retry. Repeated editor temp files also change directory timestamps.
+    if (!Bun.deepEquals(folders, folderStamps(files, roots))) retryAt = changed ? 0 : performance.now() + RESCAN_MS
   }
   checking = false
   // Target 1% idle work on large sites without letting one slow scan hide an edit for minutes.
-  const busy = changed || changedWhileChecking
+  const busy = build || changedWhileChecking
   const idleDelay = Math.max(RESCAN_MS, Math.min(previousIdleScanMs, scanMs) * 100)
   previousIdleScanMs = busy ? 0 : scanMs
-  scheduleCheck(busy ? DEBOUNCE_MS : idleDelay)
+  scheduleCheck(busy ? DEBOUNCE_MS : Math.min(idleDelay, retryAt - performance.now()))
 }
 
 function scheduleCheck(delay: number) {
