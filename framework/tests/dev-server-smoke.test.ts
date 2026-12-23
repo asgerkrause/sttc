@@ -73,10 +73,37 @@ if (process.env.SLOW_SCAN) {
     return entries
   }
 }
+if (process.env.SWAP) {
+  // Right after a scan lists one folder, replace an image folder with a link to a folder outside the project.
+  const [after, target, outside] = process.env.SWAP.split('|')
+  const fsp = require('fs/promises')
+  const readdir = fsp.readdir
+  fsp.readdir = async (dir, options) => {
+    if (fs.realpathSync(dir).startsWith(outside)) console.log('[listed outside]')
+    const entries = await readdir(dir, options)
+    if (dir === process.cwd() + '/src') console.log('[scan]')
+    if (dir === after && fs.existsSync(outside + '/go')) {
+      fs.rmSync(outside + '/go')
+      fs.rmSync(target, { recursive: true })
+      fs.symlinkSync(outside, target, 'dir')
+      console.log('[swapped]')
+    }
+    return entries
+  }
+}
 fs.watch = (path, options, listener) => {
   console.log('[watch] ' + path + ';')
+  if (fs.existsSync(path)) console.log('[opened] ' + fs.realpathSync(path) + ';')
   if (path === process.env.FAIL_WATCH) throw new Error('fixture watch limit')
   const watcher = watch(path, options, process.env.DROP_EVENTS ? () => {} : listener)
+  if (path === process.env.NOISY_WATCH) {
+    let events = 0
+    const noise = setInterval(() => {
+      listener('change', 'dev.log')
+      if (++events === 15) console.log('[streaming]')
+    }, 10)
+    watcher.on('close', () => clearInterval(noise))
+  }
   const close = watcher.close
   watcher.close = () => {
     console.log('[close] ' + path + ';')
@@ -328,7 +355,7 @@ exit $code
 
   test('tracks linked and configured hidden image sources without watching outside the project', async () => {
     const dir = await makeDevProject()
-    const brand = join(dir, '.brand/images')
+    const brand = join(dir, '.brand/dist/images')
     const uploads = join(dir, '.uploads')
     const images = join(dir, 'src/images')
     await mkdir(brand, { recursive: true })
@@ -342,11 +369,12 @@ exit $code
       await waitFor(async () => (await fetch(`${base}/assets/images/${name}.webp`)).ok)
     }
 
-    const before = dev.count(`[watch] ${images};`)
+    const outside = await tempDir('snz-dev-outside-')
     await rm(images)
-    await symlink(await tempDir('snz-dev-outside-'), images, 'dir')
+    await symlink(outside, images, 'dir')
     await waitFor(async () => (await text(base)).body.includes('Image source root escapes the project'))
-    expect(dev.count(`[watch] ${images};`)).toBe(before)
+    expect(dev.output()).toContain(`[opened] ${brand};`)
+    expect(dev.output()).not.toContain(`[opened] ${outside}`)
 
     await rm(images)
     await symlink(brand, images, 'dir')
@@ -355,6 +383,56 @@ exit $code
     await writeFile(join(dir, '.pages.yml'), 'media:\n  input: media\n')
     await waitFor(async () => (await text(base)).body.includes('Image source root escapes the project: media'))
     expect(dev.output()).not.toContain(`[watch] ${media};`)
+  }, 40_000)
+
+  test('never opens or lists an image folder that an outside link replaces during a scan', async () => {
+    // Each folder, the media.input that names it, and the folder listed right before the swap.
+    // src/uploads is also a source folder. The build does not use media here.
+    const cases = [
+      { name: 'src/images', linked: true },
+      { name: 'src/images' },
+      { name: 'src/images/nested', after: 'src/images' },
+      { name: 'src/uploads', input: 'src/uploads' },
+      { name: 'src/uploads', input: 'src/uploads/photos' },
+      { name: 'assets', input: 'assets/photos', alias: 'src/assets' },
+      { name: 'library', input: 'library/photos', alias: 'src/library', missing: true },
+      { name: 'pictures', input: 'pictures', alias: 'src/portfolio', child: 'work' },
+      { name: 'posts', input: 'posts', alias: 'content/posts' },
+      { name: 'media' },
+    ]
+    await Promise.all(
+      cases.map(async ({ name, linked, alias, missing, child = '', input = 'src/images', after = 'src' }) => {
+        const dir = await makeDevProject()
+        const target = join(dir, name)
+        const outside = await tempDir('snz-dev-outside-')
+        const subdir = input.startsWith(name + '/') ? input.slice(name.length + 1) : ''
+        if (linked) {
+          await mkdir(join(dir, 'shared'))
+          await symlink(join(dir, 'shared'), target, 'dir')
+        } else await mkdir(join(target, subdir), { recursive: true })
+        if (alias) {
+          if (alias.startsWith('content/')) await mkdir(join(dir, 'content'))
+          if (child) await Promise.all([mkdir(join(target, child)), mkdir(join(outside, child))])
+          await symlink(join(target, child), join(dir, alias), 'dir')
+        }
+        if (subdir && !missing) await mkdir(join(outside, subdir))
+        await writeFile(join(dir, '.pages.yml'), `media:\n  input: ${input}\n`)
+        const dev = spawnDev(dir, {
+          preload: await watchProbe(),
+          env: { DROP_EVENTS: '1', SWAP: `${join(dir, after)}|${target}|${outside}` },
+        })
+        const base = await dev.ready
+        await writeFile(join(outside, 'go'), '')
+        await waitFor(async () => (dev.output().split('[swapped]')[1] ?? '').split('[scan]').length > 2)
+        expect(dev.output()).not.toContain(`[opened] ${outside};`)
+        expect(dev.output()).not.toContain('[listed outside]')
+
+        await rm(target)
+        await mkdir(join(target, subdir), { recursive: true })
+        await writeFile(join(target, subdir, 'back.png'), PNG)
+        if (name !== 'media') await waitFor(async () => (await fetch(`${base}/assets/images/back.webp`)).ok)
+      }),
+    )
   }, 40_000)
 
   test('rebuilds edits to posts in a linked content collection', async () => {
@@ -375,33 +453,78 @@ exit $code
     await waitFor(async () => (await text(`${base}/insights/hello/index.md`)).body.includes('Next version'))
   }, 40_000)
 
-  test('rebuilds imported modules outside public asset folders after a same-size replacement', async () => {
+  test.each(['src/lib', 'vendor/dist', 'node_modules/pkg/lib', 'packages/lib'])(
+    'rebuilds imported modules through %s after a same-size replacement',
+    async (folder) => {
+      const dir = await makeDevProject()
+      const lib = join(dir, folder)
+      await mkdir(lib, { recursive: true })
+      if (folder !== 'src/lib') await symlink(lib, join(dir, 'src/lib'), 'dir')
+      const photos = join(lib, 'photos')
+      await mkdir(photos)
+      await writeFile(join(dir, '.pages.yml'), 'media:\n  input: src/lib/photos\n')
+      const shared = join(dir, 'shared')
+      await mkdir(shared)
+      const more = join(lib, 'more')
+      await symlink(shared, more, 'dir')
+      await symlink(lib, join(lib, 'loop'), 'dir')
+      const linked = join(shared, 'option.ts')
+      await writeFile(linked, 'window.option = "before"')
+      for (const option of ['ink', 'blue']) {
+        await mkdir(join(lib, option))
+        await writeFile(join(lib, option, 'option.ts'), `window.option = "${option}"`)
+      }
+      await writeFile(join(dir, 'src/app.ts'), 'import "./lib/value"; import "./lib/more/option"')
+      const module = join(lib, 'value.ts')
+      await writeFile(module, 'window.value = "first"')
+      const base = await spawnDev(dir).ready
+      const script = async () => {
+        const match = (await text(base)).body.match(/src="(\/assets\/js\/app\.[a-f0-9]+\.js)"/)
+        return match && (await text(base + match[1])).body
+      }
+      expect(await script()).toContain('first')
+      await writeFile(module + '.next', 'window.value = "later"')
+      await rename(module + '.next', module)
+      await waitFor(async () => !!(await script())?.includes('later'))
+      expect((await text(base + '/assets/js/lib/value.ts')).response.status).toBe(404)
+      await writeFile(join(photos, 'inside.png'), PNG)
+      await waitFor(async () => (await fetch(base + '/assets/images/inside.webp')).ok)
+      await writeFile(linked, 'window.option = "edited"')
+      await waitFor(async () => !!(await script())?.includes('edited'))
+      expect((await text(base + '/assets/js/lib/more/option.ts')).response.status).toBe(404)
+      for (const option of ['ink', 'blue']) {
+        await symlink(join(lib, option), more + '.next', 'dir')
+        await rename(more + '.next', more)
+        await waitFor(async () => !!(await script())?.includes(option))
+      }
+    },
+    40_000,
+  )
+
+  test('a steady stream of log events cannot postpone a real edit indefinitely', async () => {
     const dir = await makeDevProject()
-    const lib = join(dir, 'src/lib')
-    await mkdir(lib)
-    await writeFile(join(dir, 'src/app.ts'), 'import "./lib/value"')
-    const module = join(lib, 'value.ts')
-    await writeFile(module, 'window.value = "first"')
-    const base = await spawnDev(dir).ready
-    const script = async () => {
-      const match = (await text(base)).body.match(/src="(\/assets\/js\/app\.[a-f0-9]+\.js)"/)
-      return match && (await text(base + match[1])).body
-    }
-    expect(await script()).toContain('first')
-    await writeFile(module + '.next', 'window.value = "later"')
-    await rename(module + '.next', module)
-    await waitFor(async () => !!(await script())?.includes('later'))
-    expect((await text(base + '/assets/js/lib/value.ts')).response.status).toBe(404)
+    const dev = spawnDev(dir, { preload: await watchProbe(), env: { NOISY_WATCH: dir } })
+    const base = await dev.ready
+    await waitFor(async () => dev.output().includes('[streaming]'))
+    await writeFile(join(dir, 'src/pages/docs.html'), '<h1>During log events</h1>')
+    await waitFor(async () => (await text(`${base}/docs/`)).body.includes('During log events'))
   }, 40_000)
 
   test('builds a burst of saves together and stays idle without one', async () => {
     const dir = await makeDevProject()
     const page = join(dir, 'src', 'pages', 'docs.html')
     await writeFile(page, '<h1>First</h1>')
+    // A project link can lead back to the output, including through its parent.
+    await symlink(join(dir, 'dist'), join(dir, 'src/latest'), 'dir')
+    await symlink(dir, join(dir, 'src/project'), 'dir')
+    const cache = join(dir, 'node_modules/.cache/sttc')
+    await mkdir(cache, { recursive: true })
+    await symlink(cache, join(dir, 'src/cache'), 'dir')
     const dev = spawnDev(dir)
     const base = await dev.ready
     // Redirected dev output in the project root must not count as a change.
     await writeFile(join(dir, 'dev.log'), dev.output())
+    await writeFile(join(cache, 'image.json'), '{}')
     await untilQuiet(dev)
     expect(dev.count('built ')).toBe(1)
 
@@ -434,6 +557,7 @@ exit $code
     }
     expect(dev.count(`[watch] ${files};`)).toBeGreaterThan(1)
     expect(dev.count(`watch failed for ${files}: fixture watch limit`)).toBe(1)
+    expect(dev.count('Edits there rebuild on the next scan.')).toBe(1)
   }, 40_000)
 
   test('follows replaced directories and nested PagesCMS media through config errors', async () => {

@@ -75,7 +75,7 @@ Rules:
 
 Only JavaScript is bundled: a `<script>` with no `type`, `module`, or a JavaScript MIME type. Any other type, such as `speculationrules`, `application/json`, or `text/plain` for a consent tool, stays in the page. So does a script with a source, `src` or a loader's `data-src`. Scripts inside HTML comments are ignored. Only `PUBLIC_*` environment variables are inlined; keep secrets out of `PUBLIC_*`.
 
-Keep imported modules in `src/lib/` if they should ship only through the bundle. The build copies public files from `src/app/` to `/assets/js/`, including nested TypeScript files. Dev tracks edits in source folders as they appear.
+Keep imported modules in `src/lib/` if they should ship only through the bundle. The build copies public files from `src/app/` to `/assets/js/`, including nested TypeScript files. Dev tracks edits in source folders as they appear. For modules reached through nested directory links, keep the target inside the project and outside generated directories. Dev checks these targets periodically.
 
 For browser code STTC preserves the Bun 1.4 mode across both supported versions. `BUN_ENV` takes precedence over `NODE_ENV`. The default is `development`. Set `NODE_ENV=production` for production builds and check that `BUN_ENV` does not override it.
 
