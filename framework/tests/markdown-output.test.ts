@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test'
+import { render } from '../build/markdown'
 import { htmlToMarkdown } from '../build/markdown-output'
 
 describe('agent-readable Markdown output', () => {
@@ -36,5 +37,80 @@ describe('agent-readable Markdown output', () => {
 
     expect(markdown).toContain('[![Preview](/thumb.webp)](/full/)')
     expect(markdown).toContain('- [![Preview](/thumb.webp)](/full/) caption')
+  })
+
+  test('keeps code exactly, in the page and in a list', () => {
+    const code = '    def f(x):\n        if x:\n\n\n            return a  &lt;b&gt;\n\treturn 1'
+    const plain = code.replace('&lt;b&gt;', '<b>')
+    expect(htmlToMarkdown(`<p>Run</p><pre><code>\n${code}\n</code></pre><p>Then</p>`)).toBe(
+      `Run\n\n\`\`\`\n${plain}\n\`\`\`\n\nThen`,
+    )
+    expect(htmlToMarkdown(`<ul><li>Run<pre>${code}</pre></li></ul>`)).toBe(`- Run\n\`\`\`\n${plain}\n\`\`\``)
+  })
+
+  test('breaks words at br and block children', () => {
+    expect(htmlToMarkdown('<h1>Ship<br>faster</h1>')).toBe('# Ship faster')
+    expect(htmlToMarkdown('<ul><li><p>A</p><p>B</p></li></ul>')).toBe('- A B')
+    expect(htmlToMarkdown('<a href="/x/"><h3>Title</h3><p>Text</p></a>')).toBe('[Title Text](/x/)')
+  })
+
+  test('indents nested lists under their item', () => {
+    const html = `<ul>
+  <li>Fruit
+    <ol>
+      <li>Apple<ul><li>Red</li><li>Green</li></ul></li>
+      <li>Pear</li>
+    </ol>
+  </li>
+  <li>Bread</li>
+</ul>`
+    expect(htmlToMarkdown(html)).toBe('- Fruit\n  1. Apple\n     - Red\n     - Green\n  2. Pear\n- Bread')
+  })
+
+  test('keeps the number an ordered list starts at', () => {
+    const html = render('9. nine\n10. ten\n    - nested\n')
+    expect(htmlToMarkdown(html)).toBe('9. nine\n10. ten\n    - nested')
+    expect(htmlToMarkdown('<ol start="0"><li>a</li></ol><ol start="x"><li>b</li></ol>')).toBe('0. a\n\n1. b')
+  })
+
+  test('reads attributes by name and to their own closing quote', () => {
+    expect(htmlToMarkdown(`<img src="/a.webp" alt="Asger's photo">`)).toBe("![Asger's photo](/a.webp)")
+    expect(htmlToMarkdown(`<a data-href="/no/" href="/o'neil/">x</a>`)).toBe("[x](/o'neil/)")
+    expect(htmlToMarkdown('<img data-src="/lazy.png" src="/a.png" alt="x">')).toBe('![x](/a.png)')
+  })
+
+  test('writes a heading or a table row on one line and escapes pipes in cells', () => {
+    expect(htmlToMarkdown('<h2>A heading long enough\n    to wrap</h2>')).toBe('## A heading long enough to wrap')
+    expect(
+      htmlToMarkdown('<table><tr><th>A\n  b</th><th>c | d</th></tr><tr><td>1 &#124; 2</td><td>3</td></tr></table>'),
+    ).toBe('| A b | c \\| d |\n| --- | --- |\n| 1 \\| 2 | 3 |')
+    const cell = (html: string) => htmlToMarkdown(`<table><tr><td>${html}</td><td>x</td></tr></table>`).split('\n')[0]
+    expect(cell('<code>grep "a\\|b"</code>')).toBe('| `grep "a\\|b"` | x |')
+    expect(cell('a\\\\|b &amp;lt; &#92;| &copy;')).toBe('| a\\\\\\|b &lt; \\| © | x |')
+  })
+
+  test('a self-closed or unclosed tag formats nothing', () => {
+    const rest = '<p>Rest.</p><h2>Two</h2><ul><li>x</li><li>y</li></ul>'
+    for (const tag of ['<a id="faq"/>', '<i class="icon" />', '<h2/>', '<code/>', '<pre/>', '<table/>'])
+      expect(htmlToMarkdown(`<h1>A</h1>${tag}${rest}`)).toBe('# A\n\nRest.\n\n## Two\n\n- x\n- y')
+    expect(htmlToMarkdown(`<div><strong>Note${rest}</div>`)).toBe('Note\nRest.\n\n## Two\n\n- x\n- y')
+    expect(htmlToMarkdown('<ul><li>a <i class="icon"/>b</li><li>c</li></ul>')).toBe('- a b\n- c')
+  })
+
+  test('list items, cells, and paragraphs may omit their end tags', () => {
+    expect(htmlToMarkdown('<ul><li>a<li>b<ul><li>c<li>d</ul><li>e</ul>')).toBe('- a\n- b\n  - c\n  - d\n- e')
+    expect(htmlToMarkdown('<table><tr><th>a<th>b<tr><td>1<td><p>2</table>')).toBe('| a | b |\n| --- | --- |\n| 1 | 2 |')
+    expect(htmlToMarkdown('<dl><dt>a<dd>b<dt>c<dd>d</dl>')).toBe('**a**\nb\n\n**c**\nd')
+    expect(htmlToMarkdown('<ul><li>a<menu><li>b</li></menu></li><li>c<template><li>x</li></template></li></ul>')).toBe(
+      '- a b\n- c',
+    )
+    expect(htmlToMarkdown('<p>word\n'.repeat(20_000)).split('\n\n')).toHaveLength(20_000)
+    expect(htmlToMarkdown(`<table>${'<tr><td>a<td>b\n'.repeat(5000)}</table>`).split('\n')).toHaveLength(5001)
+  })
+
+  test('literal markup in a text element does not end the page', () => {
+    expect(htmlToMarkdown('<h1>A</h1><textarea>Paste a <!-- tag</textarea><p>rest</p><a href="/x/">g</a>')).toBe(
+      '# A\nPaste a <!-- tag\nrest\n[g](/x/)',
+    )
   })
 })

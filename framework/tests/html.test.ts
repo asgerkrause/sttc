@@ -74,4 +74,16 @@ describe('HTML discovery helpers', () => {
 
     expect(scanHtmlInternalLinks(html)).toEqual(['/about/', '/work/'])
   })
+
+  test('ignores the title of an inline SVG', () => {
+    const html = '<head><title>Page</title></head><svg role="img"><title>GitHub</title></svg>'
+
+    expect(extractHtmlTitle(html)).toBe('Page')
+    expect(extractHtmlTitle(`<svg/>${html}`)).toBe('Page')
+    expect(extractHtmlTitle(`<svg><title/><title>A</title><title></title></svg>${html}<title>B</title>`)).toBe('Page')
+  })
+
+  test('decodes entities in internal links', () => {
+    expect(scanHtmlInternalLinks('<a href="/q&amp;a/&#35;top">Q</a>')).toEqual(['/q&a/'])
+  })
 })

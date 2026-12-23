@@ -91,7 +91,7 @@ function mapTokens(
   let start = 0
   let end = 0
   let nested = false
-  for (const token of htmlTokens(html, 0, true)) {
+  for (const token of htmlTokens(html, 0, undefined, true)) {
     // A component inside an attribute belongs to the tag around it.
     if (token.index < end) {
       nested = true

@@ -2,11 +2,22 @@
 
 import { BuildError } from './errors'
 import { slugify, stripTags } from './markdown'
-import { htmlTokens, readAttr } from './tags'
+import { htmlTokens, readAttr, type HtmlToken } from './tags'
+
+// Headings, and what their text or place depends on. Comments have no name.
+const RELEVANT_NAME_RE = /^(?:|svg|script|style|h[1-6])$/i
 
 export function ensureHeadingIds(html: string, fileHint: string): string {
   const used = new Set<string>()
-  const tokens = [...htmlTokens(html)]
+  const tokens: HtmlToken[] = []
+  let end = 0
+  for (const token of htmlTokens(html, 0, RELEVANT_NAME_RE)) {
+    // What looks like a component in an attribute, such as <H2>, comes after its tag.
+    if (token.index < end) continue
+    end = token.end
+    // stripTags ends a tag at its first `>`, so the loop below takes out a tag with one in an attribute.
+    if (RELEVANT_NAME_RE.test(token.name) || token.attrs.includes('>')) tokens.push(token)
+  }
   let out = ''
   let cursor = 0
   let svgDepth = 0
@@ -23,7 +34,7 @@ export function ensureHeadingIds(html: string, fileHint: string): string {
       let at = token.end
       let next = tokens[i + 1]
       for (let j = i + 1; next && !(next.kind === 'close' && next.name.toLowerCase() === name); next = tokens[++j]) {
-        if (next.kind !== 'comment' && next.kind !== 'raw') continue
+        if (next.kind !== 'comment' && next.kind !== 'raw' && !next.attrs.includes('>')) continue
         text += html.slice(at, next.index)
         at = next.end
       }

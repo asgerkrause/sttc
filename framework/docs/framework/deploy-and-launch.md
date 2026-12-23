@@ -23,6 +23,11 @@ Deploy settings:
 
 `bun run build` runs `check` at the end and fails on a renderer contract violation. `bun run doctor` typechecks and runs the same checks out of band.
 
+The check reads the elements of each built page. It does not read links in comments, code samples, or `data-*` attributes.
+
+- A root-relative `href` on `<a>`, `<area>`, or `<link>` must lead to a file or a route in `dist/`. Its query and fragment are ignored. Relative links and absolute URLs are not checked.
+- A path under `/assets/images/`, `/assets/videos/`, or `/assets/files/` must exist when an attribute, script, style, or JSON file refers to it. An absolute or protocol-relative URL counts only on the host in `site.url`.
+
 Automation can use `bun run build --json` or `bun run check --json`. These commands emit one versioned result; require both zero exit status and a valid success envelope. `check --skip-build --json` inspects existing output. Run typechecking separately. See [JSON command output](./cli-output.md) for warnings, profiles, failures, and compatibility rules.
 
 Framework changes are verified with `bun run framework:verify` and the separate [browser behavior gate](./browser-testing.md). The create smoke also checks a [customized historical consumer](./consumer-upgrades.md). These development checks do not certify deployed headers or content accuracy.
@@ -78,10 +83,10 @@ Do not expose secrets through `PUBLIC_*`. Keep private provider keys in hosting 
 
 Launch mode fails on:
 
-- `site.url` that is not a public HTTPS origin, or that names `localhost`, a private address, or `example.com`;
+- `site.url` that is not a public HTTPS origin, or whose host is `localhost`, a `.localhost` or `.local` name, a loopback, private, or link-local address, or `example.com`;
 - a missing `image`, a missing or unreadable `src/images/og.png`, or an OG master smaller than 600×315 (the starter ships a 1×1 placeholder);
 - `site.name`, `site.description`, or the home page `<SEO title>` still equal to the starter's values;
-- a duplicate page title, a missing route H1, a missing image `alt`, a link with no accessible name, a private or local URL in output, or a draft leaking into production.
+- a duplicate page title, a missing route H1, a missing image `alt`, a link with no accessible name (text, an image `alt`, `aria-label`, or `title`), a URL in output on a private or local host, or a draft leaking into production.
 
 Launch mode warns on:
 

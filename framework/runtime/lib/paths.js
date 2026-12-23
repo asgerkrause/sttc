@@ -3,13 +3,11 @@
 
 export function slugFromPath(pathname) {
   const path = pathname.replace(/\/$/, '') || '/'
-  if (path === '/' || path === '/home') return 'index'
+  if (path === '/') return 'index'
   return path.slice(1)
 }
 
 export function publicPath(pathname) {
-  const path = pathname.replace(/\/$/, '') || '/'
-  if (path === '/home') return '/'
   return pathname.endsWith('/') ? pathname : `${pathname}/`
 }
 

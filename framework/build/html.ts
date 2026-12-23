@@ -179,14 +179,30 @@ function schemaTypeName(value: string | null) {
 
 export function extractHtmlMetadata(html: string) {
   let title = ''
+  let titles = 0
+  let own = false
+  let svgDepth = 0
   let description = ''
   const links = new Set<string>()
   const schemas = new Set<string>()
 
-  new HTMLRewriter()
+  const rewriter = new HTMLRewriter()
+    // An SVG's title names that image, not the page.
+    .on('svg', {
+      element(el) {
+        if (el.selfClosing) return
+        svgDepth++
+        el.onEndTag(() => {
+          svgDepth--
+        })
+      },
+    })
     .on('title', {
+      element() {
+        own = !svgDepth && titles++ === 0
+      },
       text(chunk) {
-        title += chunk.text
+        if (own) title += chunk.text
       },
     })
     .on('meta[name="description"]', {
@@ -194,21 +210,24 @@ export function extractHtmlMetadata(html: string) {
         if (!description) description = el.getAttribute('content') ?? ''
       },
     })
-    .on('[itemtype]', {
-      element(el) {
-        const type = schemaTypeName(el.getAttribute('itemtype'))
-        if (type) schemas.add(type)
-      },
-    })
     .on('a[href]', {
       element(el) {
-        const href = el.getAttribute('href')
+        const href = decodeEntities(el.getAttribute('href') ?? '')
         if (!href || !href.startsWith('/') || href.startsWith('//')) return
         const [path] = href.split(/["#?]/)
         if (path) links.add(path)
       },
     })
-    .transform(html)
+
+  // Few pages have one, and matching this selector is slow.
+  if (/itemtype/i.test(html))
+    rewriter.on('[itemtype]', {
+      element(el) {
+        const type = schemaTypeName(el.getAttribute('itemtype'))
+        if (type) schemas.add(type)
+      },
+    })
+  rewriter.transform(html)
 
   return {
     title: decodeEntities(title).trim(),

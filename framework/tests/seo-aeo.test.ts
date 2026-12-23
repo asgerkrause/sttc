@@ -85,6 +85,28 @@ describe('AEO/GEO site facts', () => {
     expect(website.knowsAbout).toEqual(['Bun', 'Static sites'])
   })
 
+  test('accepts availability as a name or a schema.org URL', () => {
+    const availability = (value: string) =>
+      JSON.stringify(
+        buildSchemaGraph(
+          {
+            ...baseSite,
+            product: {
+              name: 'Platform',
+              description: 'A platform.',
+              path: '/platform/',
+              offers: { price: '1', priceCurrency: 'USD', availability: value },
+            },
+          },
+          { title: 'P', description: 'P', canonical: 'https://example.com/platform/' },
+        ),
+      )
+
+    expect(availability('InStock')).toContain('"availability":"https://schema.org/InStock"')
+    expect(availability('https://schema.org/InStock')).toContain('"availability":"https://schema.org/InStock"')
+    expect(availability('http://schema.org/InStock')).toContain('"availability":"http://schema.org/InStock"')
+  })
+
   test('emits brand and product only on the configured product route', () => {
     const site: SiteConfig = {
       ...baseSite,
@@ -316,6 +338,28 @@ describe('AEO/GEO site facts', () => {
       expect(robots).toContain('User-agent: OAI-SearchBot\nUser-agent: ChatGPT-User\nAllow: /')
       expect(robots).toContain('User-agent: GPTBot\nDisallow: /')
       expect(robots).toContain('Sitemap: https://example.com/sitemap.xml')
+    })
+  })
+
+  test('gives a robots group without rules an explicit Allow', async () => {
+    await withTempDir(async (distDir) => {
+      await writeRobots(distDir, baseSite.url, [
+        { userAgents: ['GPTBot'] },
+        { userAgents: ['CCBot'], allow: [], disallow: [] },
+        { userAgents: ['*'], disallow: ['/private/'] },
+      ])
+
+      expect(await readFile(join(distDir, 'robots.txt'), 'utf8')).toStartWith(
+        'User-agent: GPTBot\nAllow: /\n\nUser-agent: CCBot\nAllow: /\n\nUser-agent: *\nDisallow: /private/\n',
+      )
+    })
+  })
+
+  test('escapes an ampersand in sitemap locations', async () => {
+    await withTempDir(async (distDir) => {
+      await writeSitemap(distDir, baseSite.url, ['q&a'])
+
+      expect(await readFile(join(distDir, 'sitemap.xml'), 'utf8')).toContain('<loc>https://example.com/q&amp;a/</loc>')
     })
   })
 

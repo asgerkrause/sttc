@@ -578,6 +578,7 @@ async function buildInto(context: BuildContext, logger: BuildLogger): Promise<Bu
   // Auto-generate the posts index + /tags/{tag}/ + /tags/ index from public posts only.
   const posts = contentRoutes.filter((c) => c.collection === 'posts' && !c.draft && publicContentSlugs.has(c.slug))
   const postsRoute = (await loadContentCollections(context.rootDir)).find((c) => c.name === 'posts')!.route
+  if (posts.length) for (const name of ['feed.xml', 'feed.json']) routeGraph.reserve(name)
   await autoGenerateIndexes(routeGraph, posts, { srcDir: context.srcDir, route: postsRoute })
   assertImageEncodePlan(instancesByRoute, imageEncode)
 
