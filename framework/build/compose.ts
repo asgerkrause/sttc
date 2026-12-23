@@ -24,9 +24,9 @@ import { ensureHeadingIds } from './heading-ids'
 
 const SLOT_NAMED_RE = /\{\{slot:([\w-]+)\}\}/g
 const SLOT_NAME_ATTR_RE = /^\s+name=["']([\w-]+)["']\s*$/i
-// shortcut: stops cycles by depth. One that also doubles its slot or an attribute at each level can still
-// run out of memory first; compare invocations if that ever happens.
 const MAX_DEPTH = 100
+// Characters of one component call. A cycle that doubles its slot or an attribute gets here long before MAX_DEPTH.
+const MAX_CALL_LENGTH = 3_000_000
 const SEO_RE = /<SEO((?:\s+(?:[\w-]+(?:="[^"]*")?))*)\s*\/>/i
 // CSS strings, unquoted url(...), and comments are one token. `\0` fills the place of a decoded entity.
 const STYLE_TOKEN_RE =
@@ -400,7 +400,7 @@ export function createComposer(
   async function expandOne(m: ComponentMatch, { chain: origin, ...at }: Origin): Promise<string> {
     const chain = [...origin, m.name]
     // A cycle can pass through components that are not in it, so wait for a name that comes back.
-    if (chain.length > MAX_DEPTH && origin.includes(m.name)) {
+    if ((chain.length > MAX_DEPTH || m.full.length > MAX_CALL_LENGTH) && origin.includes(m.name)) {
       const cycle = chain.slice(chain.lastIndexOf(m.name, -2))
       throw new BuildError(`Components nest more than ${MAX_DEPTH} levels deep: ${cycle.join(' > ')}`, {
         ...at,
