@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import type { Browser, BrowserContextOptions, Page } from 'playwright-core'
+import { externalImports } from './css-imports'
 
 declare global {
   interface Window {
@@ -204,6 +205,7 @@ export function cases(browser: Browser, url: string) {
           ])
         }),
     ],
+    ['moved external imports keep the order of layers', () => externalImports(browser)],
     ['keyboard disclosure, Escape focus and anchor', () => inPage(browser, url, (page) => disclosure(page, url))],
     [
       'native navigation and direct directory assets',

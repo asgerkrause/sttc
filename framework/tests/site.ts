@@ -35,7 +35,7 @@ const MINIMAL = {
   'src/pages/404.html': '<h1>Not found</h1>\n',
 }
 
-type Site = {
+export type Site = {
   dir: string
   write: (files: SiteFiles) => Promise<void>
   /** Rejects with the BuildError of a failed build. */

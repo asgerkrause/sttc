@@ -54,6 +54,48 @@ i{content:"a\\
     ).toBe('@layer tokens {\nb{color:red}\n}')
   })
 
+  test('accepts a comment without spaces between import conditions', async () => {
+    expect(
+      await projectCss({
+        'src/styles.css': '@import "./styles/tokens.css" layer(tokens)/* base */supports(display:grid)/**/screen;',
+        'src/styles/tokens.css': 'b{color:red}',
+      }),
+    ).toBe('@media screen {\n@supports (display:grid) {\n@layer tokens {\nb{color:red}\n}\n}\n}')
+  })
+
+  test('keeps a compound selector whose escaped class ends in a digit', async () => {
+    expect(await projectCss({ 'src/styles.css': '.w-1\\.5/* half */.x{color:red}' })).toBe('.w-1\\.5.x{color:red}')
+  })
+
+  test('reads past data: URIs of several megabytes', async () => {
+    const data = 'A'.repeat(5 << 20)
+    const files = {
+      'src/styles.css': `i{background:url(data:image/png;base64,${data})} p{background:url("data:image/png;base64,${data}")}
+@import "./styles/font.css"; /* gone */`,
+      'src/styles/font.css': '@font-face{font-family:I;src:url("./inter.woff2") format("woff2")}',
+      'src/styles/inter.woff2': 'font',
+    }
+    await withSite(files, async (site) => {
+      await site.build()
+      const css = await readCss(site, 'styles')
+      expect(css.replaceAll(data, 'DATA')).toMatch(
+        /^i\{background:url\(data:image\/png;base64,DATA\)\} p\{background:url\("data:image\/png;base64,DATA"\)\}\n@font-face\{font-family:I;src:url\("\.\/inter\.\w{8}\.woff2"\) format\("woff2"\)\}$/,
+      )
+      expect(await site.dist('index.html')).toMatch(/<link rel="preload" href="\/assets\/css\/inter\.\w{8}\.woff2"/)
+    })
+  })
+
+  test('leaves a malformed @import alone without slowing down', async () => {
+    for (const source of [
+      `@import ${'url(a.png) '.repeat(5000)}{}`,
+      `${'@import '.repeat(5000)}{}`,
+      `${'@import "x '.repeat(5000)}{}`,
+      `${'url("a '.repeat(5000)}{}`,
+    ]) {
+      expect(await projectCss({ 'src/styles.css': source })).toBe(source)
+    }
+  })
+
   test('points a relative url() of an inlined file at the copied asset', async () => {
     const css = await projectCss({
       'src/styles.css': '@import "./styles/card/card.css"; b{background:url(card/bg.svg)}',
@@ -114,6 +156,23 @@ b{color:red}`)
         expect(String(error)).toContain('cannot be combined with "print"')
       },
     )
+  })
+
+  test('declares the layers of moved-over rules with their conditions', async () => {
+    const css = await projectCss({
+      'src/styles.css': `@import url(https://fonts.test/a.css);
+@import "./styles/base.css" layer(base) screen;
+@import "./styles/plain.css" layer;
+@import url(https://cdn.test/b.css) layer(vendor);`,
+      'src/styles/base.css': '@layer x{b{color:red}} i{color:red}',
+      'src/styles/plain.css': 'u{color:red}',
+    })
+    const [first, layers, second] = css.split('\n')
+    expect(first).toBe('@import url(https://fonts.test/a.css);')
+    const sheet = decodeURIComponent(layers).match(/^@import url\("data:text\/css,(.*)"\);$/)?.[1]
+    const name = css.match(/@layer +(sttc-anonymous-\d+) \{\nu/)?.[1]
+    expect(sheet).toBe(`@media screen{@layer base{@layer x{}}}@layer ${name}{}`)
+    expect(second).toBe('@import url(https://cdn.test/b.css) layer(vendor);')
   })
 
   test('stays in place when it follows a rule and has no effect', async () => {
