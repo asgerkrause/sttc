@@ -111,6 +111,39 @@ describe('absolute image URLs', () => {
     })
   })
 
+  test.each([
+    ['https://bådleje.test', 'https://bådleje.test'],
+    ['https://bådleje.test', 'https://xn--bdleje-iua.test'],
+    ['https://bådleje.test', '//BÅDLEJE.test:443'],
+    ['https://fix.test', 'https://fix.test:443'],
+    ['https://fix.test', 'http://FIX.test:80'],
+    ['https://fix.test:8443', 'https://fix.test:8443'],
+  ])('are optimized on %s when written as %s', async (siteUrl, host) => {
+    const written = (path: string) => `![A](${host}${path}) https://cdn.test/a.png,${host}${path}`
+    const files = posts({
+      'src/site.json': JSON.stringify({ name: 'Fixture', url: siteUrl, description: 'A small site.' }),
+      'src/templates/post.html': '<img alt="" src="{{image}}">{{body}}',
+      'content/posts/one.md': post(written('/src/images/a.png'), `image: ${host}/src/images/a.png\n`),
+      'src/images/a.png': PNG,
+    })
+    await withSite(files, async (site) => {
+      await site.build()
+      const page = await site.dist('insights/one/index.html')
+      expect(page.split(`src="${host}/assets/images/a.webp"`)).toHaveLength(3)
+      expect(page).toContain(`https://cdn.test/a.png,${host}/assets/images/a.webp`)
+      expect(page).not.toContain('/src/images/')
+    })
+  })
+
+  test('stay as written on another port or a host that only looks the same', async () => {
+    const body =
+      '![C](https://fixture.test:8443/src/images/a.png) ![D](http://fixture.test:443/src/images/a.png) ![E](https://fíxture.test/src/images/a.png)'
+    await withSite(posts({ 'content/posts/one.md': post(body) }), async ({ dir }) => {
+      const [route] = await compileContentFrom({ rootDir: dir, siteUrl: 'https://fixture.test' })
+      expect(route?.markdown.trim()).toBe(body)
+    })
+  })
+
   test('stay as written on other hosts', async () => {
     const body = [
       '![C](https://fixture.test.example/assets/images/pic.png)',

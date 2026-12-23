@@ -126,10 +126,23 @@ export function normalizeContentTags(tags: string[]) {
 
 const CONTENT_MEDIA_EXT_RE = /\.(jpe?g|png|webp)$/i
 
-/** Matches an absolute URL on another host whole, or a site image path, alone or after `siteUrl`. */
-function mediaRefPattern(siteUrl?: string) {
-  const host = siteUrl?.replace(/^https?:\/\//i, '').replace(/\W/g, String.raw`\$&`)
-  const own = host ? String.raw`(?:https?:)?//${host}(?![\w.:-])` : '(?!)'
+const URL_HOST_RE = /((?:https?:)?\/\/)([^\s/?#"'`<>()[\]|,;\\]+)/gi
+
+/** Every spelling of the site's own host in `text`, such as one with letters outside ASCII or the default port. */
+function ownHosts(text: string, siteUrl = '') {
+  const own = URL.parse(siteUrl)?.host
+  if (!own) return []
+  const hosts = new Set([own])
+  for (const [, scheme, host = ''] of text.matchAll(URL_HOST_RE)) {
+    if (!hosts.has(host) && URL.parse(`${scheme}${host}`, siteUrl)?.host === own) hosts.add(host)
+  }
+  return [...hosts].map((host) => host.replace(/\W/g, String.raw`\$&`))
+}
+
+/** Matches an absolute URL on another host whole, or a site image path, alone or after the host of `siteUrl`. */
+function mediaRefPattern(text: string, siteUrl?: string) {
+  const hosts = ownHosts(text, siteUrl)
+  const own = hosts.length ? String.raw`(?:https?:)?//(?:${hosts.join('|')})(?![\w.:-])` : '(?!)'
   const base = String.raw`(?:\.\.?/)*(?:\.\.?)?`
   // A `|`, the next link, or a `,` or `;` before a site image ends a URL.
   const urlEnd = String.raw`\||\]\(|!?\[[^\]\n]*\]\(|[,;](?:${own})?${base}/(?:src|assets)/images/`
@@ -149,13 +162,16 @@ type MediaRef = {
 
 /** Swaps each site image path for what `swap` returns. `path` is the optimized WebP file. */
 function replaceMediaRefs(value: string, siteUrl: string | undefined, swap: (ref: MediaRef) => string) {
-  return value.replace(mediaRefPattern(siteUrl), (written: string, base = '', image: string | undefined, index) => {
-    if (!image) return written
-    const supported = CONTENT_MEDIA_EXT_RE.test(image)
-    const name = image.split('/').at(-1)?.replace(CONTENT_MEDIA_EXT_RE, '')
-    const path = supported ? `${base}/assets/images/${name}.webp` : written
-    return swap({ written, path, supported, index, inCode: false })
-  })
+  return value.replace(
+    mediaRefPattern(value, siteUrl),
+    (written: string, base = '', image: string | undefined, index) => {
+      if (!image) return written
+      const supported = CONTENT_MEDIA_EXT_RE.test(image)
+      const name = image.split('/').at(-1)?.replace(CONTENT_MEDIA_EXT_RE, '')
+      const path = supported ? `${base}/assets/images/${name}.webp` : written
+      return swap({ written, path, supported, index, inCode: false })
+    },
+  )
 }
 
 function unsupportedMedia(ref: MediaRef, file: string, line: number) {
