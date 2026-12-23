@@ -560,6 +560,30 @@ exit $code
     await waitFor(async () => (await text(`${base}/docs/`)).body.includes('During log events'))
   }, 40_000)
 
+  test('backs off repeated folder changes while keeping the corrective build', async () => {
+    const dir = await makeDevProject()
+    const gate = await tempDir('snz-dev-churn-')
+    await writeFile(
+      join(gate, 'bun'),
+      `#!/bin/sh
+if [ ! -e src/pages/.first ]; then touch src/pages/.first
+elif [ ! -e src/pages/.second ]; then touch src/pages/.second
+else touch "${gate}/retry"
+fi
+exec "${process.execPath}" "$@"
+`,
+      { mode: 0o755 },
+    )
+    const dev = spawnDev(dir, {
+      preload: await watchProbe(),
+      env: { DROP_EVENTS: '1', PATH: `${gate}${delimiter}${process.env.PATH}` },
+    })
+    await dev.ready
+    await waitFor(async () => dev.count('built ') === 3)
+    const second = Bun.file(join(dir, 'src/pages/.second')).lastModified
+    expect(Bun.file(join(gate, 'retry')).lastModified - second).toBeGreaterThanOrEqual(1000)
+  }, 40_000)
+
   test('builds a burst of saves together and stays idle without one', async () => {
     const dir = await makeDevProject()
     const page = join(dir, 'src', 'pages', 'docs.html')
