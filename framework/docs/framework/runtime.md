@@ -30,10 +30,10 @@ snz.registerComponent('Name', (el) => cleanup)
 ```
 
 - `page()` returns the current slug from `<html data-snz-route>`.
-- `onPage(slug, fn)` runs once when the document activates and `slug` matches; `'*'` matches every page. A handler registered after activation runs on the next microtask.
+- `onPage(slug, fn)` runs once when the document activates and `slug` matches; `'*'` matches every page. A handler registered during or after activation runs once, on the next microtask.
 - `track(event, data)` dispatches `snz:track` on `document`.
-- `onVisible` and `onActive` observe an element with `IntersectionObserver`; `onActive` also goes inactive while the tab is hidden. `isVisible` and `isActive` answer synchronously.
-- `registerComponent(name, fn)` registers a mount function for `data-snz-component="Name"` roots and mounts any that are already in the document. The build registers each component lifecycle script through the same function, exposed as `_registerComponent`.
+- `onVisible` and `onActive` observe an element with `IntersectionObserver`; `onActive` also goes inactive while the tab is hidden. Every subscriber first gets the current state, also when the element is already observed. `isVisible` and `isActive` answer synchronously.
+- `registerComponent(name, fn)` registers a mount function for `data-snz-component="Name"` roots and mounts any that are already in the document. A root can carry several names separated by spaces. Each registered function runs once per root, so `registerComponent` can add behavior to a component that has its own lifecycle script. The build registers each component lifecycle script through the same function, exposed as `_registerComponent`.
 
 Each hook returns an unsubscribe function.
 
@@ -65,13 +65,15 @@ A `<script>` at the top of an authored route is extracted and wrapped with `snz.
 
 Rules:
 
-- a route `<script>` must be at the top of the file; one lower in the body fails the build;
+- a route `<script>` must be at the top of the file; one lower in the body fails the build. Data scripts such as `application/json` may be anywhere;
 - move shared logic to `src/app.ts`;
 - do not keep both `src/app.ts` and `src/app.js`.
 
 ## App entry
 
-`src/app.ts` is the canonical entry and may import local TypeScript or JavaScript. `src/app.js` is an escape hatch; both cannot coexist. `Bun.build` bundles it, then the build appends shell inline scripts, component lifecycle registrations, and route scripts. Only `PUBLIC_*` environment variables are inlined; keep secrets out of `PUBLIC_*`.
+`src/app.ts` is the canonical entry and may import local TypeScript or JavaScript. `src/app.js` is an escape hatch; both cannot coexist. `Bun.build` bundles it, then the build adds the inline scripts from the shell `<head>`, component lifecycle registrations, and route scripts, in that order. They run after the app entry in a module scope of their own: they share top-level names with each other, never with `src/app.ts`.
+
+Only JavaScript is bundled: a `<script>` with no `type`, `module`, or a JavaScript MIME type. Any other type, such as `speculationrules`, `importmap`, or `application/json`, stays in the page. Scripts inside HTML comments are ignored. Only `PUBLIC_*` environment variables are inlined; keep secrets out of `PUBLIC_*`.
 
 ## Component lifecycle
 

@@ -118,8 +118,8 @@ describe('runtime ownership contracts', () => {
     expect(router).toContain('  registerComponent,\n  _registerComponent: registerComponent,')
     expect(router).toContain('mountComponents(main ?? document)')
     expect(router).toContain("componentRoots(root, '[data-snz-component]')")
-    expect(router).toContain('if (componentCleanups.has(el)) continue')
-    expect(router).toContain('componentCleanups.set(el, teardowns)')
+    expect(router).toContain('if (mounts.has(fn)) continue')
+    expect(router).toContain('mounts.set(fn, teardown)')
     expect(router).not.toContain('data-snz-mounted')
   })
 

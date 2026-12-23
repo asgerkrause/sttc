@@ -18,6 +18,7 @@ The gate builds one synthetic project with home, docs, and a 404 page in a syste
 Checks cover:
 
 - Header and main lifecycle mounts exactly once, one page event, click tracking and direct `snz.track()` payloads.
+- Every registered mount function running once per root, first states for late visibility subscribers, and nested page handlers running once.
 - Keyboard disclosure opening, Escape closing and focus return, same-page anchor closing and scrolling.
 - Direct `/docs/` loading its script and CSS, full-document native link navigation, and the site's missing-page content with HTTP 404.
 - Dev reload recovery when an error document connects after its route has already been repaired.

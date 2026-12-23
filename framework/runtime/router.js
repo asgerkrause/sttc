@@ -14,8 +14,8 @@ const DEFAULT_MEDIA_THRESHOLD = 0.2
 
 const pageHandlers = new Map() // slug | '*' -> Set<fn>
 const componentRegistry = new Map() // name -> Set<fn>
-const componentCleanups = new WeakMap() // el -> Array<fn>
-const visibilityObservers = new Map() // options key -> { observer, counts }
+const componentMounts = new WeakMap() // el -> Map<fn, cleanup>
+const visibilityObservers = new Map() // options key -> { observer, counts, reported }
 const visibilitySubscriptions = new Set()
 const activeMediaCleanups = new WeakMap()
 const activeMediaPaused = new WeakMap()
@@ -30,21 +30,21 @@ function componentRoots(root, selector) {
 
 function mountComponents(root = document) {
   for (const el of componentRoots(root, '[data-snz-component]')) {
-    if (componentCleanups.has(el)) continue
-    const name = el.getAttribute('data-snz-component')
-    const fns = name ? componentRegistry.get(name) : null
-    if (!name || !fns) continue
-
-    const teardowns = []
-    for (const fn of fns) {
-      try {
-        const teardown = fn(el)
-        if (typeof teardown === 'function') teardowns.push(teardown)
-      } catch (e) {
-        console.error(`[snz] ${name} mount error:`, e)
+    if (!componentMounts.has(el)) componentMounts.set(el, new Map())
+    const mounts = componentMounts.get(el)
+    // Two scripted components that share a root put both names on it.
+    for (const name of el.getAttribute('data-snz-component').split(/\s+/)) {
+      for (const fn of componentRegistry.get(name) ?? []) {
+        if (mounts.has(fn)) continue
+        mounts.set(fn, null)
+        try {
+          const teardown = fn(el)
+          if (typeof teardown === 'function') mounts.set(fn, teardown)
+        } catch (e) {
+          console.error(`[snz] ${name} mount error:`, e)
+        }
       }
     }
-    componentCleanups.set(el, teardowns)
   }
   mountActiveMedia(root)
 }
@@ -77,9 +77,11 @@ function getVisibilityObserver(options) {
 
   const bucket = {
     counts: new Map(),
+    reported: new WeakSet(), // elements whose first state has arrived
     observer: new IntersectionObserver(
       (entries) => {
         for (const entry of entries) {
+          bucket.reported.add(entry.target)
           for (const sub of visibilitySubscriptions) {
             if (sub.el !== entry.target || sub.key !== key) continue
             updateVisibilitySubscription(sub, isVisibleEntry(entry, sub.threshold), entry)
@@ -123,6 +125,19 @@ function updateActiveSubscriptions() {
   }
 }
 
+/** The shared observer only reports changes from now on; a new observer always reports the current state once. */
+function reportFirstState(sub) {
+  const { rootMargin, threshold } = sub
+  const observer = new IntersectionObserver(
+    ([entry]) => {
+      observer.disconnect()
+      if (visibilitySubscriptions.has(sub)) updateVisibilitySubscription(sub, isVisibleEntry(entry, threshold), entry)
+    },
+    { rootMargin, threshold },
+  )
+  observer.observe(sub.el)
+}
+
 function observeVisibility(el, handlers = {}, activeMode = false) {
   if (!(el instanceof Element)) return () => {}
   const threshold = normalizeThreshold(handlers.threshold)
@@ -150,12 +165,14 @@ function observeVisibility(el, handlers = {}, activeMode = false) {
   const count = bucket.counts.get(el) ?? 0
   bucket.counts.set(el, count + 1)
   if (count === 0) bucket.observer.observe(el)
+  else if (bucket.reported.has(el)) reportFirstState(sub)
 
   return () => {
     visibilitySubscriptions.delete(sub)
     const next = (bucket.counts.get(el) ?? 1) - 1
     if (next <= 0) {
       bucket.counts.delete(el)
+      bucket.reported.delete(el)
       bucket.observer.unobserve(el)
     } else {
       bucket.counts.set(el, next)
@@ -337,15 +354,11 @@ function activatePage() {
   const detail = { pathname: location.pathname, slug, main }
   mountComponents(main ?? document)
   syncNavCurrent()
+  // Collected before any runs: onPage itself runs a handler that is registered from now on.
+  const due = ['*', slug].flatMap((key) => [...(pageHandlers.get(key) ?? [])].map((fn) => ({ key, fn })))
   currentPage = detail
-  for (const fn of pageHandlers.get('*') ?? []) {
-    try {
-      fn(detail)
-    } catch (e) {
-      console.error(e)
-    }
-  }
-  for (const fn of pageHandlers.get(slug) ?? []) {
+  for (const { key, fn } of due) {
+    if (!pageHandlers.get(key).has(fn)) continue
     try {
       fn(detail)
     } catch (e) {
