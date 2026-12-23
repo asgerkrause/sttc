@@ -85,6 +85,8 @@ describe('engine correctness', () => {
       "url('data:image/svg+xml;utf8,%3Csvg fill=rgb(1,2,3)%3E')",
       'url(data:image/png;base64,AA==)',
       'var(--x, (a;b))',
+      '&#039;(&#039;',
+      'R\\&D',
     ]) {
       const css = `--a: ${value}; color:{{color}}; font-family:'Inter'`
       const box = createComposer(new Map([['Box', `<p style="${css}">Hi</p>`]]), new Map(), () => ({}))

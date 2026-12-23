@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import { BuildError } from '../build/errors'
 import { assertSafeContentMarkdown } from '../build/content'
 import { fmString, fmStringArray, parseFrontMatter, render } from '../build/markdown'
+import { escapeHtml } from '../build/html'
 
 describe('markdown renderer', () => {
   test('renders headings, tables, and fenced code contracts', () => {
@@ -51,6 +52,12 @@ const ok = true
     expect(render(`[a](/a*b*c 'Home & "help"') ![b](/b.png (Home & help))`)).toBe(
       '<p><a href="/a*b*c" title="Home &amp; &quot;help&quot;">a</a> <img src="/b.png" alt="b" title="Home &amp; help" loading="lazy"></p>',
     )
+    expect(render('[a](<https://e.com/a_b_c> "t") ![b](</b (1).png> "t") [c](</c>)')).toBe(
+      '<p><a href="https://e.com/a_b_c" title="t">a</a> <img src="/b%20(1).png" alt="b" title="t" loading="lazy"> <a href="/c">c</a></p>',
+    )
+    for (const text of ['[a](<javascript:x> "t")', 'list[0](call(a, "b"))', '[name](<your url>)', '[see [1]](note)']) {
+      expect(render(text)).toBe(`<p>${escapeHtml(text)}</p>`)
+    }
     expect(render('[Guide]( /a*b*c "Home")')).toBe('<p><a href="/a*b*c" title="Home">Guide</a></p>')
     expect(render('[a](/b "Say "hi" now") [c](/d "x" y) "z")')).toBe(
       '<p><a href="/b" title="Say &quot;hi&quot; now">a</a> [c](/d &quot;x&quot; y) &quot;z&quot;)</p>',

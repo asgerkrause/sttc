@@ -100,9 +100,10 @@ function assertNoUnsafeHtml(src: string, opts: MarkdownOptions) {
 
 const HELD_RE = /\0(\d+)\0/g
 const INLINE_RE = /`([^`\n]+)`|!?\[|\]/g
-// A double-quoted title may hold quotes, but no parenthesis after one, so it never runs into the next link.
+// The target may stand in `<...>`. A double-quoted title may hold quotes, but no parenthesis after one, so it never
+// runs into the next link.
 const LINK_TAIL_RE =
-  /\(\s*([^)\s]+)(?:\s+(?:&quot;((?:(?!&quot;).)*(?:&quot;(?:(?!&quot;)[^()\n])*)*)&quot;|'([^'\n]*)'|\(([^()\n]*)\)))?\s*\)/y
+  /\(\s*(?:&lt;((?:(?!&[lg]t;)[^\n])+)&gt;|(?!&lt;)([^)\s]+))(?:\s+(?:&quot;((?:(?!&quot;).)*(?:&quot;(?:(?!&quot;)[^()\n])*)*)&quot;|'([^'\n]*)'|\(([^()\n]*)\)))?\s*\)/y
 
 /**
  * Escapes once and reads left to right, so nothing inside code, a URL, or a title is read as markup. Finished
@@ -134,11 +135,14 @@ function inline(src: string, opts: MarkdownOptions, fullSource: string): string 
     const label = opener && text.slice(opener.index + (opener.image ? 2 : 1), m.index)
     LINK_TAIL_RE.lastIndex = cursor
     const tail = opener?.active && (label || opener.image) ? LINK_TAIL_RE.exec(text) : null
-    if (!opener || !tail) {
+    const [whole = '', angled, plain = '', ...titles] = tail ?? []
+    const url = angled?.replaceAll(' ', '%20') ?? plain
+    // Text such as `list[0](call(a, "b"))` only looks like a link, so anything but `[label](url)` needs a safe URL.
+    const simple = whole === `(${plain})` && !label?.includes(']')
+    if (!opener || !tail || (!simple && !isSafeUrl(url))) {
       parts.push(mark)
       continue
     }
-    const [whole, url = '', ...titles] = tail
     const title = titles.find(Boolean)
     INLINE_RE.lastIndex = cursor += whole.length
     assertSafeUrl(url, opts.file, fullSource, opener.index)
