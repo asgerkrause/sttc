@@ -80,7 +80,16 @@ export function* htmlTokens(html: string, from = 0): Generator<HtmlToken> {
         if (!rest) break
         pos += rest[0].length
         part = { ...part, attrs: rest[1] ?? '', end: pos }
-        selfClosing = part.attrs.endsWith('/')
+      }
+      if (inner.length > 0) {
+        // Each component counts as one word, so in `href=/<Locale />/` the last slash is part of the value.
+        let attrs = ''
+        let from = token.end - 1 - token.attrs.length
+        for (const { index, end } of inner) {
+          attrs += `${html.slice(from, index)}x`
+          from = end
+        }
+        selfClosing = endsInSlash(attrs + html.slice(from, pos - 1))
       }
     }
     if (token.name === 'svg' && !selfClosing) svgDepth = Math.max(0, svgDepth + (token.kind === 'open' ? 1 : -1))
@@ -141,18 +150,23 @@ function* componentTags(html: string, from: number, to: number) {
 
 function tagToken(m: RegExpExecArray): HtmlToken {
   const attrs = m[3] ?? ''
-  const last = attrs.endsWith('/') ? [...attrs.matchAll(ATTR_RE)].at(-1) : undefined
-  const inValue = last?.[4] !== undefined && last.index + last[0].length === attrs.length
   const kind = m[2] === undefined ? (m[4] === undefined ? 'comment' : 'broken') : m[1] ? 'close' : 'open'
   return {
     kind,
     name: m[2] ?? m[4] ?? '',
     attrs,
-    selfClosing: attrs.endsWith('/') && !inValue,
+    selfClosing: endsInSlash(attrs),
     body: '',
     index: m.index,
     end: m.index + m[0].length,
   }
+}
+
+/** Whether the attributes end in a `/` that is not part of an unquoted value. */
+function endsInSlash(attrs: string) {
+  if (!attrs.endsWith('/')) return false
+  const last = [...attrs.matchAll(ATTR_RE)].at(-1)
+  return last?.[4] === undefined || last.index + last[0].length < attrs.length
 }
 
 /** Remembers names with no close tag left, so many unclosed tags do not each scan to the end. */

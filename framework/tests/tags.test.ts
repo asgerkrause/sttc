@@ -88,6 +88,8 @@ describe('component tag parser', () => {
       '<script src="/<Card>a</Card>/a.js">"<Gone />"</script><Card />',
       '<p <Card /> title="Map<K, V">m</p><Card />',
       '<textarea <Card />>Map<K, V><!-- </textarea><Card />',
+      '<textarea data-base=/docs/<Card />/>Map<K, V><!-- </textarea><Card />',
+      '<script data-base=/docs/<Card />/>"<Gone />"</script><Card />',
       '<head><svg <Card />><title><!-- <Gone /> --></title></svg></head><Card />',
     ]) {
       expect([...components(html)].map(({ name }) => name)).toEqual(['Card', 'Card'])
