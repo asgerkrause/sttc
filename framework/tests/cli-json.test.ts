@@ -199,7 +199,13 @@ test('fresh checks locate literal links in pages, components and Markdown withou
   expect(await Bun.file(join(dir, 'dist/insights/story/index.html')).text()).toContain(
     '<h2 id="start"><a href="/">Start</a></h2>',
   )
+  await writeFile(join(dir, 'src/components/Hidden.html'), '<div><!-- {{slot}} --></div>')
+  await writeFile(join(dir, 'src/components/Generated.html'), '<a href="{{path}}">Generated</a>')
+  const data = '<script type="application/json" data-snz>{"path":"/hidden/"}</script>'
   for (const html of [
+    `${data}<a href=/hidden/>Unquoted</a>\n<a href="{{path}}">From data</a>`,
+    `${data}<Hidden><a href="/hidden/">Comment</a></Hidden>\n<a href="{{path}}">From data</a>`,
+    '<Generated path="/dynamic/" />',
     '<a href="/twice/">One</a>\n<a href="/twice/">Two</a>',
     '<script type="application/json" data-snz>{"path":"/mix/"}</script><a href="/mix/">One</a><a href="{{path}}">Two</a>',
     '<script type="application/json" data-snz>{"path":"/generated/"}</script><a href="{{path}}">From data</a>',

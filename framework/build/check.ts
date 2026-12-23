@@ -21,7 +21,7 @@ import { IO_CONCURRENCY, mapConcurrent } from './concurrency'
 import { extractInlineScripts } from './extract-js'
 import { decodeEntities } from './html'
 import { absoluteUrl, authorsFor, type SiteConfig } from './seo'
-import { blankComments, htmlTokens, readAttr, readAttrs, type HtmlToken } from './tags'
+import { blankComments, htmlTokens, readAttr, readAttrs, rootLinks, type HtmlToken } from './tags'
 import {
   publicPathFromSlug,
   publicMarkdownPathFromSlug,
@@ -199,13 +199,6 @@ function siteRelative(value: string, siteUrl?: string) {
   const origin = value.match(/^(?:https?:)?\/\/[^/?#]*/i)?.[0]
   if (!origin || !siteUrl || URL.parse(origin, siteUrl)?.host !== URL.parse(siteUrl)?.host) return value
   return value.slice(origin.length)
-}
-
-/** The path of a root-relative link. Relative and absolute URLs are not checked, and neither is an unquoted href. */
-function rootLinks(link: HtmlToken) {
-  if (/\shref\s*=\s*[^\s"]/i.test(link.attrs.replace(/"[^"]*"|'[^']*'/g, '""'))) return []
-  const href = attrOf(link, 'href')?.trim() ?? ''
-  return /^\/(?!\/)/.test(href) ? [href.replace(/[?#][\s\S]*$/, '')] : []
 }
 
 const ASSET_FOLDER = '/assets/(?:images|videos|files)/'
@@ -790,9 +783,7 @@ function inspectLaunchPage(page: Page) {
 
   const titles = openTags(head, 'title').map((title) => htmlText(titleText(page, title)))
   if (titles.length === 0 || !titles[0])
-    errors.push(
-      `${file}: missing page title\n  hint: Add <SEO title="Meaningful title" description="..." /> to the route head.`,
-    )
+    errors.push(`${file}: missing page title\n  hint: Set a specific title on the route head's <SEO /> directive.`)
   if (titles.length > 1) errors.push(`${file}: multiple page titles\n  hint: Keep one <SEO /> entry per route.`)
 
   const descriptions = openTags(tags, 'meta')

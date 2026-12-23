@@ -311,8 +311,9 @@ async function scanSources() {
   // The app can import modules from any source folder, including those created while dev is running.
   const optional = new Set([join(root, 'content'), join(root, 'media'), ...media])
   for (const entry of await readdir(src, { withFileTypes: true }).catch(() => [])) {
-    if (entry.isDirectory() && entry.name !== 'node_modules' && !shouldIgnoreWatch(entry.name))
-      optional.add(join(src, entry.name))
+    if (entry.name === 'node_modules' || shouldIgnoreWatch(entry.name)) continue
+    // Linked image roots have already passed the media path checks above.
+    if (entry.isDirectory() || (entry.isSymbolicLink() && entry.name !== 'images')) optional.add(join(src, entry.name))
   }
   for (const [path, { required }] of watchers) if (!required && !optional.has(path)) closeWatcher(path)
   const trees = await Promise.all([

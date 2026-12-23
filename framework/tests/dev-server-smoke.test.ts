@@ -292,6 +292,22 @@ exit $code
     await waitFor(async () => (await text(`${base}/guide/`)).response.status === 404)
   }, 40_000)
 
+  test('sees edits in a linked component directory even when no watch event arrives', async () => {
+    const dir = await makeDevProject()
+    const components = join(dir, 'src/components')
+    const shared = join(dir, 'shared-components')
+    await rename(components, shared)
+    await symlink(shared, components, 'dir')
+    const card = join(shared, 'Card.html')
+    await writeFile(card, '<p>Version one</p>')
+    await writeFile(join(dir, 'src/pages/docs.html'), '<h1>Docs</h1><Card />')
+    const dev = spawnDev(dir, { preload: await watchProbe(), env: { DROP_EVENTS: '1' } })
+    const docs = `${await dev.ready}/docs/`
+    expect((await text(docs)).body).toContain('Version one')
+    await writeFile(card, '<p>Version two</p>')
+    await waitFor(async () => (await text(docs)).body.includes('Version two'))
+  }, 40_000)
+
   test('rebuilds imported modules outside public asset folders after a same-size replacement', async () => {
     const dir = await makeDevProject()
     const lib = join(dir, 'src/lib')

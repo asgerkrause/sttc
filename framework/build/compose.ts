@@ -16,10 +16,11 @@ import {
   markLines,
   parseAttrs,
   readAttr,
+  rootLinks,
   setAttr,
   type ComponentMatch,
 } from './tags'
-import { dropLines, readLine, signLines, SLOT_MARK_RE, slotMark } from './marks'
+import { dropLines, LINE_MARK_END_RE, readLine, signLines, SLOT_MARK_RE, slotMark } from './marks'
 import { decodeEntities, escapeHtml } from './html'
 import { html as safeHtml, renderPlaceholders, renderTemplate, type TemplateContext } from './template-directives'
 import { ensureHeadingIds } from './heading-ids'
@@ -483,7 +484,7 @@ export function createComposer(
 
     let pos = 0
     for (const token of htmlTokens(html)) {
-      if (html.slice(pos, token.index).trim()) return html
+      if (dropLines(html.slice(pos, token.index)).trim()) return html
       pos = token.end
       if (token.kind === 'comment') continue
       if (token.kind !== 'open' && token.kind !== 'raw') return html
@@ -506,9 +507,22 @@ export function createComposer(
     return html
   }
 
-  function composeAuthored(html: string, file: string) {
+  async function composeAuthored(html: string, file: string) {
     const signed = signLines(markLines(html), sources.push({ file, chain: [] }) - 1)
-    return compose(pruneUnsetFields(signed, file), file, [])
+    const composed = await compose(pruneUnsetFields(signed, file), file, [])
+    // A slot can move a link into a comment or text. Match only tags the checker sees after expansion.
+    const links = options.linkSources
+    if (links && /<(?:a|area)\s/i.test(composed)) {
+      for (const token of htmlTokens(composed)) {
+        if (token.kind !== 'open' || !/^(?:a|area)$/i.test(token.name)) continue
+        const mark = readLine(composed, token.index)
+        if (!mark) continue
+        for (const href of rootLinks(token)) {
+          links.set(href, links.has(href) ? null : { file: sources[mark.source].file, line: mark.line, label: href })
+        }
+      }
+    }
+    return dropLines(composed)
   }
 
   /** Where the component at `index` was written: its mark says, or else it was made by this fragment. */
@@ -518,32 +532,17 @@ export function createComposer(
     return source ? { ...source, line: mark.line } : { file, chain, line: lineOf(html, index) }
   }
 
-  // Only marks that survive conditionals, loops and slots can identify an emitted link.
-  function finishFragment(text: string) {
-    const links = options.linkSources
-    if (!links) return dropLines(text)
-    return dropLines(text, (index, line, source) => {
-      const first = htmlTokens(text, index).next()
-      if (first.done || first.value.index !== index) return
-      const href = decodeEntities(readAttr(first.value.attrs, 'href') ?? '').split(/[?#]/)[0]
-      if (!href.startsWith('/')) return
-      const file = sources[source].file
-      const previous = links.get(href)
-      if (previous === undefined) links.set(href, { file, line, label: href })
-      else if (previous?.file !== file || previous.line !== line) links.set(href, null)
-    })
-  }
-
   async function compose(html: string, file: string, chain: string[]): Promise<string> {
     const at = (index: number) => originAt(html, index, file, chain)
     let out = ''
     let cursor = 0
     // expandOne resolves the components inside each fragment, so only the source is scanned here.
     for (const m of components(html, file, at)) {
-      out += finishFragment(html.slice(cursor, m.index)) + (await expandOne(m, at(m.index)))
+      // Strip the call's mark so an expanded root link cannot inherit the call's line.
+      out += html.slice(cursor, m.index).replace(LINE_MARK_END_RE, '') + (await expandOne(m, at(m.index)))
       cursor = m.index + m.full.length
     }
-    return out + finishFragment(html.slice(cursor))
+    return out + html.slice(cursor)
   }
 
   /**

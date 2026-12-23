@@ -3,6 +3,7 @@
 // that used to live scattered across compose.ts and scan-images.ts.
 
 import { BuildError, lineOf, type BuildErrorFrame } from './errors'
+import { decodeEntities } from './html'
 import { dropLines, lineMark } from './marks'
 
 const COMMENT = '<!--(?:-?>|[\\s\\S]*?(?:--!?>|$))'
@@ -35,6 +36,13 @@ const VALUE_END_RE = /'(?:\s+[\w-]+(?:=[^\s>"']*)?)*\s*\/?>[^<]*</
 const ATTR_LIST_RE = /^(?:\s+[\w-]+(?:="[^"]*"|='[^']*')?)*\s+[\w-]+=/
 const STRICT_ATTRS_RE = /^(?:\s+[\w-]+(?:="[^"]*")?)*\s*$/
 const ATTR_PAIR_RE = /([\w-]+)(?:="([^"]*)")?/g
+
+/** The path of a root-relative link. Relative and absolute URLs are not checked, and neither is an unquoted href. */
+export function rootLinks(link: HtmlToken) {
+  if (/\shref\s*=\s*[^\s"]/i.test(link.attrs.replace(/"[^"]*"|'[^']*'/g, '""'))) return []
+  const href = decodeEntities(readAttr(link.attrs, 'href') ?? '').trim()
+  return /^\/(?!\/)/.test(href) ? [href.replace(/[?#][\s\S]*$/, '')] : []
+}
 
 /** Mark literal links before stripping blocks, and component calls before expanding templates. */
 export function markLines(source: string, kind: 'components' | 'links' | 'both' = 'components') {

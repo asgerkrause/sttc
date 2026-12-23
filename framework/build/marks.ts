@@ -6,7 +6,7 @@ const MARK = `sttc-${crypto.randomUUID()}-`
 const LINE = `~${MARK}line`
 export const SLOT_MARK_RE = new RegExp(`${MARK}slot(\\d+)_`, 'g')
 const LINE_MARK_RE = new RegExp(`${LINE}(\\d+)(?:by(\\d+))?_`, 'g')
-const LINE_MARK_END_RE = new RegExp(`${LINE_MARK_RE.source}$`)
+export const LINE_MARK_END_RE = new RegExp(`${LINE_MARK_RE.source}$`)
 const LINE_MARK_MAX = LINE.length + 40
 
 export function slotMark(index: number) {
@@ -22,14 +22,8 @@ export function signLines(marked: string, source: number) {
   return marked.replace(LINE_MARK_RE, `${LINE}$1by${source}_`)
 }
 
-export function dropLines(marked: string, onLink?: (index: number, line: number, source: number) => void) {
-  if (!onLink || !marked.includes(LINE)) return marked.replace(LINE_MARK_RE, '')
-  return marked.replace(LINE_MARK_RE, (mark, line, source, index) => {
-    const at = index + mark.length
-    if (source !== undefined && /^<(?:a|area)\s/i.test(marked.slice(at, at + 6)))
-      onLink(at, Number(line), Number(source))
-    return ''
-  })
+export function dropLines(marked: string) {
+  return marked.replace(LINE_MARK_RE, '')
 }
 
 /** The signed mark right before `index`. */
