@@ -87,6 +87,8 @@ describe('component tag parser', () => {
     for (const html of [
       '<script src="/<Card>a</Card>/a.js">"<Gone />"</script><Card />',
       '<p <Card /> title="Map<K, V">m</p><Card />',
+      '<script src="/<Card><slot name="lang">en</slot></Card>/a.js">"<Gone />"</script><Card />',
+      '<script data-base=/<Card>a > b</Card>/>"<Gone />"</script><Card />',
       '<textarea <Card />>Map<K, V><!-- </textarea><Card />',
       '<textarea data-base=/docs/<Card />/>Map<K, V><!-- </textarea><Card />',
       '<script data-base=/docs/<Card />/>"<Gone />"</script><Card />',

@@ -70,27 +70,26 @@ export function* htmlTokens(html: string, from = 0): Generator<HtmlToken> {
     let { selfClosing } = token
     const inner: HtmlToken[] = []
     if (!/^[A-Z]/.test(token.name)) {
-      // The `>` of a component inside the tag ends the match early, so read on to the tag's own `>`.
+      // The tag's attributes with each component as one word: in `href=/<Locale />/` the last slash is in the value.
+      let words = ''
+      let from = token.end - 1 - token.attrs.length
       for (let part = token; /<\/?[A-Z]/.test(part.attrs);) {
-        const found = [...attrComponents(html, part)]
-        inner.push(...found)
-        pos = Math.max(pos, found.at(-1)?.end ?? 0)
+        const tags = [...attrComponents(html, part)]
+        const spans = closeSpans(html, tags, unclosed)
+        inner.push(...tags)
+        for (const span of spans) {
+          words += `${html.slice(from, span.index)}x`
+          from = span.end
+        }
+        // A `>` in a component inside the tag ends the match early, so read on to the tag's own `>`.
+        pos = Math.max(pos, from)
         TAG_REST_RE.lastIndex = pos
-        const rest = pos === found.at(-1)?.end ? TAG_REST_RE.exec(html) : null
+        const rest = spans.length > 0 && pos === from ? TAG_REST_RE.exec(html) : null
         if (!rest) break
         pos += rest[0].length
         part = { ...part, attrs: rest[1] ?? '', end: pos }
       }
-      if (inner.length > 0) {
-        // Each component counts as one word, so in `href=/<Locale />/` the last slash is part of the value.
-        let attrs = ''
-        let from = token.end - 1 - token.attrs.length
-        for (const { index, end } of inner) {
-          attrs += `${html.slice(from, index)}x`
-          from = end
-        }
-        selfClosing = endsInSlash(attrs + html.slice(from, pos - 1))
-      }
+      if (inner.length > 0) selfClosing = endsInSlash(words + html.slice(from, pos - 1))
     }
     if (token.name === 'svg' && !selfClosing) svgDepth = Math.max(0, svgDepth + (token.kind === 'open' ? 1 : -1))
     const raw = RAW_NAME_RE.test(token.name)
@@ -108,6 +107,38 @@ export function* htmlTokens(html: string, from = 0): Generator<HtmlToken> {
       pos = close.index
     }
   }
+}
+
+/** The outermost components among `tags`. One still open is read on to its close tag, and `tags` gets what it holds. */
+function closeSpans(html: string, tags: HtmlToken[], unclosed: Set<string>) {
+  const spans: { index: number; end: number }[] = []
+  let name = ''
+  let depth = 0
+  const add = ({ kind, name: tagName, selfClosing, index, end }: HtmlToken) => {
+    const span = spans.at(-1)
+    if (depth > 0 && span) span.end = end
+    else {
+      spans.push({ index, end })
+      name = tagName
+    }
+    if (tagName === name && !selfClosing) depth = Math.max(0, depth + (kind === 'close' ? -1 : 1))
+  }
+  for (const tag of tags) add(tag)
+  const last = tags.at(-1)
+  if (!last || depth === 0 || unclosed.has(name)) return spans
+  const more: HtmlToken[] = []
+  const end = last.end
+  for (const tag of componentTags(html, end, html.length)) {
+    more.push(tag)
+    add(tag)
+    if (depth > 0) continue
+    tags.push(...more)
+    return spans
+  }
+  unclosed.add(name)
+  const open = spans.at(-1)
+  if (open) open.end = end
+  return spans
 }
 
 /** Component tags in the attributes of an HTML tag. One in a single-quoted value ends inside that value. */
