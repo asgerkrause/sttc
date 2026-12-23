@@ -34,22 +34,30 @@ const PAGES_LAYER_ROOT = 'snz.pages'
 const cssText = (tokens: CssToken[]) => tokens.map((token) => token.text).join('')
 
 /** Drops comments, with a space where the tokens on both sides would become one. */
-function stripComments(css: string) {
-  if (!css.includes('/*')) return css
-  const kept: string[] = []
-  let before: CssToken | undefined
+function withoutComments(css: string) {
+  const kept: CssToken[] = []
   let commented = false
   for (const token of cssTokens(css)) {
     if (token.kind === 'comment') {
       commented = true
       continue
     }
-    if (commented && before && wouldJoin(before, token)) kept.push(' ')
-    kept.push(token.text)
-    before = token
+    const before = commented ? kept.at(-1) : undefined
     commented = false
+    if (before?.kind === 'space' && token.kind === 'space') {
+      before.text += token.text
+      continue
+    }
+    if (before && wouldJoin(before, token)) kept.push({ kind: 'space', text: ' ' })
+    kept.push(token)
   }
-  return kept.join('')
+  // Without its comment, a `url(` that was malformed may be one token.
+  const broken = kept.some(({ text }, i) => text === '(' && kept[i - 1]?.text.toLowerCase() === 'url')
+  return broken ? cssTokens(cssText(kept)) : kept
+}
+
+function stripComments(css: string) {
+  return css.includes('/*') ? cssText(withoutComments(css)) : css
 }
 
 function wouldJoin(before: CssToken, after: CssToken) {
@@ -61,7 +69,7 @@ function wouldJoin(before: CssToken, after: CssToken) {
 
 function minifyCss(css: string) {
   // Keep nesting intact — aggressive minify broke nested selectors in component bundles.
-  return cssTokens(stripComments(css))
+  return withoutComments(css)
     .map(({ kind, text }) => (kind === 'space' && text.includes('\n') ? '\n' : text))
     .join('')
     .trim()
