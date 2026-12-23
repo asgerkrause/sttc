@@ -14,6 +14,16 @@ const HEAD_WRAPPER_RE = /^<head[^>]*>([\s\S]*?)<\/head>\s*/i
 const SLOT_NAMED_RE = /\{\{slot:([\w-]+)\}\}/g
 const NAMED_SLOT_OPEN_RE = /<slot\s+name=["']([\w-]+)["']\s*(\/?)>/gi
 const SEO_RE = /<SEO((?:\s+(?:[\w-]+(?:="[^"]*")?))*)\s*\/>/i
+// CSS in an HTML attribute, where a quote may be an entity. Strings, unquoted url(...), and comments are one token.
+const CSS_CHAR = '\\\\(?:&#?\\w+;|[^])'
+const CSS_SINGLE = "(?:'|&#39;|&#x27;|&apos;)"
+const CSS_DOUBLE = '(?:&quot;|&#34;|&#x22;)'
+const cssString = (quote: string) => `${quote}(?:${CSS_CHAR}|(?!${quote})[^\\\\])*${quote}`
+const STYLE_TOKEN_RE = new RegExp(
+  `${CSS_CHAR}|${cssString(CSS_SINGLE)}|${cssString(CSS_DOUBLE)}|/\\*[^]*?(?:\\*/|$)|` +
+    `url\\((?!\\s*(?:${CSS_SINGLE}|${CSS_DOUBLE}))(?:${CSS_CHAR}|[^)\\\\])*(?:\\)|$)|&#?\\w+;|[()[\\]{};]`,
+  'gi',
+)
 const SEO_ATTRS = new Set(['title', 'description', 'image', 'ogImage', 'path', 'unlisted'])
 
 export type SchemaAttr = {
@@ -82,9 +92,21 @@ export function createComposer(
       .join(' ')
   }
 
-  /** Drops declarations with an unresolved placeholder. A `;` inside an entity, `url(...)`, or quotes does not end one. */
+  /** Drops declarations with an unresolved placeholder. A `;` in a string, brackets, or an entity does not end one. */
   function cleanStyleAttr(value: string) {
-    return (value.match(/(?:&#39;.*?&#39;|&quot;.*?&quot;|'[^']*'|\([^)]*\)|&#?\w+;|[^;])+/gs) ?? [])
+    const decls: string[] = []
+    let start = 0
+    let depth = 0
+    for (const { 0: token, index } of value.matchAll(STYLE_TOKEN_RE)) {
+      if (/^[([{]$/.test(token)) depth++
+      else if (/^[)\]}]$/.test(token)) depth = Math.max(0, depth - 1)
+      else if (token === ';' && depth === 0) {
+        decls.push(value.slice(start, index))
+        start = index + 1
+      }
+    }
+    decls.push(value.slice(start))
+    return decls
       .map((decl) => decl.trim())
       .filter((decl) => decl && !UNRESOLVED_PLACEHOLDER_RE.test(decl))
       .join('; ')

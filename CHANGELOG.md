@@ -9,7 +9,7 @@
 - Fail on a component tag whose attribute quote never closes, instead of publishing the raw tag. Text such as `title="List<String, Number>"` is not a component and no longer fails. Inside `<textarea>`, `<iframe>`, and the page `<title>`, a component attribute that holds the element's own close tag must now write it as `&lt;/textarea&gt;`.
 - Read a heading's id only from its `id` attribute, not from similar text in another attribute.
 - Markdown: escape code, URLs, alt text, and titles once, render link and image titles, allow images and code inside links, keep emphasis out of code and URLs, and start a link at its own `[`.
-- Keep `style` attributes whole when a value contains an entity or `url(...)` with a semicolon.
+- Keep `style` attributes whole when a string, `url(...)`, brackets, or an entity in a value holds a semicolon.
 
 ## 0.3.3
 

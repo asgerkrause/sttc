@@ -77,6 +77,23 @@ describe('engine correctness', () => {
     )
   })
 
+  test('an unset optional value drops only its own declaration', async () => {
+    for (const value of [
+      "url('banner(2).png')",
+      "'It\\'s (1); done'",
+      '&quot;It&#39;s;&quot;',
+      "url('data:image/svg+xml;utf8,%3Csvg fill=rgb(1,2,3)%3E')",
+      'url(data:image/png;base64,AA==)',
+      'var(--x, (a;b))',
+    ]) {
+      const css = `--a: ${value}; color:{{color}}; font-family:'Inter'`
+      const box = createComposer(new Map([['Box', `<p style="${css}">Hi</p>`]]), new Map(), () => ({}))
+      expect(await box.prepareRouteSource('<Box />', { slug: 'page', fileHint: 'page.html' })).toContain(
+        `<p style="--a: ${value}; font-family:'Inter'">Hi</p>`,
+      )
+    }
+  })
+
   test('route error lines count the stripped <head> wrapper', async () => {
     const err = await catchBuildError(
       composer().prepareRouteSource('<head><SEO title="x" /></head>\n\n<Faqq />', {
