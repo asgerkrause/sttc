@@ -167,7 +167,7 @@ function observeVisibility(el, handlers = {}, activeMode = false) {
   else if (bucket.last.has(el)) reportLastEntry(sub, bucket)
 
   return () => {
-    visibilitySubscriptions.delete(sub)
+    if (!visibilitySubscriptions.delete(sub)) return
     const next = (bucket.counts.get(el) ?? 1) - 1
     if (next <= 0) {
       bucket.counts.delete(el)

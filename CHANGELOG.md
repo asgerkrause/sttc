@@ -15,7 +15,7 @@
   - page names with `#`, `?`, or `%`, and public pages under `/assets/` or named after a file the build writes, such as `robots.txt`;
   - a component in a page's leading `<head>`, and a misspelled `{:else...}`;
   - in markdown, unsafe HTML inside a component, and a component attribute that starts with `javascript:`, unless it is plain text such as `title` or `alt`;
-  - in the launch check, private IP addresses.
+  - in the launch check, private IP addresses, and private hosts without a scheme or in `srcset`.
 - Heading ids change where the old text was wrong: `## DATABASE_URL` is now `database-url`, not `databaseurl`, and code or attribute text in a heading no longer counts. Update links to the old ids.
 - Keep named slots with the component they are written in; a parent no longer takes the slots of nested components.
 - Run a component's script, and apply its class attributes and `track`, whatever attribute syntax its root element uses, and also when that root is another component.
@@ -64,7 +64,7 @@
 - Ignore the title of an SVG when reading the page title.
 - Build heading ids from the heading text only, also when an attribute or a comment in the heading contains >.
 - Accept an image alt as the name of a link, and accept a bare alt as an empty alt, in the launch check.
-- Judge private and local hosts by their real hostname in the launch check, and reject private IP addresses.
+- Judge private and local hosts by their real hostname in the launch check, and reject private IP addresses. URLs in attributes are read as a browser reads them, with entities and without a scheme.
 - Give authors with non-Latin names their own identity in structured data.
 - Accept a full schema.org URL for product availability.
 - Keep indentation in code blocks in the Markdown files.

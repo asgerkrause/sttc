@@ -126,7 +126,7 @@ function assertSafeTag(token: HtmlToken, opts: MarkdownOptions, line: (index: nu
 
 // These load or redirect without a click. Outside a component they are escaped text, so only passthrough checks them.
 const PASSTHROUGH_UNSAFE_TAGS = new Set(['base', 'link', 'meta'])
-const URL_ATTRS = new Set(['href', 'src', 'srcset', 'action', 'formaction', 'poster', 'data', 'xlink:href'])
+export const URL_ATTRS = new Set(['href', 'src', 'srcset', 'action', 'formaction', 'poster', 'data', 'xlink:href'])
 // These hold a URL too, but only a script scheme is unsafe there. SVG animation writes the last four into an href.
 const SCRIPT_URL_ATTRS = new Set(['background', 'cite', 'ping', 'longdesc', 'from', 'to', 'by', 'values'])
 // Component attributes that are plain text by name. Any other one may end up in an href.

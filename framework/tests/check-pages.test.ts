@@ -403,11 +403,17 @@ test('the launch check finds a private host without a scheme', async () => {
   ])
     expect(await launch(`<a href="${url}">Demo</a>`), url).toContain('private URL')
   expect(await launch('<a href=//localhost:3000/>Demo</a>')).toContain('private URL')
-  const srcset = '//a.example.org/a.png 1x, //localhost/b.png 2x'
-  expect(await launch(`<img src="https://a.example.org/a.png" alt="A" srcset="${srcset}">`)).toContain('private URL')
+  for (const srcset of [
+    '//a.example.org/a.png 1x, //localhost/b.png 2x',
+    "//a.example.org/o'neil.png 1x, //localhost/b 2x",
+    '//a.example.org/a 1x,&#32;//localhost/b 2x',
+  ])
+    expect(await launch(`<img alt="A" srcset="${srcset}">`), srcset).toContain('private URL')
+  expect(await launch('<img alt="A" srcset="https://a.example.org/crop,//localhost/b 2x">')).toBe('')
+  expect(await launch('<p>Set host = " //localhost" in development.</p>')).toBe('')
   for (const url of [
     'https://a.example.org/x(//localhost)/y',
-    'https://a.example.org/url(//localhost)/b',
+    'https://a.example.org/p.url(//localhost)/b',
     'https://a.example.org/?host=//10.1.2.3',
     '//a.example.org',
   ])

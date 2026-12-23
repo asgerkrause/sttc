@@ -198,22 +198,31 @@ export function cases(browser: Browser, url: string) {
         inPage(browser, url, async (page) => {
           await mounts(page, url)
           const log = await page.evaluate(async () => {
-            const seen: boolean[] = []
+            const nested: boolean[] = []
+            const late: boolean[] = []
+            const active: boolean[] = []
             const box = document.createElement('p')
             box.textContent = 'Box'
             document.body.prepend(box)
-            window.snz.onVisible(box, {
-              enter: () => void window.snz.onVisible(box, { change: ({ visible }) => void seen.push(visible) }),
+            const stop = window.snz.onVisible(box, {
+              enter: () => void window.snz.onVisible(box, { change: ({ visible }) => void nested.push(visible) }),
             })
             await new Promise((resolve) => setTimeout(resolve, 300))
             // Each one starts with the last known state, then gets the change once.
-            window.snz.onVisible(box, { change: ({ visible }) => void seen.push(visible) })
-            window.snz.onActive(box, { change: ({ visible }) => void seen.push(visible) })
+            window.snz.onVisible(box, { change: ({ visible }) => void late.push(visible) })
+            window.snz.onActive(box, { change: ({ active: now }) => void active.push(now) })
+            // Only the first call counts, also when there are more calls than subscriptions.
+            for (let i = 0; i < 5; i++) stop()
+            // Before the first state arrives, the active one must not settle on "hidden".
+            Object.defineProperty(document, 'hidden', { value: true, configurable: true })
+            document.dispatchEvent(new Event('visibilitychange'))
+            Reflect.deleteProperty(document, 'hidden')
+            await new Promise((resolve) => setTimeout(resolve, 100))
             box.style.display = 'none'
             await new Promise((resolve) => setTimeout(resolve, 300))
-            return seen
+            return { nested, late, active }
           })
-          assert.deepEqual(log, [true, true, true, false, false, false])
+          assert.deepEqual(log, { nested: [true, false], late: [true, false], active: [false, true, false] })
         }),
     ],
     [

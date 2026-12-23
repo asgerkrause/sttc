@@ -21,6 +21,7 @@ import { IO_CONCURRENCY, mapConcurrent } from './concurrency'
 import { extractInlineScripts } from './extract-js'
 import { decodeEntities } from './html'
 import { absoluteUrl, type SiteConfig } from './seo'
+import { URL_ATTRS } from './markdown'
 import { blankComments, htmlTokens, readAttr, readAttrs, type HtmlToken } from './tags'
 import {
   publicPathFromSlug,
@@ -358,13 +359,17 @@ function jsonAssetRefs(json: string, siteUrl?: string, feed = false) {
   }
 }
 
+function srcsetUrls(value: string) {
+  return [...value.matchAll(SRCSET_URL_RE)].map(([, url = '']) => url.replace(/,+$/, ''))
+}
+
 /** References in one attribute. */
 function attrAssetRefs(name: string, source: string, siteUrl?: string) {
   const value = decodeEntities(source.trim())
   if (!value.includes('/assets/')) return []
   if (name === 'style') return cssAssetRefs(value, siteUrl)
   if (!name.endsWith('srcset')) return valueAssetRefs(value, siteUrl)
-  return [...value.matchAll(SRCSET_URL_RE)].flatMap(([, url = '']) => valueAssetRefs(url.replace(/,+$/, ''), siteUrl))
+  return srcsetUrls(value).flatMap((url) => valueAssetRefs(url, siteUrl))
 }
 
 /** References in attributes, scripts, and styles. Comments and visible text hold none. */
@@ -815,7 +820,7 @@ function inspectLaunchPage(page: Page) {
     warnings,
     title: titles[0] ?? '',
     desc: descriptions[0] ?? '',
-    privateUrl: privateOutputUrl(file, html),
+    privateUrl: privateOutputUrl(file, html) ?? privateAttrUrl(page),
   }
 }
 
@@ -890,9 +895,11 @@ function isPrivateHost(hostname: string) {
   return /(?:^|\.)localhost$|\.local$/.test(host)
 }
 
-// Without a scheme only at the start of a value, so `?host=//localhost` and `a//localhost` are not URLs of their own.
-const URL_HOST_RE =
-  /(?:https?:|(?<=["']|\s[\w:-]+\s*=\s*["']?\s*|srcset\s*=\s*["'][^"']*,\s*|(?<![\w/-])url\(\s*))\/\/(?:[^\s"'<>/@]*@)?(\[[\da-f:.]+\]|[\p{L}\p{M}\p{N}._%-]+)/giu
+const URL_HOST_RE = /https?:\/\/(?:[^\s"'<>/@]*@)?(\[[\da-f:.]+\]|[\p{L}\p{M}\p{N}._%-]+)/giu
+
+function privateUrlError(file: string, text: string, index: number) {
+  return `${prettyFileLine(file, text, index)}: private URL in output\n  hint: Replace localhost/private URLs with production URLs before launch.`
+}
 
 function privateOutputUrl(file: string, text: string) {
   for (const match of text.matchAll(URL_HOST_RE)) {
@@ -900,7 +907,24 @@ function privateOutputUrl(file: string, text: string) {
     // A `%` can spell a letter of the host, or a `/` after it in an encoded address.
     const url = URL.parse(`http://${host}`) ?? URL.parse(`http://${host.replace(/%.*/, '')}`)
     if (!url || !isPrivateHost(url.hostname)) continue
-    return `${prettyFileLine(file, text, match.index)}: private URL in output\n  hint: Replace localhost/private URLs with production URLs before launch.`
+    return privateUrlError(file, text, match.index)
+  }
+}
+
+/** Finds what the text search cannot: a URL without a scheme, or one spelled with entities. */
+function privateAttrUrl({ file, html, tokens }: Page) {
+  for (const { attrs, index } of tokens) {
+    if (!/[/\\]{2}|&/.test(attrs)) continue
+    for (const [name, source] of readAttrs(attrs)) {
+      const srcset = name.endsWith('srcset')
+      if (!srcset && !URL_ATTRS.has(name)) continue
+      const value = decodeEntities(source)
+      for (const url of srcset ? srcsetUrls(value) : [value]) {
+        const { protocol, hostname } = URL.parse(url, 'https://public.invalid') ?? {}
+        if (hostname && /^https?:$/.test(protocol ?? '') && isPrivateHost(hostname))
+          return privateUrlError(file, html, index)
+      }
+    }
   }
 }
 
