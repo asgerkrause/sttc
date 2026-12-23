@@ -25,6 +25,7 @@ import {
   assertImageApi,
   assertUniqueImageNames,
   imageSourceRoots,
+  masterNames,
   processImageSources,
   processOgImage,
   pruneStaleImages,
@@ -36,8 +37,9 @@ import {
   DEFAULT_IMAGE_QUALITY,
   imageEncodeOptionsFromAttrs,
   imageNameFromSrc,
-  scanImageEncodeOptions,
+  scanWrittenImages,
   type ImageEncodeOptions,
+  type WrittenImage,
 } from './scan-images'
 import { exists, sourceAppFile, sourceRouterFile, sourceStylesDir, sourceStylesFile } from './paths'
 import {
@@ -74,33 +76,32 @@ import { escapeHtml } from './html'
 import { loadSiteConfig } from './site-config'
 import { htmlTokens, type HtmlToken } from './tags'
 
-function assertImageEncodePlan(
-  instancesByRoute: Map<string, ComposeInstance[]>,
-  planned: Record<string, ImageEncodeOptions>,
-) {
-  const concrete = new Map<string, ImageEncodeOptions>()
-  for (const instances of instancesByRoute.values()) {
-    for (const instance of instances) {
-      if (instance.name !== 'Image') continue
-      const name = imageNameFromSrc(instance.attrs.src ?? '')
-      const next = imageEncodeOptionsFromAttrs(instance.attrs)
-      const previous = concrete.get(name)
-      concrete.set(
-        name,
-        previous ? { max: Math.max(previous.max, next.max), quality: Math.max(previous.quality, next.quality) } : next,
-      )
-    }
+/** The largest max and quality each image renders with. A value that no written-out <Image> tag has fails the build. */
+function renderedImageOptions(instancesByRoute: Map<string, ComposeInstance[]>, written: WrittenImage[]) {
+  const rendered = new Map<string, ImageEncodeOptions>()
+  for (const { name: component, attrs } of [...instancesByRoute.values()].flat()) {
+    if (component !== 'Image') continue
+    const name = imageNameFromSrc(attrs.src ?? '')
+    const { max, quality } = imageEncodeOptionsFromAttrs(attrs)
+    const previous = rendered.get(name)
+    rendered.set(name, {
+      max: Math.max(previous?.max ?? 0, max),
+      quality: Math.max(previous?.quality ?? 0, quality),
+    })
   }
 
-  for (const [name, options] of concrete) {
-    const encoded = planned[name] ?? { max: DEFAULT_IMAGE_MAX, quality: DEFAULT_IMAGE_QUALITY }
-    if (encoded.max === options.max && encoded.quality === options.quality) continue
-    // lazy: forwarded encode controls fail instead of silently producing the wrong asset.
-    // Ceiling: max/quality must be statically visible. Upgrade when image planning moves after composition.
+  for (const [name, { max, quality }] of rendered) {
+    const tags = written.filter((tag) => tag.name === name)
+    if (
+      (max === DEFAULT_IMAGE_MAX || tags.some((tag) => tag.max >= max)) &&
+      (quality === DEFAULT_IMAGE_QUALITY || tags.some((tag) => tag.quality >= quality))
+    )
+      continue
     throw new BuildError(`Image "${name}" has dynamic max or quality that cannot be planned before encoding`, {
       hint: 'Use a direct <Image src="name" ... /> where max and quality are statically visible, or omit those encode controls in wrapper components.',
     })
   }
+  return Object.fromEntries(rendered)
 }
 
 function splitRouteHtml(html: string) {
@@ -431,7 +432,11 @@ export async function build(options: BuildOptions = {}): Promise<BuildResult> {
   }
 }
 
-async function buildInto(context: BuildContext, logger: BuildLogger): Promise<BuildResult> {
+async function buildInto(
+  context: BuildContext,
+  logger: BuildLogger,
+  encodePlan?: Record<string, ImageEncodeOptions>,
+): Promise<BuildResult> {
   assertImageApi()
 
   const t0 = performance.now()
@@ -476,7 +481,12 @@ async function buildInto(context: BuildContext, logger: BuildLogger): Promise<Bu
   // Images first — fs.cp(recursive: true) on sibling dirs has been observed to race with
   // subsequent writes (variants get truncated). Encoding before any cp call avoids it.
   t = performance.now()
-  const imageEncode = await scanImageEncodeOptions(context.srcDir, context.componentsDir)
+  const writtenImages = await scanWrittenImages(context.srcDir, templates)
+  // Only composed routes tell which options an image renders with. When a tag sets its own, a first pass composes
+  // them without writing assets, and a second one builds with the result.
+  const planOnly =
+    !encodePlan &&
+    writtenImages.some(({ max, quality }) => max !== DEFAULT_IMAGE_MAX || quality !== DEFAULT_IMAGE_QUALITY)
   const imageRoots = await imageSourceRoots(context.rootDir)
   const imagesDist = join(context.distDir, 'assets', 'images')
   // Build cache, not public output. Vercel keeps node_modules between builds, so this survives deploys.
@@ -486,15 +496,21 @@ async function buildInto(context: BuildContext, logger: BuildLogger): Promise<Bu
   await assertUniqueImageNames(...imageRoots)
   // (Variant pruning intentionally removed — it raced with the cache check in processImages.
   // Stale variants are harmless: srcset only references widths the current sidecar reports.)
-  imageMeta = await processImageSources(imageRoots, imagesDist, join(imageCacheRoot, 'images'), imageEncode, logger)
-  await pruneStaleImages(imagesDist, join(imageCacheRoot, 'images'), Object.keys(imageMeta))
-  await processOgImage(sourceOgImagePath(context.rootDir), assetsDist, imageCacheRoot, logger)
+  if (planOnly) {
+    for (const name of await masterNames(imageRoots)) imageMeta[name] = { width: 1, height: 1 }
+  } else {
+    imageMeta = await processImageSources(imageRoots, imagesDist, join(imageCacheRoot, 'images'), encodePlan, logger)
+    await pruneStaleImages(imagesDist, join(imageCacheRoot, 'images'), Object.keys(imageMeta))
+    await processOgImage(sourceOgImagePath(context.rootDir), assetsDist, imageCacheRoot, logger)
+  }
   tick('images', t)
 
   t = performance.now()
-  const hasGlobalStyles = await copyAssetsTo(context.rootDir, context.distDir, {
-    scroll: site.scroll ?? 'lenis',
-  })
+  const hasGlobalStyles =
+    !planOnly &&
+    (await copyAssetsTo(context.rootDir, context.distDir, {
+      scroll: site.scroll ?? 'lenis',
+    }))
   const projectCss = hasGlobalStyles
     ? await bundleProjectCss(
         sourceStylesFile(context.rootDir),
@@ -540,7 +556,7 @@ async function buildInto(context: BuildContext, logger: BuildLogger): Promise<Bu
     })
     const { body: withoutScripts, scripts } = extractRouteTopScripts(routeHtml, route.sourceRel)
     const { html: body, css } = extractRouteStyleBlocks(withoutScripts)
-    const cssAsset = await bundleRouteCss(route.slug, css, componentsCssDir)
+    const cssAsset = !planOnly && (await bundleRouteCss(route.slug, css, componentsCssDir))
     await routeGraph.compose(staticOwners[index]!, body, {
       headLinks: cssAsset ? [routeCssLink(cssAsset)] : undefined,
       data: { site, ...routeData },
@@ -580,7 +596,12 @@ async function buildInto(context: BuildContext, logger: BuildLogger): Promise<Bu
   const postsRoute = (await loadContentCollections(context.rootDir)).find((c) => c.name === 'posts')!.route
   if (posts.length) for (const name of ['feed.xml', 'feed.json']) routeGraph.reserve(name)
   await autoGenerateIndexes(routeGraph, posts, { srcDir: context.srcDir, route: postsRoute })
-  assertImageEncodePlan(instancesByRoute, imageEncode)
+  const imageOptions = renderedImageOptions(instancesByRoute, writtenImages)
+  if (planOnly) {
+    const result = await buildInto(context, logger, imageOptions)
+    result.timings['image-plan'] = Math.round(performance.now() - t0 - result.totalMs)
+    return result
+  }
 
   const usedComponents = new Set(componentUseCounts.keys())
   const usedCssBlocks = cssBlocks.filter(({ source }) => usedComponents.has(source.replace(/\.html$/i, '')))

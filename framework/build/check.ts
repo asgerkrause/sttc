@@ -18,7 +18,7 @@ import {
 import { createBuildContext, type BuildContext, type BuildLogger } from './build-context'
 import { loadSiteConfig } from './site-config'
 import { IO_CONCURRENCY, mapConcurrent } from './concurrency'
-import { INLINE_SCRIPT_RE } from './extract-js'
+import { extractInlineScripts } from './extract-js'
 import { decodeEntities } from './html'
 import { absoluteUrl, type SiteConfig } from './seo'
 import { htmlTokens, readAttr, readAttrs, type HtmlToken } from './tags'
@@ -378,8 +378,7 @@ function pageAssetRefs(tokens: HtmlToken[], siteUrl?: string) {
       for (const [name, value] of readAttrs(attrs)) add(attrAssetRefs(name, value, siteUrl))
     if (!body.includes('/assets/')) continue
     if (name.toLowerCase() === 'style') add(cssAssetRefs(body, siteUrl))
-    else if (readAttr(attrs, 'type') === 'application/ld+json') add(jsonAssetRefs(body, siteUrl))
-    else add(extractBuiltPublicAssetRefs(body, siteUrl))
+    else add(jsonAssetRefs(body, siteUrl)) // Reads a script that is not JSON as text.
   }
   return [...refs].sort()
 }
@@ -491,8 +490,6 @@ async function checkSourceContracts(
   await checkComponentActiveScripts(context.componentsDir, warn)
 }
 
-const COMPONENT_SCRIPT_RE = INLINE_SCRIPT_RE
-
 function hasRecursiveRaf(code: string) {
   for (const match of code.matchAll(
     /function\s+([A-Za-z_$][\w$]*)\s*\([^)]*\)\s*{[\s\S]*?requestAnimationFrame\(\s*\1\s*\)/g,
@@ -528,8 +525,7 @@ async function checkComponentActiveScripts(componentsDir: string, warn: (m: stri
   for (const file of entries.filter((entry) => entry.endsWith('.html')).sort()) {
     const rel = `src/components/${file}`
     const raw = await readFile(join(componentsDir, file), 'utf8').catch(() => '')
-    for (const match of raw.matchAll(COMPONENT_SCRIPT_RE)) {
-      const code = match[1] ?? ''
+    for (const code of extractInlineScripts(raw).scripts) {
       if (activeScriptNeedsGuard(code))
         warn(`${rel}: component script appears to run active work without snz.onActive/onVisible`)
     }

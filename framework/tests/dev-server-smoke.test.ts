@@ -87,6 +87,36 @@ async function handshake(base: string, document: string) {
   throw new Error('Empty HMR event stream')
 }
 
+// Unknown, malformed, NUL, and over-long paths. All get the site's 404 page.
+const UNKNOWN_PATHS = [
+  '/%',
+  '/100%/',
+  '/%E0%A4%A',
+  '/%00',
+  '/a%00.css',
+  `/${'a'.repeat(5000)}`,
+  '/nope.html',
+  '/release-1.2/',
+  '/docs/nope.txt',
+  '/docs/%/',
+  '/..%2Fpackage.json',
+  '/docs/..%2F..%2Fpackage.json',
+]
+// Missing files under /assets/ stay a plain 404.
+const MISSING_ASSETS = ['/assets/css/nope.css', '/assets/nope%00.js', '/assets/..%2F..%2Fpackage.json']
+
+async function expectNotFound(base: string, sitePage: (body: string) => string) {
+  const page = await Bun.file(join(process.cwd(), 'dist', '404', 'index.html')).text()
+  for (const path of UNKNOWN_PATHS) {
+    const { response, body } = await text(base + path)
+    expect([path, response.status, sitePage(body) === page]).toEqual([path, 404, true])
+  }
+  for (const path of MISSING_ASSETS) {
+    const { response, body } = await text(base + path)
+    expect([path, response.status, body]).toEqual([path, 404, 'Not found'])
+  }
+}
+
 async function waitFor(check: () => Promise<boolean>, timeoutMs = 12_000) {
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
@@ -154,11 +184,19 @@ describe('dev server smoke', () => {
     const broken = await text(docs)
     expect(broken.body).toContain('src/pages/docs.html')
     expect(broken.body).toMatch(hmrScript)
+    // Files of the last good build that are not pages stay available.
+    expect((await text(`${base}/robots.txt`)).response.status).toBe(200)
     await writeFile(page, '<h1>Fixed</h1>')
     await waitFor(async () => (await text(docs)).body.includes('>Fixed</h1>'))
     // The error document connects after the repair. A connection from the repaired page stays idle.
     await waitFor(async () => (await handshake(base, broken.body)).startsWith('event: reload\n'))
     expect(await handshake(base, (await text(docs)).body)).toStartWith('event: hello\n')
+
+    const cms = join(dir, '.pages.yml')
+    await writeFile(cms, 'media:\n  input: ../outside\n')
+    await waitFor(async () => (await text(docs)).body.includes('Invalid PagesCMS media.input'))
+    await rm(cms)
+    await waitFor(async () => (await text(docs)).body.includes('>Fixed</h1>'))
   }, 40_000)
 
   test('serves built pages, refuses traversal, and 404s unknown routes', async () => {
@@ -190,16 +228,17 @@ describe('dev server smoke', () => {
     expect(notFound.body).toContain('Not found')
     expect(notFound.body).toMatch(hmrScript)
 
-    expect((await text(`${base}/..%2Fpackage.json`)).response.status).toBe(404)
-    expect((await text(`${base}/assets/..%2F..%2Fpackage.json`)).response.status).toBe(404)
+    await expectNotFound(base, (body) => body.replace(hmrScript, ''))
   }, 40_000)
 
   test('preview stays inside dist and serves the 404 page for unknown routes', async () => {
     const base = await startServer('preview.ts')
 
     expect((await text(`${base}/`)).response.status).toBe(200)
-    expect((await text(`${base}/..%2Fpackage.json`)).response.status).toBe(404)
-    expect((await text(`${base}/assets/..%2F..%2Fpackage.json`)).response.status).toBe(404)
+    for (const url of [`${base}/docs/`, `${base}/docs`]) {
+      expect((await text(url)).body).toBe(await Bun.file(join(process.cwd(), 'dist', 'docs', 'index.html')).text())
+    }
+    await expectNotFound(base, (body) => body)
 
     const notFound = await text(`${base}/does-not-exist/`)
     expect(notFound.response.status).toBe(404)

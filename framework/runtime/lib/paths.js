@@ -11,8 +11,9 @@ export function publicPath(pathname) {
   return pathname.endsWith('/') ? pathname : `${pathname}/`
 }
 
+/** Paths that never name a page: a missing one is a plain 404 instead of the site's 404 page. */
 export function isAssetPath(path) {
-  return path.startsWith('/assets/') || path.startsWith('/lib/') || path === '/router.js' || /\.[a-z0-9]+$/i.test(path)
+  return path.startsWith('/assets/') || path.startsWith('/lib/') || path === '/router.js'
 }
 
 export function publicPathFromSlug(slug) {

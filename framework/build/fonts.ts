@@ -57,16 +57,21 @@ async function collectStyleFonts(stylesDir: string) {
   return allowed.sort()
 }
 
+export async function emitFont(srcPath: string, distCssDir: string) {
+  const raw = new Uint8Array(await Bun.file(srcPath).arrayBuffer())
+  const ext = extname(srcPath).toLowerCase()
+  const destName = `${basename(srcPath, ext)}.${assetHash(raw)}${ext}`
+  await Bun.write(join(distCssDir, destName), raw)
+  return destName
+}
+
 export async function emitStyleFonts(stylesDir: string, distCssDir: string) {
   const emitted = new Map<string, string>()
   for (const entry of await readdir(distCssDir).catch(() => [])) {
     if (SOURCE_FONT_EXT.test(entry)) await rm(join(distCssDir, entry), { force: true })
   }
   for (const srcPath of await collectStyleFonts(stylesDir)) {
-    const raw = new Uint8Array(await Bun.file(srcPath).arrayBuffer())
-    const ext = extname(srcPath).toLowerCase()
-    const destName = `${basename(srcPath, ext)}.${assetHash(raw)}${ext}`
-    await Bun.write(join(distCssDir, destName), raw)
+    const destName = await emitFont(srcPath, distCssDir)
     emitted.set(srcPath, destName)
     emitted.set(basename(srcPath), destName)
   }

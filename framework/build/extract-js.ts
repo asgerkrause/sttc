@@ -1,59 +1,95 @@
 import { mkdir, readdir, readFile, rm, writeFile } from 'fs/promises'
-import { dirname, join } from 'path'
+import { basename, dirname, join } from 'path'
 import { buildErrorAt, BuildError } from './errors'
 import { assetHash } from './hash'
+import { htmlTokens, readAttr, type HtmlToken } from './tags'
 
-export const INLINE_SCRIPT_RE =
-  /<script(?![^>]*\bsrc=)(?![^>]*type=["']application\/ld\+json["'])[^>]*>([\s\S]*?)<\/script>/gi
+// The JavaScript MIME types of the HTML standard. Any other type marks data, such as speculation rules.
+const JAVASCRIPT_TYPE_RE =
+  /^(?:|module|(?:application|text)\/(?:x-)?(?:java|ecma)script|text\/(?:javascript1\.[0-5]|jscript|livescript))$/i
+
+export const HEAD_WRAPPER_RE = /^<head[^>]*>([\s\S]*?)<\/head>\s*/i
 
 export type ScriptBlock = { label: string; slug?: string; code: string; file?: string }
 export type ExtractedScripts = { html: string; scripts: string[] }
 export type RouteTopScripts = { body: string; scripts: string[] }
 export type ShellHeadScripts = { html: string; blocks: ScriptBlock[] }
 
-function indent(code: string, spaces = 2) {
-  const pad = ' '.repeat(spaces)
-  return code
-    .split('\n')
-    .map((line) => (line.trim() ? `${pad}${line}` : line))
-    .join('\n')
+/**
+ * Removes each script or style element that `take` accepts, with all but one of the blank lines around it.
+ * Commented-out elements and all other text stay as written.
+ */
+export function cutRawElements(html: string, take: (element: HtmlToken) => boolean) {
+  const kept: string[] = []
+  let cursor = 0
+  // Elements shown in a <textarea> are taken too, as they always were.
+  for (const token of htmlTokens(html, 0, undefined, true)) {
+    if (token.kind !== 'raw' || !take(token)) continue
+    kept.push(html.slice(cursor, token.index))
+    cursor = token.end
+  }
+  return kept
+    .reduceRight((after, before) => {
+      const above = before.replace(/\n+$/, '')
+      const below = after.replace(/^\n+/, '')
+      const newlines = before.length - above.length + after.length - below.length
+      return above + '\n'.repeat(Math.min(newlines, 2)) + below
+    }, html.slice(cursor))
+    .trim()
+}
+
+function isScript(token: HtmlToken) {
+  return token.kind === 'raw' && token.name.toLowerCase() === 'script'
+}
+
+function isJavaScript(token: HtmlToken) {
+  return isScript(token) && JAVASCRIPT_TYPE_RE.test((readAttr(token.attrs, 'type') ?? '').trim())
+}
+
+/** A script with a source stays in the page, also one that a loader reads from `data-src=` or `:src=`. */
+function isInlineJavaScript(token: HtmlToken) {
+  return isJavaScript(token) && readAttr(token.attrs, 'src') === undefined && !/\bsrc=/i.test(token.attrs)
 }
 
 export function extractInlineScripts(html: string): ExtractedScripts {
   const scripts: string[] = []
-  const cleaned = html.replace(INLINE_SCRIPT_RE, (_, body: string) => {
-    const trimmed = body.trim()
-    if (trimmed) scripts.push(trimmed)
-    return ''
+  const cleaned = cutRawElements(html, (token) => {
+    if (!isInlineJavaScript(token)) return false
+    const code = token.body.trim()
+    if (code) scripts.push(code)
+    return true
   })
-  return { html: cleaned.replace(/\n{3,}/g, '\n\n').trim(), scripts }
+  return { html: cleaned, scripts }
 }
 
-const ROUTE_SCRIPT_RE =
-  /^<script(?![^>]*\bsrc=)(?![^>]*type=["']application\/ld\+json["'])[^>]*>([\s\S]*?)<\/script>\s*/i
-
-/** Route: inline <script> only before SEO/body markup. */
+/** Route: inline <script> only before SEO/body markup. Data scripts between them stay, as the start of the body. */
 export function extractRouteTopScripts(body: string, filename: string): RouteTopScripts {
   let rest = body.trim()
+  let data = ''
   const scripts: string[] = []
 
   while (true) {
-    rest = rest.trimStart()
-    const script = rest.match(ROUTE_SCRIPT_RE)
-    if (!script) break
-    const code = script[1]?.trim()
-    if (code) scripts.push(code)
-    rest = rest.slice(script[0].length)
+    const [first] = htmlTokens(rest)
+    if (first?.index !== 0 || !isScript(first)) break
+    const after = rest.slice(first.end).trimStart()
+    if (!isJavaScript(first)) data += rest.slice(0, rest.length - after.length)
+    else if (isInlineJavaScript(first)) {
+      const code = first.body.trim()
+      if (code) scripts.push(code)
+    } else break
+    rest = after
   }
 
   rejectScriptInRouteBody(rest, filename)
-  return { body: rest, scripts }
+  // The composer reads the <head> wrapper only at the very start.
+  const head = rest.match(HEAD_WRAPPER_RE)?.[0] ?? ''
+  return { body: head + data + rest.slice(head.length), scripts }
 }
 
 function rejectScriptInRouteBody(html: string, file: string) {
-  const match = html.match(/<script\b/i)
-  if (match?.index !== undefined) {
-    throw buildErrorAt(`<script> only allowed at top of route file`, html, match.index, {
+  for (const token of htmlTokens(html)) {
+    if (!isJavaScript(token)) continue
+    throw buildErrorAt(`<script> only allowed at top of route file`, html, token.index, {
       file,
       hint: 'Move route logic into src/app.ts and use snz.onPage(...) or the snz:page event.',
     })
@@ -84,7 +120,7 @@ export function componentScriptBlocks(byComponent: Map<string, string[]>): Scrip
   const out: ScriptBlock[] = []
   for (const [name, blocks] of byComponent) {
     const body = blocks.map((b, i) => `// block ${i + 1}\n${b}`).join('\n\n')
-    const wrapped = `window.snz?._registerComponent('${name}', (el) => {\n${indent(body)}\n});`
+    const wrapped = `window.snz?._registerComponent('${name}', (el) => {\n${body}\n});`
     out.push({ label: `component:${name}`, code: wrapped, file: `src/components/${name}.html` })
   }
   return out
@@ -95,7 +131,7 @@ function generatedScriptCode(blocks: ScriptBlock[]) {
   for (const block of blocks) {
     if (block.slug) {
       out += `\n// build: ${block.label}\nwindow.snz?.onPage('${block.slug}', () => {\n`
-      out += `${indent(block.code)}\n});\n`
+      out += `${block.code}\n});\n`
     } else {
       out += `\n// build: ${block.label}\n${block.code}\n`
     }
@@ -122,20 +158,22 @@ async function removeOldAppBundles(distAppDir: string, keep: string) {
 }
 
 /**
- * Bundles the author app entry with Bun.build, appends extracted shell/component/route scripts,
+ * Bundles the author app entry with Bun.build, adds extracted shell/component/route scripts,
  * writes dist/assets/js/app.{hash}.js, and returns the hashed filename.
  */
 export async function writeAppJs(srcAppPath: string, distAppDir: string, blocks: ScriptBlock[]): Promise<string> {
   await mkdir(distAppDir, { recursive: true })
   const tempDir = join(distAppDir, '.app-build')
+  // The app gets a folder of its own, away from the scripts that still resolve imports through the project.
+  const appDir = join(tempDir, 'app')
   await rm(tempDir, { recursive: true, force: true })
-  await mkdir(tempDir, { recursive: true })
+  await mkdir(appDir, { recursive: true })
 
-  let appCode = ''
+  let appImport = ''
   if (await Bun.file(srcAppPath).exists()) {
     const result = await Bun.build({
       entrypoints: [srcAppPath],
-      outdir: tempDir,
+      outdir: appDir,
       target: 'browser',
       format: 'esm',
       minify: true,
@@ -155,15 +193,19 @@ export async function writeAppJs(srcAppPath: string, distAppDir: string, blocks:
         hint: 'Check imports from src/app.js or src/app.ts. Only PUBLIC_* env vars are inlined.',
       })
     }
+    // The app stays a module of its own: its minified names and the scripts below cannot capture each other.
     const output = result.outputs.find((file) => file.path.endsWith('.js'))
-    appCode = output ? await output.text() : ''
-  } else {
-    appCode = await readFile(srcAppPath, 'utf8').catch(() => '')
+    if (output) appImport = `import './app/${basename(output.path)}'\n`
   }
 
-  let out = appCode.endsWith('\n') ? appCode : `${appCode}\n`
-  out += generatedScriptCode(blocks)
-  out = await minifyBrowserJs(out, join(tempDir, 'app.combined.js'), blocks, srcAppPath)
+  // Shields the app from a project package.json with "sideEffects": false, which would drop the import.
+  await writeFile(join(appDir, 'package.json'), '{}')
+  const out = await minifyBrowserJs(
+    appImport + generatedScriptCode(blocks),
+    join(tempDir, 'app.combined.js'),
+    blocks,
+    srcAppPath,
+  )
 
   const hash = assetHash(out)
   const filename = `app.${hash}.js`
@@ -229,9 +271,9 @@ async function minifyBrowserJs(code: string, tempFile: string, blocks: ScriptBlo
   })
   if (!result.success) {
     // Blame the authored block, never the temp file: the nearest `// build:` marker above the
-    // failing line names it. Lines before the first marker are the bundled app entry.
+    // failing line names it. A failure in any other file belongs to the app entry.
     const failure = result.logs.find((log) => log.level === 'error') ?? result.logs[0]
-    const line = failure?.position?.line ?? 0
+    const line = failure?.position?.file.endsWith(basename(tempFile)) ? failure.position.line : 0
     const marker = code
       .split('\n', line)
       .reverse()

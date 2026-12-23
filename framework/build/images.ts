@@ -25,6 +25,7 @@ export type ImageSourceRoot = { dir: string; label: string }
 type EncodeSidecar = {
   srcMtime: number
   srcHash?: string
+  outHash?: string
   max: number
   quality: number
   width?: number
@@ -228,19 +229,29 @@ function sourceHash(bytes: Uint8Array) {
   return new Bun.CryptoHasher('sha256').update(bytes).digest('hex')
 }
 
-async function needsReencode(
-  outPath: string,
-  sidecar: string,
-  max: number,
-  quality: number,
-  srcMtime: number,
-  srcHash: string,
-) {
-  const prev = await readSidecar(sidecar)
-  if (!prev || prev.srcMtime !== srcMtime || prev.srcHash !== srcHash || prev.max !== max || prev.quality !== quality) {
-    return true
+/**
+ * Fingerprint of encoded files as they are on disk, or undefined when one is missing. A sidecar vouches
+ * only for the files it was written with: a failed or interrupted build can leave a newer sidecar next to older files.
+ */
+async function outputHash(dir: string, files: string[]) {
+  const hasher = new Bun.CryptoHasher('sha256')
+  for (const file of files) {
+    const bytes = await readFile(join(dir, file)).catch(() => undefined)
+    if (!bytes) return undefined
+    hasher.update(file).update(bytes)
   }
-  return !(await Bun.file(outPath).exists())
+  return hasher.digest('hex')
+}
+
+/** `hero-640.webp`, or a name no master owns when another master is itself called hero-640. */
+function variantFile(name: string, edge: number, masters: Set<string>) {
+  let variant = `${name}-${edge}`
+  while (masters.has(variant)) variant += 'w'
+  return `${variant}.webp`
+}
+
+function imageName(file: string) {
+  return basename(file, extname(file))
 }
 
 async function writeSidecar(sidecar: string, data: EncodeSidecar) {
@@ -305,7 +316,7 @@ export async function assertUniqueImageNames(...roots: Array<string | ImageSourc
   const byName = new Map<string, string[]>()
   for (const root of sourceRoots) {
     for (const file of await rasterFiles(root.dir)) {
-      const name = basename(file, extname(file))
+      const name = imageName(file)
       if (name === 'og') continue
       const files = byName.get(name) ?? []
       files.push(file)
@@ -326,6 +337,10 @@ export async function assertUniqueImageNames(...roots: Array<string | ImageSourc
   })
 }
 
+export async function masterNames(roots: ImageSourceRoot[]) {
+  return new Set((await Promise.all(roots.map((root) => rasterFiles(root.dir)))).flat().map(imageName))
+}
+
 export async function processImageSources(
   roots: ImageSourceRoot[],
   distDir: string,
@@ -334,8 +349,9 @@ export async function processImageSources(
   logger: BuildLogger = console,
 ): Promise<Record<string, ImageMeta>> {
   const meta: Record<string, ImageMeta> = {}
+  const masters = await masterNames(roots)
   for (const root of roots) {
-    Object.assign(meta, await processImages(root.dir, distDir, cacheDir, options, logger))
+    Object.assign(meta, await processImages(root.dir, distDir, cacheDir, options, logger, masters))
   }
   return meta
 }
@@ -347,6 +363,7 @@ export async function processImages(
   cacheDir: string,
   options: Record<string, ImageEncodeOptions> = {},
   logger: BuildLogger = console,
+  masters = new Set<string>(),
 ): Promise<Record<string, ImageMeta>> {
   assertImageApi()
   const meta: Record<string, ImageMeta> = {}
@@ -358,9 +375,9 @@ export async function processImages(
 
   await mkdir(distDir, { recursive: true })
 
-  const files = (await rasterFiles(srcDir)).filter((file) => basename(file, extname(file)) !== 'og')
+  const files = (await rasterFiles(srcDir)).filter((file) => imageName(file) !== 'og')
   await mapConcurrent(files, CPU_CONCURRENCY, async (file) => {
-    const name = basename(file, extname(file))
+    const name = imageName(file)
     const { max, quality } = encodeOpts(name, options)
     const out = join(distDir, `${name}.webp`)
     const sourceBytes = await readFile(file)
@@ -378,27 +395,25 @@ export async function processImages(
       ),
     ]
 
+    const files = [`${name}.webp`, ...responsiveSizes.map((edge) => variantFile(name, edge, masters))]
     const sidecar = sidecarPath(cacheDir, name)
-    const reencode = await needsReencode(out, sidecar, max, quality, srcMtime, srcHash)
     let sidecarData = await readSidecar(sidecar)
-    const sizesChanged = !sidecarData?.sizes || sidecarData.sizes.join(',') !== responsiveSizes.join(',')
-    const metadataMissing = !sidecarData?.width || !sidecarData?.height || !sidecarData?.variants
-    let variantsMissing = false
-    for (const w of responsiveSizes) {
-      if (!(await Bun.file(join(distDir, `${name}-${w}.webp`)).exists())) {
-        variantsMissing = true
-        break
-      }
-    }
+    const fresh =
+      sidecarData?.srcMtime === srcMtime &&
+      sidecarData.srcHash === srcHash &&
+      sidecarData.max === max &&
+      sidecarData.quality === quality &&
+      sidecarData.outHash !== undefined &&
+      sidecarData.outHash === (await outputHash(distDir, files))
 
-    if (reencode || sizesChanged || variantsMissing || metadataMissing) {
+    if (!fresh) {
       const canonicalBytes = await new Bun.Image(sourceBytes).resize(max, max, FIT).webp({ quality }).bytes()
       const canonicalMeta = await new Bun.Image(canonicalBytes).metadata()
       await Bun.write(out, canonicalBytes)
 
       const variants: ImageVariant[] = []
       for (const edge of responsiveSizes) {
-        const filename = `${name}-${edge}.webp`
+        const filename = variantFile(name, edge, masters)
         const variantBytes = await new Bun.Image(sourceBytes).resize(edge, edge, FIT).webp({ quality }).bytes()
         const variantMeta = await new Bun.Image(variantBytes).metadata()
         await Bun.write(join(distDir, filename), variantBytes)
@@ -407,6 +422,7 @@ export async function processImages(
       sidecarData = {
         srcMtime,
         srcHash,
+        outHash: await outputHash(distDir, files),
         max,
         quality,
         width: canonicalMeta.width ?? width,
@@ -450,13 +466,14 @@ export async function processOgImage(
   const fresh =
     previous?.srcMtime === srcMtime &&
     previous.srcHash === srcHash &&
-    (await Bun.file(webp).exists()) &&
-    (await Bun.file(png).exists())
+    previous.outHash !== undefined &&
+    previous.outHash === (await outputHash(distDir, ['og.webp', 'og.png']))
   if (fresh) return
 
   await mkdir(distDir, { recursive: true })
   await new Bun.Image(sourceBytes).resize(1200, 630, FIT).webp({ quality: 82 }).write(webp)
   await new Bun.Image(sourceBytes).resize(1200, 630, FIT).png({ compressionLevel: 6 }).write(png)
-  await writeSidecar(sidecarPath(cacheDir, 'og'), { srcMtime, srcHash, max: 1200, quality: 82 })
+  const outHash = await outputHash(distDir, ['og.webp', 'og.png'])
+  await writeSidecar(sidecarPath(cacheDir, 'og'), { srcMtime, srcHash, outHash, max: 1200, quality: 82 })
   logger.log('  image og → og.webp, og.png')
 }

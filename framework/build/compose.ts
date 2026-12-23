@@ -1,6 +1,7 @@
 import { buildErrorAt, BuildError, lineOf, type BuildErrorFrame } from './errors'
 import { resolveImageAttrs, type ImageMeta } from './images'
 import { rejectStyleInRoute } from './extract-css'
+import { HEAD_WRAPPER_RE } from './extract-js'
 import { absoluteUrl, buildSchemaGraph, type SiteConfig } from './seo'
 import { loadSiteConfig as readSiteConfig } from './site-config'
 import { buildYear } from './source-files'
@@ -21,7 +22,6 @@ import { decodeEntities, escapeHtml } from './html'
 import { html as safeHtml, renderPlaceholders, renderTemplate, type TemplateContext } from './template-directives'
 import { ensureHeadingIds } from './heading-ids'
 
-const HEAD_WRAPPER_RE = /^<head[^>]*>([\s\S]*?)<\/head>\s*/i
 const SLOT_NAMED_RE = /\{\{slot:([\w-]+)\}\}/g
 const SLOT_NAME_ATTR_RE = /^\s+name=["']([\w-]+)["']\s*$/i
 // shortcut: stops cycles by depth. One that also doubles its slot or an attribute at each level can still
@@ -178,6 +178,10 @@ export function createComposer(
    * other tag that would take text inside a value for an attribute.
    */
   function pruneOptionalPlaceholders(tag: string, nested: boolean) {
+    // The text of a data script is not markup of this template.
+    if (!nested && /^<script[\s/>]/i.test(tag)) {
+      return tag.replace(TAG_START_RE, (attrs) => attrs.replace(TAG_ATTR_RE, pruneAttr))
+    }
     const start = nested ? '' : (tag.match(TAG_START_RE)?.[0] ?? '')
     const rest = tag
       .slice(start.length)

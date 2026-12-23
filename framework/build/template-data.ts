@@ -1,11 +1,9 @@
 import { readFile, realpath } from 'fs/promises'
 import { normalize, relative, resolve } from 'path'
 import { buildErrorAt, BuildError } from './errors'
+import { cutRawElements } from './extract-js'
+import { readAttr } from './tags'
 import type { TemplateContext, TemplateValue } from './template-directives'
-
-const DATA_SCRIPT_RE =
-  /<script\b(?=[^>]*\bdata-snz\b)(?=[^>]*\btype=["']application\/json["'])([^>]*)>([\s\S]*?)<\/script>/gi
-const SRC_RE = /\bsrc=["']([^"']+)["']/i
 
 export type TemplateDataResult = {
   html: string
@@ -127,20 +125,18 @@ export async function extractTemplateData(
     projectRoot: string
   },
 ): Promise<TemplateDataResult> {
-  const blocks: Array<{ full: string; attrs: string; body: string; index: number }> = []
-  for (const match of html.matchAll(DATA_SCRIPT_RE)) {
-    blocks.push({
-      full: match[0],
-      attrs: match[1] ?? '',
-      body: match[2] ?? '',
-      index: match.index ?? 0,
-    })
-  }
+  const blocks: Array<{ attrs: string; body: string; index: number }> = []
+  const withoutBlocks = cutRawElements(html, ({ name, attrs, body, index }) => {
+    if (name.toLowerCase() !== 'script' || readAttr(attrs, 'data-snz') === undefined) return false
+    if (readAttr(attrs, 'type')?.toLowerCase() !== 'application/json') return false
+    blocks.push({ attrs, body, index })
+    return true
+  })
   if (!blocks.length) return { html, data: {} }
 
   const data: TemplateContext = {}
   for (const block of blocks) {
-    const src = block.attrs.match(SRC_RE)?.[1]
+    const src = readAttr(block.attrs, 'src')
     const dataPath = src ? await safeDataPath(options.projectRoot, src) : undefined
     const raw = dataPath
       ? await readFile(dataPath, 'utf8').catch((err) => {
@@ -159,11 +155,5 @@ export async function extractTemplateData(
     Object.assign(data, parseJsonData(raw, options.file, html, block.index, dataFile))
   }
 
-  return {
-    html: html
-      .replace(DATA_SCRIPT_RE, '')
-      .replace(/\n{3,}/g, '\n\n')
-      .trim(),
-    data,
-  }
+  return { html: withoutBlocks, data }
 }

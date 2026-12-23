@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import type { Browser, BrowserContextOptions, Page } from 'playwright-core'
+import { externalImports } from './css-imports'
 
 declare global {
   interface Window {
@@ -12,7 +13,7 @@ export async function inPage(
   url: string,
   run: (page: Page) => Promise<void>,
   options: BrowserContextOptions = {},
-  allow404 = false,
+  expected?: RegExp,
 ) {
   const context = await browser.newContext({
     viewport: { width: 1280, height: 720 },
@@ -34,8 +35,7 @@ export async function inPage(
     page.setDefaultTimeout(4_000)
     page.on('pageerror', (error) => errors.push(error.message))
     page.on('console', (message) => {
-      if (message.type() === 'error' && !(allow404 && message.text().includes('404 (Not Found)')))
-        errors.push(message.text())
+      if (message.type() === 'error' && !expected?.test(message.text())) errors.push(message.text())
     })
     await run(page)
     assert.deepEqual(errors, [], 'browser console/uncaught errors')
@@ -102,6 +102,123 @@ export function cases(browser: Browser, url: string) {
           assert.deepEqual(await page.evaluate(() => window.browserProbe.pages), ['index'])
         }),
     ],
+    [
+      'two scripted components on one root both mount once',
+      () =>
+        inPage(browser, url, async (page) => {
+          await page.goto(url + '/shared/')
+          await page.waitForFunction(() => window.browserProbe.pages.length > 0)
+          const roots = await page.locator('p').evaluateAll((els) => els.map((el) => ({ ...el.dataset })))
+          assert.deepEqual(roots, [
+            { snzComponent: 'Inner Outer', inner: '1', outer: '1' },
+            { snzComponent: 'Inner', inner: '1' },
+          ])
+        }),
+    ],
+    [
+      'every mount function runs once per root',
+      () =>
+        inPage(
+          browser,
+          url,
+          async (page) => {
+            await mounts(page, url, '/docs/')
+            const calls = await page.evaluate(() => {
+              const log: string[] = []
+              const shared = document.createElement('p')
+              shared.setAttribute('data-snz-component', 'One Two')
+              document.body.append(shared)
+              const again = (el: Element) => void log.push(`again ${el.tagName}`)
+              window.snz.registerComponent('Probe', again)
+              window.snz.registerComponent('Probe', again)
+              window.snz.registerComponent('Two', () => void log.push('two'))
+              window.snz.registerComponent('One', () => {
+                log.push('one')
+                throw new Error('mount failure stays with its own function')
+              })
+              window.snz.registerComponent('One', () => void log.push('one more'))
+              return log
+            })
+            assert.deepEqual(calls, ['again ARTICLE', 'two', 'one', 'one more'])
+            assert.equal(await page.locator('article').getAttribute('data-mounts'), '1', 'lifecycle script ran once')
+          },
+          {},
+          /mount failure stays/,
+        ),
+    ],
+    [
+      'late visibility subscribers get their first state',
+      () =>
+        inPage(browser, url, async (page) => {
+          await mounts(page, url)
+          const calls = await page.evaluate(async () => {
+            const log: string[] = []
+            const until = async (...entries: string[]) => {
+              const deadline = performance.now() + 4_000
+              while (performance.now() < deadline && !entries.every((entry) => log.includes(entry)))
+                await new Promise(requestAnimationFrame)
+            }
+            const box = document.createElement('p')
+            box.textContent = 'Box'
+            box.style.cssText = 'position:fixed;top:0;height:20px'
+            document.body.append(box)
+            const watch = (name: string) => ({
+              enter: () => void log.push(`${name} enter`),
+              exit: () => void log.push(`${name} exit`),
+              change: () => void log.push(`${name} change`),
+            })
+            window.snz.onVisible(box, watch('first'))
+            await until('first enter')
+            const stop = window.snz.onVisible(box, watch('second'))
+            await until('second enter')
+            window.snz.onActive(box, watch('active'))
+            await until('active enter')
+            stop()
+            box.style.display = 'none'
+            await until('first exit', 'active exit')
+            return log
+          })
+          assert.deepEqual(calls, [
+            'first change',
+            'first enter',
+            'second change',
+            'second enter',
+            'active change',
+            'active enter',
+            'first change',
+            'first exit',
+            'active change',
+            'active exit',
+          ])
+        }),
+    ],
+    [
+      'page handlers registered by a page handler run once',
+      () =>
+        inPage(browser, url, async (page) => {
+          await page.addInitScript(() => {
+            document.addEventListener('DOMContentLoaded', () => {
+              const log = (name: string) => () => void window.browserProbe.tracks.push(name)
+              const { onPage } = window.snz
+              onPage('*', () => {
+                onPage('*', log('nested all'))
+                onPage('docs', log('nested docs'))
+                onPage('index', log('other page'))
+                off()
+              })
+              onPage('docs', () => onPage('*', log('nested from slug')))
+              const off = onPage('docs', log('removed'))
+            })
+          })
+          await mounts(page, url, '/docs/')
+          assert.deepEqual(await page.evaluate(() => window.browserProbe.tracks), [
+            'nested all',
+            'nested docs',
+            'nested from slug',
+          ])
+        }),
+    ],
+    ['moved external imports keep the order of layers', () => externalImports(browser)],
     ['keyboard disclosure, Escape focus and anchor', () => inPage(browser, url, (page) => disclosure(page, url))],
     [
       'native navigation and direct directory assets',
@@ -133,7 +250,7 @@ export function cases(browser: Browser, url: string) {
             await page.getByRole('heading', { name: 'Fixture not found' }).waitFor()
           },
           {},
-          true,
+          /404 \(Not Found\)/,
         ),
     ],
     [
