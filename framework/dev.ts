@@ -353,7 +353,13 @@ async function sourceFolders(files: Map<string, string>) {
     const real = resolveNow(dir)
     // Moving an empty directory back inside the project must clear the build error.
     files.set(label, real)
-    if (!isSourceFolder(real)) continue
+    if (!isSourceFolder(real || mediaTarget(dir))) continue
+    // A folder or its parent can move away and back during one build, leaving every file stamp unchanged.
+    for (let path = dir; path.startsWith(root + sep); path = dirname(path)) {
+      const entry = await lstat(path).catch(() => null)
+      if (entry) files.set(path + sep, `${entry.ino}:${entry.ctimeMs}`)
+    }
+    if (!real) continue
     if (label.split('/').some((part) => part.startsWith('.'))) {
       for (const [file, stamp] of await fileStamps(real, true)) files.set(file, stamp)
     } else dirs.add(real)
