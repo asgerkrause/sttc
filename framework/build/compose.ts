@@ -14,19 +14,9 @@ const HEAD_WRAPPER_RE = /^<head[^>]*>([\s\S]*?)<\/head>\s*/i
 const SLOT_NAMED_RE = /\{\{slot:([\w-]+)\}\}/g
 const NAMED_SLOT_OPEN_RE = /<slot\s+name=["']([\w-]+)["']\s*(\/?)>/gi
 const SEO_RE = /<SEO((?:\s+(?:[\w-]+(?:="[^"]*")?))*)\s*\/>/i
-// CSS in an HTML attribute, where a quote may be an entity. Strings, unquoted url(...), and comments are one token.
-// No named entity has one letter, so in `R\\&D;` the `;` is CSS.
-const CSS_ENTITY = '&(?:#\\w+|\\w{2,});'
-const CSS_SEMICOLON = '(?:;|&#0*59;|&#x0*3b;|&semi;)'
-const CSS_CHAR = `\\\\(?:${CSS_ENTITY}|[^])`
-const CSS_SINGLE = "(?:'|&#0*39;|&#x0*27;|&apos;)"
-const CSS_DOUBLE = '(?:&quot;|&#0*34;|&#x0*22;)'
-const cssString = (quote: string) => `${quote}(?:${CSS_CHAR}|(?!${quote})[^\\\\])*${quote}`
-const STYLE_TOKEN_RE = new RegExp(
-  `${CSS_CHAR}|${cssString(CSS_SINGLE)}|${cssString(CSS_DOUBLE)}|/\\*[^]*?(?:\\*/|$)|` +
-    `url\\((?!\\s*(?:${CSS_SINGLE}|${CSS_DOUBLE}))(?:${CSS_CHAR}|[^)\\\\])*(?:\\)|$)|(${CSS_SEMICOLON})|${CSS_ENTITY}|[()[\\]{}]`,
-  'gi',
-)
+// CSS strings, unquoted url(...), and comments are one token. `\0` fills the place of a decoded entity.
+const STYLE_TOKEN_RE =
+  /\\[^]|"(?:\\[^]|[^"\\])*"|'(?:\\[^]|[^'\\])*'|\/\*[^]*?(?:\*\/|$)|url\((?![\s\0]*["'])(?:\\[^]|[^)\\])*(?:\)|$)|;\0*|[()[\]{}]/gi
 const SEO_ATTRS = new Set(['title', 'description', 'image', 'ogImage', 'path', 'unlisted'])
 
 export type SchemaAttr = {
@@ -97,22 +87,33 @@ export function createComposer(
 
   /** Drops declarations with an unresolved placeholder. A `;` in a string, brackets, or an entity does not end one. */
   function cleanStyleAttr(value: string) {
-    const decls: string[] = []
+    // Decoded at the same length, so a position in `css` is a position in `value`.
+    const css = value.replace(/&#?\w+;/g, (entity) => {
+      const text = decodeEntities(entity)
+      // `&bogus;` and `&ampx;` keep a `;` of their own.
+      return text.length > 2 ? entity : text.padEnd(entity.length, '\0')
+    })
+    let out = ''
+    let separator = ''
     let start = 0
     let depth = 0
-    for (const { 0: token, 1: semicolon, index } of value.matchAll(STYLE_TOKEN_RE)) {
+    const add = (end: number, next: string) => {
+      const decl = value.slice(start, end).trim()
+      if (!decl || UNRESOLVED_PLACEHOLDER_RE.test(decl)) return
+      out += out ? `${separator} ${decl}` : decl
+      separator = next
+    }
+    for (const { 0: token, index } of css.matchAll(STYLE_TOKEN_RE)) {
       if (/^[([{]$/.test(token)) depth++
       else if (/^[)\]}]$/.test(token)) depth = Math.max(0, depth - 1)
-      else if (semicolon && depth === 0) {
-        decls.push(value.slice(start, index))
-        start = index + token.length
+      else if (token.startsWith(';') && depth === 0) {
+        const end = index + token.length
+        add(index, value.slice(index, end))
+        start = end
       }
     }
-    decls.push(value.slice(start))
-    return decls
-      .map((decl) => decl.trim())
-      .filter((decl) => decl && !UNRESOLVED_PLACEHOLDER_RE.test(decl))
-      .join('; ')
+    add(value.length, '')
+    return out
   }
 
   function pruneOptionalPlaceholders(html: string) {
