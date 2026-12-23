@@ -90,6 +90,9 @@ describe('engine correctness', () => {
       'R\\&amp;Roll',
       'var(--x, (a;b)&#41;',
       'url(a;b&rpar;',
+      '&#92;[',
+      '&#92;&#59;b',
+      "'&bsol;';'",
     ]) {
       const css = `--a: ${value}; color:{{color}}; font-family:'Inter'`
       const box = createComposer(new Map([['Box', `<p style="${css}">Hi</p>`]]), new Map(), () => ({}))
@@ -97,6 +100,25 @@ describe('engine correctness', () => {
         `<p style="--a: ${value}; font-family:'Inter'">Hi</p>`,
       )
     }
+  })
+
+  test('a component in the route <head> fails with its line', async () => {
+    const route = (head: string) =>
+      composer().prepareRouteSource(`\n<head>\n  <SEO\n    title="x"\n  />\n  ${head}\n</head>\n<p>y</p>`, {
+        slug: 'page',
+        fileHint: 'page.html',
+      })
+    for (const tag of ['<Card title="bad />', '<Card />', '<Card>a</Card>', '<SEO title="y" />']) {
+      const err = await catchBuildError(route(tag))
+      expect(err.message).toContain('cannot render in the route <head>')
+      expect(err.line).toBe(6)
+    }
+    for (const html of [
+      '<META name="a" content="Use <Card /> here">',
+      '<!-- <Card /> -->',
+      '<Link rel="icon" href="/i">',
+    ])
+      expect(await route(html)).toContain(html)
   })
 
   test('route error lines count the stripped <head> wrapper', async () => {

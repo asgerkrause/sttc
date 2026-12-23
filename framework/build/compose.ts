@@ -9,6 +9,7 @@ import {
   closingToken,
   components,
   htmlTokens,
+  isComponentOpen,
   markLines,
   parseAttrs,
   readAttr,
@@ -29,7 +30,16 @@ const MAX_DEPTH = 100
 const SEO_RE = /<SEO((?:\s+(?:[\w-]+(?:="[^"]*")?))*)\s*\/>/i
 // CSS strings, unquoted url(...), and comments are one token. `\0` fills the place of a decoded entity.
 const STYLE_TOKEN_RE =
-  /\\[^]|"(?:\\[^]|[^"\\])*"|'(?:\\[^]|[^'\\])*'|\/\*[^]*?(?:\*\/|$)|url\((?![\s\0]*["'])(?:\\[^]|[^)\\])*(?:\)|$)|;\0*|[()[\]{}]/gi
+  /\\\0*[^]|"(?:\\\0*[^]|[^"\\])*"|'(?:\\\0*[^]|[^'\\])*'|\/\*[^]*?(?:\*\/|$)|url\((?![\s\0]*["'])(?:\\\0*[^]|[^)\\])*(?:\)|$)|;\0*|[()[\]{}]/gi
+// A placeholder with no value, as a component file can write it.
+const UNSET = '\\{\\{[\\w.-]+(?::[\\w.-]+)?(?:\\s*\\|\\s*[\\w$]+)?\\}\\}'
+const UNSET_RE = new RegExp(UNSET)
+const UNSET_ATTR_RE = new RegExp(`\\s[\\w:-]+="${UNSET}"`, 'g')
+const UNSET_VALUE_RE = new RegExp(`^(["']?)${UNSET}\\1$`)
+const CLASS_TOKEN_RE = new RegExp(`(?:${UNSET}|\\S)+`, 'g')
+const TAG_ATTR_RE = new RegExp(`\\s+([^\\s"'<>/=]+)(?:(\\s*=\\s*)("[^"]*"|'[^']*'|(?:${UNSET}|[^\\s"'>])+))?`, 'g')
+// An HTML tag up to its end, or to a component in one of its attributes.
+const TAG_START_RE = new RegExp(`^<[a-z][^\\s/>]*(?:${TAG_ATTR_RE.source})*`)
 const SEO_ATTRS = new Set(['title', 'description', 'image', 'ogImage', 'path', 'unlisted'])
 
 export type SchemaAttr = {
@@ -116,10 +126,7 @@ export function createComposer(
   const UNRESOLVED_PLACEHOLDER_RE = /\{\{[\w.-]+(?::[\w.-]+)?\}\}/
 
   function cleanClassAttr(value: string) {
-    return value
-      .split(/\s+/)
-      .filter((token) => token && !UNRESOLVED_PLACEHOLDER_RE.test(token))
-      .join(' ')
+    return (value.match(CLASS_TOKEN_RE) ?? []).filter((token) => !UNSET_RE.test(token)).join(' ')
   }
 
   /** Drops declarations with an unresolved placeholder. A `;` in a string, brackets, or an entity does not end one. */
@@ -136,7 +143,7 @@ export function createComposer(
     let depth = 0
     const add = (end: number, next: string) => {
       const decl = value.slice(start, end).trim()
-      if (!decl || UNRESOLVED_PLACEHOLDER_RE.test(decl)) return
+      if (!decl || UNSET_RE.test(decl)) return
       out += out ? `${separator} ${decl}` : decl
       separator = next
     }
@@ -164,7 +171,19 @@ export function createComposer(
         const cleaned = cleanStyleAttr(value)
         return cleaned ? ` style="${cleaned}"` : ''
       })
-      .replace(/\s[\w:-]+="\{\{[\w.-]+(?::[\w.-]+)?\}\}"/g, '')
+      .replace(UNSET_ATTR_RE, '')
+      .replace(TAG_START_RE, (start) => start.replace(TAG_ATTR_RE, pruneAttr))
+  }
+
+  /** The same for an attribute in any other spelling, such as `style = '...'`. */
+  function pruneAttr(attr: string, name: string, equals: string, value = '') {
+    if (!UNSET_RE.test(value)) return attr
+    if (UNSET_VALUE_RE.test(value)) return ''
+    const clean = { class: cleanClassAttr, style: cleanStyleAttr }[name.toLowerCase()]
+    if (!clean) return attr
+    const quote = value.match(/^["']/)?.[0] ?? ''
+    const cleaned = clean(quote ? value.slice(1, -1) : value)
+    return cleaned ? ` ${name}${equals}${quote}${cleaned}${quote}` : ''
   }
 
   /**
@@ -476,6 +495,20 @@ export function createComposer(
     const seoMatch = match[1].match(SEO_RE)
     if (!seoMatch && /<SEO\b/i.test(match[1])) {
       throw new BuildError('<SEO> must be self-closing', { file: fileHint, hint: 'Use <SEO ... /> inside <head>.' })
+    }
+    let end = 0
+    for (const token of htmlTokens(match[1])) {
+      // A component name inside an attribute is text here.
+      if (token.index < end) continue
+      end = token.end
+      if (!isComponentOpen(token) || token.index === seoMatch?.index) continue
+      if (token.name !== 'SEO' && !templates.has(token.name)) continue
+      throw buildErrorAt(
+        `<${token.name} /> cannot render in the route <head>`,
+        raw,
+        lead.length + match[0].indexOf('>') + 1 + token.index,
+        { file: fileHint, hint: 'The route <head> takes one <SEO ... /> and plain HTML. Move components to the body.' },
+      )
     }
     const seoAttrs = seoMatch ? decodeAttrs(parseAttrs(seoMatch[1] ?? '')) : {}
     const extraHead = seoMatch ? match[1].replace(seoMatch[0], '').trim() : match[1].trim()

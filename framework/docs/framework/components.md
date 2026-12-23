@@ -48,9 +48,9 @@ Every component can read `{{siteName}}` and `{{currentYear}}`. Set `SOURCE_DATE_
 
 Attribute values are HTML attribute text: `title="Tom &amp; Jerry"` decodes once when the tag is parsed, and every `{{placeholder}}` escapes once when it renders. The output is `Tom &amp; Jerry` whether or not the component carries a data block. Slots and `Image` markup are inserted raw. Slot text stays exactly as written, so a code sample passes through a component unchanged. JSON data is always escaped, whatever its shape. Page titles follow the same rule: `<SEO title="Terms &amp; Conditions" />` yields `<title>Terms &amp; Conditions</title>` and `Terms & Conditions` in JSON-LD and `llms.txt`.
 
-Spaces inside the braces do not matter in a component file: `{{ title }}` equals `{{title}}`. Outside a component file, `{{ title }}` is plain text.
+Spaces inside the braces do not matter in a component file: `{{ title }}` equals `{{title}}`. Pages, content templates, and the shell fill `{{ title }}` too when the name has a value. With no value it stays in the output as written there, and `check` does not report it; use `{{title}}` when a missing value must fail.
 
-An optional attribute with no value drops the HTML attribute that holds its placeholder. `class` and `style` keep their other parts. In a content template, an unset field does the same inside a component's children.
+An optional attribute with no value drops the HTML attribute that holds its placeholder. `class` and `style` keep their other parts. In a content template, an unset field written as `{{name}}` does the same inside a component's children.
 
 ## Slots and conditions
 
@@ -148,7 +148,7 @@ Craft `.s` handles vertical flow only. Header rows, wrapping, and alignment use 
 
 `Image` is compiler-assisted. Its template must render `{{imgMain}}` exactly once as element content. Image source names omit paths and extensions. Encode controls must be statically visible on a direct Image invocation; STTC fails instead of silently ignoring forwarded `max` or `quality` values. See [Images](./images.md).
 
-The renderer owns `<SEO />`. `src/components/SEO.html` is invalid, and `<SEO />` is valid only inside a route's leading `<head>` wrapper. See [SEO, AEO, and GEO](./seo-aeo-geo.md).
+The renderer owns `<SEO />`. `src/components/SEO.html` is invalid, and `<SEO />` is valid only inside a route's leading `<head>` wrapper. Other components in that wrapper fail the build. See [SEO, AEO, and GEO](./seo-aeo-geo.md).
 
 ## Generated catalog
 

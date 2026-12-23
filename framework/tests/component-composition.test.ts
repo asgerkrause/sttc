@@ -194,12 +194,33 @@ describe('slots', () => {
 
   test('an attribute with no value goes when a component stands before it in the tag', async () => {
     const files = {
-      A: '<iframe srcdoc="<B size="lg">x</B>" class="demo {{tone}}" title="{{t}}"></iframe><p a="<B size="1" />" class="{{c}} k">y</p>',
+      A: '<iframe srcdoc="<B size="lg">x</B><i>y</i>" class="demo {{tone}}" title="{{t}}"></iframe><p a="<B size="1" />" class="{{c}} k">y</p>',
       B: '<b>{{slot}}</b>',
     }
     expect(await main(page('<A />', files))).toBe(
-      '<iframe srcdoc="<b>x</b>" class="demo"></iframe><p a="<b></b>" class="k">y</p>',
+      '<iframe srcdoc="<b>x</b><i>y</i>" class="demo"></iframe><p a="<b></b>" class="k">y</p>',
     )
+  })
+
+  test.each([
+    [`style='margin:0; color:{{c}}' title='{{c}}'`, ` style='margin:0'`],
+    ['style = "margin:0; color:{{c}}" title = "{{c}}"', ' style = "margin:0"'],
+    [`CLASS='a {{c}} b' lang={{c}} dir={{c | lower}} class=k-{{c}} @x="{{c}}"`, ` CLASS='a b'`],
+    ['style="margin:0; color:{{ c }}" class="a {{ c | lower }} b"', ' style="margin:0" class="a b"'],
+    ['style="margin:0; color:{{c | lower}}" title="{{c|lower}}"', ' style="margin:0"'],
+    [`style='--q:"{{c}}"; --r:"a;b"' class='{{c}}'`, ` style='--r:"a;b"'`],
+  ])('an attribute with no value goes from <p %s>', async (attrs, expected) => {
+    expect(await main(page('<A />', { A: `<p ${attrs}>x</p>` }))).toBe(`<p${expected}>x</p>`)
+    // Written with a value, each attribute stays.
+    expect(await main(page('<A c="v" />', { A: `<p ${attrs}>x</p>` }))).toBe(
+      `<p ${attrs.replace(/\{\{.*?\}\}/g, 'v')}>x</p>`,
+    )
+  })
+
+  test('code that only looks like an attribute with no value still fails the build', async () => {
+    for (const html of [`<p onclick="const a = '{{c}}'">x</p>`, `<!-- a = '{{c}}' --><p>x</p>`]) {
+      expect(await failure(page('<A />', { A: `<p>y</p>${html}` })).then((e) => e.message)).toContain('{{c}}')
+    }
   })
 })
 

@@ -16,8 +16,11 @@ const HTML_TOKEN_RE = new RegExp(
 const COMPONENT_TAG = `<(/?)([A-Z][^\\s/<>]*)(?=[\\s/>])(${ATTRS})>|<([A-Z][A-Za-z0-9]*)`
 const COMPONENT_TAG_RE = new RegExp(COMPONENT_TAG, 'g')
 const COMPONENT_HERE_RE = new RegExp(COMPONENT_TAG, 'y')
-const INERT_OR_COMPONENT_RE = new RegExp(`${COMMENT}|<(script|style)(?=[\\s/>])${ATTRS}>|(<)/?[A-Z]`, 'g')
 // <Script> and <TextArea> are component names, not the HTML elements.
+const INERT_OR_COMPONENT_RE = new RegExp(
+  `${COMMENT}|<(?!Script[\\s/>]|Style[\\s/>])((?i:script|style))(?=[\\s/>])${ATTRS}>|(<)/?[A-Z]`,
+  'g',
+)
 const RAW_NAME_RE = /^(?!Script$|Style$)(?i:script|style)$/
 const TEXT_NAME_RE = /^(?![A-Z]\w*[a-z])(?i:textarea|iframe|xmp|noembed|noframes)$/
 const ATTR_RE = /([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>][^\s>]*)))?/g

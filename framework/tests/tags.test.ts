@@ -106,6 +106,8 @@ describe('component tag parser', () => {
       expect([...components(html)].map(({ name }) => name)).toEqual(['Card', 'Card'])
     }
     expect(nextComponent('<iframe srcdoc="<Card>a</Card>"></iframe>')?.children).toBe('a')
+    for (const children of ['<sCript>"</Card>"</sCript>a', '<STYLE></Card></STYLE>a', '<Script>a</Script>'])
+      expect(nextComponent(`<iframe srcdoc="<Card>${children}</Card>"></iframe>`)?.children).toBe(children)
     expect(nextComponent('<Card title="<Card>">a</Card>')?.children).toBe('a')
     expect([...htmlTokens('<svg><![CDATA[<main></main><!--]]></svg>')]).toHaveLength(2)
   })
