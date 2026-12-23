@@ -82,8 +82,10 @@ function getVisibilityObserver(options) {
       (entries) => {
         for (const entry of entries) {
           bucket.reported.add(entry.target)
-          for (const sub of visibilitySubscriptions) {
-            if (sub.el !== entry.target || sub.key !== key) continue
+          // A copy: a subscription made in one of these callbacks gets its first state from an observer of its own.
+          const subs = [...visibilitySubscriptions].filter((sub) => sub.el === entry.target && sub.key === key)
+          for (const sub of subs) {
+            if (!visibilitySubscriptions.has(sub)) continue
             updateVisibilitySubscription(sub, isVisibleEntry(entry, sub.threshold), entry)
           }
         }
@@ -118,8 +120,8 @@ function updateVisibilitySubscription(sub, visible, entry) {
 }
 
 function updateActiveSubscriptions() {
-  for (const sub of visibilitySubscriptions) {
-    if (!sub.activeMode) continue
+  for (const sub of [...visibilitySubscriptions].filter(({ activeMode }) => activeMode)) {
+    if (!visibilitySubscriptions.has(sub)) continue
     sub.active = sub.visible && !document.hidden
     notifyVisibilitySubscription(sub)
   }

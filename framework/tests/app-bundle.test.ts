@@ -38,6 +38,13 @@ describe('app bundle writer', () => {
     expect(bundled).toContain('window.__routeRan=!0')
   })
 
+  test('keeps the exports of the app entry', async () => {
+    const root = await makeTempDir()
+    await writeFile(join(root, 'app.ts'), 'export const answer = 42\nexport default "demo"\n')
+    const filename = await writeAppJs(join(root, 'app.ts'), join(root, 'dist'), [])
+    expect({ ...(await import(join(root, 'dist', filename))) }).toEqual({ answer: 42, default: 'demo' })
+  })
+
   test('registers component lifecycle scripts against router runtime API', async () => {
     const root = await makeTempDir()
     const src = join(root, 'src')

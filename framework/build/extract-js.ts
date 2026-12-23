@@ -195,7 +195,11 @@ export async function writeAppJs(srcAppPath: string, distAppDir: string, blocks:
     }
     // The app stays a module of its own: its minified names and the scripts below cannot capture each other.
     const output = result.outputs.find((file) => file.path.endsWith('.js'))
-    if (output) appImport = `import './app/${basename(output.path)}'\n`
+    if (output) {
+      const path = `'./app/${basename(output.path)}'`
+      const { exports } = new Bun.Transpiler().scan(await output.text())
+      appImport = exports.length ? `export { ${exports.join(', ')} } from ${path}\n` : `import ${path}\n`
+    }
   }
 
   // Shields the app from a project package.json with "sideEffects": false, which would drop the import.

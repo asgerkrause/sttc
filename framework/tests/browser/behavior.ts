@@ -193,6 +193,25 @@ export function cases(browser: Browser, url: string) {
         }),
     ],
     [
+      'a visibility subscription made in a callback gets one first state',
+      () =>
+        inPage(browser, url, async (page) => {
+          await mounts(page, url)
+          const log = await page.evaluate(async () => {
+            const seen: boolean[] = []
+            const box = document.createElement('p')
+            box.textContent = 'Box'
+            document.body.prepend(box)
+            window.snz.onVisible(box, {
+              enter: () => void window.snz.onVisible(box, { change: ({ visible }) => void seen.push(visible) }),
+            })
+            await new Promise((resolve) => setTimeout(resolve, 300))
+            return seen
+          })
+          assert.deepEqual(log, [true])
+        }),
+    ],
+    [
       'page handlers registered by a page handler run once',
       () =>
         inPage(browser, url, async (page) => {

@@ -68,6 +68,15 @@ describe('agent-readable Markdown output', () => {
     expect(htmlToMarkdown(html)).toBe('- Fruit\n  1. Apple\n     - Red\n     - Green\n  2. Pear\n- Bread')
   })
 
+  test('leaves templates out of lists, tables, and code', () => {
+    expect(htmlToMarkdown('<ul><template><li>Prototype</li></template><li>Live</li></ul>')).toBe('- Live')
+    const row = (cell: string) => `<tr><td>${cell}</td></tr>`
+    const table = htmlToMarkdown(`<table><template>${row('Prototype')}</template>${row('Live')}</table>`)
+    expect(table).toContain('| Live |')
+    expect(table).not.toContain('Prototype')
+    expect(htmlToMarkdown('<pre>a<template>b</template></pre>')).toBe('```\na\n```')
+  })
+
   test('keeps the number an ordered list starts at', () => {
     const html = render('9. nine\n10. ten\n    - nested\n')
     expect(htmlToMarkdown(html)).toBe('9. nine\n10. ten\n    - nested')

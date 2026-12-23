@@ -169,7 +169,9 @@ async function rebaseUrl(token: string, fromFile: string, context: FlattenContex
   if (posix.normalize(target) === posix.normalize(path)) return token
   if (!(await exists(join(context.distCssDir, decodePath(target))))) return token
   const start = token.lastIndexOf(spec)
-  return token.slice(0, start) + target + token.slice(start + path.length)
+  // The name of a folder can hold characters that end an unquoted url().
+  const address = target.replace(/[\s"'()\\]/g, (char) => `%${char.charCodeAt(0).toString(16).padStart(2, '0')}`)
+  return token.slice(0, start) + address + token.slice(start + path.length)
 }
 
 function decodePath(path: string) {

@@ -392,3 +392,13 @@ describe('page names', () => {
     expect(await buildError(files)).toContain('Use <SEO ... unlisted />')
   })
 })
+
+test('the launch check finds a private host without a scheme', async () => {
+  expect(await launch('<a href="//localhost:3000/">Demo</a>')).toContain('private URL')
+  expect(await launch('<p>See a//localhost and https://cdn.example.org//10.0.0.1</p>')).toBe('')
+})
+
+test('content_text is prose in the feed only', async () => {
+  const files = { 'src/files/catalog.json': '{"content_text":"/assets/files/absent.pdf"}' }
+  expect(await buildError(files)).toContain('/assets/files/absent.pdf')
+})

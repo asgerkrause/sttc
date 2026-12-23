@@ -293,7 +293,7 @@ async function checkBuiltFiles(
   ].sort()
   const otherRefs = await mapConcurrent(otherFiles, IO_CONCURRENCY, async (file) => {
     const text = await readFile(file, 'utf8').catch(() => '')
-    if (file.endsWith('.json')) return { file, refs: jsonAssetRefs(text, siteUrl) }
+    if (file.endsWith('.json')) return { file, refs: jsonAssetRefs(text, siteUrl, file === join(distDir, 'feed.json')) }
     return { file, refs: (file.endsWith('.css') ? cssAssetRefs : extractBuiltPublicAssetRefs)(text, siteUrl) }
   })
   for (const { file, refs } of otherRefs) {
@@ -342,14 +342,14 @@ function cssAssetRefs(css: string, siteUrl?: string) {
   return [...quoted, ...extractBuiltPublicAssetRefs(css.replace(CSS_QUOTED_URL_RE, ''), siteUrl)]
 }
 
-function jsonAssetRefs(json: string, siteUrl?: string) {
+function jsonAssetRefs(json: string, siteUrl?: string, feed = false) {
   if (!json.includes('/assets/')) return []
   const refs: string[] = []
   try {
     JSON.parse(json, (key, value: unknown) => {
       refs.push(...valueAssetRefs(key, siteUrl))
       // Feed text is prose. The post's page has the same references as elements.
-      if (typeof value === 'string' && key !== 'content_text') refs.push(...valueAssetRefs(value, siteUrl))
+      if (typeof value === 'string' && !(feed && key === 'content_text')) refs.push(...valueAssetRefs(value, siteUrl))
       return value
     })
     return refs
@@ -890,7 +890,8 @@ function isPrivateHost(hostname: string) {
   return /(?:^|\.)localhost$|\.local$/.test(host)
 }
 
-const URL_HOST_RE = /https?:\/\/(?:[^\s"'<>/@]*@)?(\[[\da-f:.]+\]|[\p{L}\p{M}\p{N}._-]+)/giu
+// Without a scheme only at the start of a value, so the path `a//localhost` is not a URL.
+const URL_HOST_RE = /(?:https?:|(?<=["'=(\s]))\/\/(?:[^\s"'<>/@]*@)?(\[[\da-f:.]+\]|[\p{L}\p{M}\p{N}._-]+)/giu
 
 function privateOutputUrl(file: string, text: string) {
   for (const match of text.matchAll(URL_HOST_RE)) {
