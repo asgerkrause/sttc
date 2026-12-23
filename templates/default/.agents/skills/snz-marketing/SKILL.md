@@ -2,7 +2,7 @@
 name: snz-marketing
 description: Use when building or revising an STTC marketing site or landing page from a brief, from approved facts and a visitor action through launch checks.
 ---
-<!-- @snz-skill snz-marketing 252346af8674a9086ae5f2604ab289336a2ce03574853fe7e0b5690813ba2487 -->
+<!-- @snz-skill snz-marketing 7a2f6e622c5f19516733ade083f81e9d0efca8dfa8275d6f8dc77645cd71803d -->
 
 # From a brief to a marketing site
 
@@ -15,6 +15,7 @@ Run `bun run build` and read `.snz/components-catalog.md` before composing. Use 
 ## Make the offer easy to check
 
 - Put shared public facts in the supported fields of `src/site.json`. Use them in the shell, pages and [components](../snz-component/SKILL.md). For example, with `contact.email` set, one reusable component can render `<a href="mailto:{{site.contact.email}}">Start a project</a>`. Put a local event on it with `track="Project inquiry"` on the component call if requested.
+- For a product, put its `name`, `description` and canonical `path` under `product` in `src/site.json`. If a public price is approved, add `offers` with both `price` and `priceCurrency` as strings. Show `{{site.product.offers.priceCurrency}} {{site.product.offers.price}}` and check the nested `Offer` in that page’s JSON-LD.
 - Start at `src/pages/index.html`. Use the visitor’s language for one visible H1, the answer to their main question and a specific reason to believe it. Put the action in the page body. The shell’s navigation and footer are absent from route Markdown. Add [collections](../snz-collection/SKILL.md) only for repeated records.
 - Give each public page a distinct `title` and `description` on `<SEO />` in its leading `<head>`. Keep section IDs distinct from heading slugs. Reuse project styles, responsive `Image` and meaningful alternatives. Replace starter branding and the sharing image with approved material.
 

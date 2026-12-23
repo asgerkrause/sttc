@@ -21,7 +21,16 @@ import { IO_CONCURRENCY, mapConcurrent } from './concurrency'
 import { extractInlineScripts } from './extract-js'
 import { decodeEntities } from './html'
 import { absoluteUrl, authorsFor, type SiteConfig } from './seo'
-import { blankComments, htmlTokens, readAttr, readAttrs, rootLinks, type HtmlToken } from './tags'
+import {
+  blankComments,
+  documentTokens,
+  htmlTokens,
+  readAttr,
+  readAttrs,
+  rootLinks,
+  scriptSource,
+  type HtmlToken,
+} from './tags'
 import {
   publicPathFromSlug,
   publicMarkdownPathFromSlug,
@@ -119,7 +128,7 @@ function readPage(file: string, html: string, launch: boolean): Page {
   const tags: Page['tags'] = new Map()
   let head = tags
   let svgDepth = 0
-  for (const token of htmlTokens(html, 0, launch ? undefined : /^(?:head|title)$/)) {
+  for (const token of htmlTokens(html, 0, launch ? undefined : /^(?:head|title|template|noscript)$/i)) {
     tokens.push(token)
     const name = token.name.toLowerCase()
     if (name === 'svg' && !token.selfClosing) svgDepth = Math.max(0, svgDepth + (token.kind === 'open' ? 1 : -1))
@@ -597,7 +606,7 @@ function hasCacheHeader(rule: VercelHeaderRule, valueIncludes: string) {
   )
 }
 
-function inspectEmittedPage({ file, html, tags, head }: Page) {
+function inspectEmittedPage({ file, html, tags, tokens }: Page) {
   const messages: { kind: 'error' | 'warning'; message: string }[] = []
   const fail = (message: string) => messages.push({ kind: 'error', message })
   const warn = (message: string) => messages.push({ kind: 'warning', message })
@@ -620,8 +629,11 @@ function inspectEmittedPage({ file, html, tags, head }: Page) {
     )
   }
 
-  for (const script of openTags(head, 'script')) {
-    const src = attrOf(script, 'src')
+  for (const script of documentTokens(tokens)) {
+    const name = script.name.toLowerCase()
+    if (script.kind === 'close' && name === 'head') break
+    if (name !== 'script' || (script.kind !== 'raw' && script.kind !== 'open')) continue
+    const src = scriptSource(script.attrs)
     if (!src) continue
     if (src === '/router.js') {
       fail(`${file}: unhashed /router.js\n  hint: The build should emit /assets/js/router.[hash].js.`)

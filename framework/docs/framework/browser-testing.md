@@ -24,6 +24,7 @@ Checks cover:
 - Visible keyboard focus on a native summary and a link inside the open panel, using both project CSS copies with JavaScript off.
 - Direct `/docs/` loading its script and CSS, full-document native link navigation, and the site's missing-page content with HTTP 404.
 - Dev reload recovery when an error document connects after its route has already been repaired.
+- A single save updates the visible heading on `/docs/`, its Markdown and its route JSON. The reported time includes the browser harness and ends when the heading is visible.
 - Content and links with JavaScript disabled.
 - Reduced-motion native scrolling with JavaScript enabled; the normal-motion control must activate real Lenis.
 

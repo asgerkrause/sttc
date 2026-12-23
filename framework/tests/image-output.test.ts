@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'bun:test'
+import { describe, expect, spyOn, test } from 'bun:test'
 import { readdir, rename, rm, symlink } from 'fs/promises'
 import { join } from 'path'
 import { crc32, deflateSync } from 'zlib'
@@ -47,6 +47,24 @@ async function longEdge(site: Site, file: string) {
 }
 
 describe('image encode plan', () => {
+  test('encodes the canonical size once and retains both WebP files on warm builds', async () => {
+    await withSite({ 'src/images/hero.png': png(RED, 1600, 40) }, async (site) => {
+      const encode = spyOn(Bun.Image.prototype, 'webp')
+      try {
+        await site.build()
+        const cold = await images(site)
+        expect(cold['images/hero-1200.webp']).toBeDefined()
+        expect(cold['images/hero.webp']).toBe(cold['images/hero-1200.webp'])
+        expect(encode).toHaveBeenCalledTimes(4)
+        await site.build()
+        expect(await images(site)).toEqual(cold)
+        expect(encode).toHaveBeenCalledTimes(4)
+      } finally {
+        encode.mockRestore()
+      }
+    })
+  })
+
   test('reads max and quality from pages, used components, and content templates', async () => {
     await withSite(
       {

@@ -412,17 +412,20 @@ export async function processImages(
       sidecarData.outHash === (await outputHash(distDir, files))
 
     if (!fresh) {
-      const canonicalBytes = await new Bun.Image(sourceBytes).resize(max, max, FIT).webp({ quality }).bytes()
-      const canonicalMeta = await new Bun.Image(canonicalBytes).metadata()
-      await Bun.write(out, canonicalBytes)
+      const encode = async (edge: number) => {
+        const bytes = await new Bun.Image(sourceBytes).resize(edge, edge, FIT).webp({ quality }).bytes()
+        const meta = await new Bun.Image(bytes).metadata()
+        return { bytes, width: meta.width ?? width, height: meta.height ?? height }
+      }
+      const canonical = await encode(max)
+      await Bun.write(out, canonical.bytes)
 
       const variants: ImageVariant[] = []
       for (const edge of responsiveSizes) {
         const filename = variantFile(name, edge, masters)
-        const variantBytes = await new Bun.Image(sourceBytes).resize(edge, edge, FIT).webp({ quality }).bytes()
-        const variantMeta = await new Bun.Image(variantBytes).metadata()
-        await Bun.write(join(distDir, filename), variantBytes)
-        variants.push({ file: filename, width: variantMeta.width ?? width })
+        const variant = edge === max ? canonical : await encode(edge)
+        await Bun.write(join(distDir, filename), variant.bytes)
+        variants.push({ file: filename, width: variant.width })
       }
       sidecarData = {
         srcMtime,
@@ -430,8 +433,8 @@ export async function processImages(
         outHash: await outputHash(distDir, files),
         max,
         quality,
-        width: canonicalMeta.width ?? width,
-        height: canonicalMeta.height ?? height,
+        width: canonical.width,
+        height: canonical.height,
         sizes: responsiveSizes,
         variants,
       }

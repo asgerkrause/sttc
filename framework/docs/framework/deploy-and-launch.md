@@ -42,6 +42,10 @@ Framework changes are verified with `bun run framework:verify` and the separate 
 
 Dev starts its watchers before building and announces the URL after the first build. Saves during a build trigger another pass. A watcher failure at startup exits with the affected path. Later failures log once per path while dev retries and checks for changes. If a file event goes missing, dev normally finds the edit on its next scan. Scans start about a second apart on small sites and run less often on large trees to limit idle CPU use. Fix the path or system watch limit to restore immediate feedback.
 
+Keep editor scratch folders outside watched source directories. Files in hidden folders can still be imported by `src/app.ts` or published from `src/files/`.
+
+For shared pages, content and modules, link directly to the source directory. Dev tracks the project’s links and the source folders it scans. Dev can miss a move that starts and ends during one build if it affects an intermediate link or a parent folder outside the project. Save a source edit or restart `bun run dev` to rebuild.
+
 Keep `src/images/` and configured PagesCMS media directories inside the project, even through links. Dev rechecks their targets after a folder is moved or replaced. If a link points outside the project, fix the link and save. Dev picks up the repair without a restart.
 
 ## Vercel

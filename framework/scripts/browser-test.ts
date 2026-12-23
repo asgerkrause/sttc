@@ -25,8 +25,9 @@ try {
         }
       }
       if (process.argv.includes('--seeds')) await checkSeeds(browser, preview.url, fixture.root)
-      await checkDevReconnect(browser, fixture.root, fixture.repo)
+      const saveMs = await checkDevReconnect(browser, fixture.root, fixture.repo)
       console.log('PASS stale dev error page reloads after repair')
+      console.log(`PASS /docs/ updated after one save in ${Math.round(saveMs)}ms with matching Markdown and JSON`)
       assert.deepEqual(failures, [], 'browser gate failures')
     } finally {
       await browser.close()

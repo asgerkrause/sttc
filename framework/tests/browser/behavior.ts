@@ -21,21 +21,22 @@ export async function inPage(
     ...options,
   })
   const errors: string[] = []
+  context.on('weberror', (event) => errors.push(event.error().message))
   await context.route('**/*', (route) =>
     new URL(route.request().url()).origin === new URL(url).origin ? route.continue() : route.abort(),
   )
-  await context.addInitScript(() => {
-    window.browserProbe = { pages: [], tracks: [], id: crypto.randomUUID() }
-    document.addEventListener('snz:page', (event) => window.browserProbe.pages.push(event.detail.slug))
-    document.addEventListener('snz:track', (event) => window.browserProbe.tracks.push(event.detail))
-    document.addEventListener('DOMContentLoaded', () => document.documentElement.classList.add('js'))
-  })
   try {
     const page = await context.newPage()
     page.setDefaultTimeout(4_000)
-    page.on('pageerror', (error) => errors.push(error.message))
     page.on('console', (message) => {
       if (message.type() === 'error' && !expected?.test(message.text())) errors.push(message.text())
+    })
+    // Install after the initial about:blank document, which has no crypto.randomUUID.
+    await page.addInitScript(() => {
+      window.browserProbe = { pages: [], tracks: [], id: crypto.randomUUID() }
+      document.addEventListener('snz:page', (event) => window.browserProbe.pages.push(event.detail.slug))
+      document.addEventListener('snz:track', (event) => window.browserProbe.tracks.push(event.detail))
+      document.addEventListener('DOMContentLoaded', () => document.documentElement.classList.add('js'))
     })
     await run(page)
     assert.deepEqual(errors, [], 'browser console/uncaught errors')
@@ -288,7 +289,12 @@ export function cases(browser: Browser, url: string) {
       'native navigation and direct directory assets',
       () =>
         inPage(browser, url, async (page) => {
+          const apps: string[] = []
+          page.on('request', (request) => {
+            if (/^\/assets\/js\/app\.[a-f0-9]+\.js$/.test(new URL(request.url()).pathname)) apps.push(request.url())
+          })
           await mounts(page, url, '/docs/')
+          assert.equal(apps.length, 1, 'one app request for the component scripts')
           assert.equal(await page.locator('#intro').evaluate((el) => getComputedStyle(el).minHeight), '1080px')
           const id = await page.evaluate(() => window.browserProbe.id)
           await page.getByRole('link', { name: 'Home', exact: true }).click()
