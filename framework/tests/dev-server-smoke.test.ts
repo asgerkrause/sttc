@@ -59,12 +59,13 @@ async function watchProbe() {
     file,
     `const fs = require('fs')
 const watch = fs.watch
-if (process.env.SLOW_SCAN) {
+if (process.env.SLOW_SCAN || process.env.TRACE_SCANS) {
   const fsp = require('fs/promises')
   const readdir = fsp.readdir
   let scans = 0
   fsp.readdir = async (dir, options) => {
     const entries = await readdir(dir, options)
+    if (dir === process.env.TRACE_SCANS) console.log('[scan]')
     if (dir === process.env.SLOW_SCAN && entries.some((file) => file.name === 'guide.html') && ++scans === 2) {
       // One slow idle read after the rename would defer the next scan for 20 seconds.
       await Bun.sleep(200)
@@ -560,29 +561,52 @@ exit $code
     await waitFor(async () => (await text(`${base}/docs/`)).body.includes('During log events'))
   }, 40_000)
 
-  test('backs off repeated folder changes while keeping the corrective build', async () => {
-    const dir = await makeDevProject()
-    const gate = await tempDir('snz-dev-churn-')
-    await writeFile(
-      join(gate, 'bun'),
-      `#!/bin/sh
+  test.each(['ignored file', 'source edit'])(
+    'keeps the first retry prompt and backs off only on folder churn (%s)',
+    async (change) => {
+      const dir = await makeDevProject()
+      const gate = await tempDir('snz-dev-churn-')
+      await writeFile(
+        join(gate, 'bun'),
+        `#!/bin/sh
 if [ ! -e src/pages/.first ]; then touch src/pages/.first
-elif [ ! -e src/pages/.second ]; then touch src/pages/.second
+elif [ ! -e src/pages/.second ]; then
+  touch src/pages/.second
+  "${process.execPath}" "$@" || exit $?
+  if [ "${change}" = "source edit" ]; then echo '<h1>Saved</h1>' > src/pages/docs.html; fi
+  exit 0
 else touch "${gate}/retry"
 fi
 exec "${process.execPath}" "$@"
 `,
-      { mode: 0o755 },
-    )
-    const dev = spawnDev(dir, {
-      preload: await watchProbe(),
-      env: { DROP_EVENTS: '1', PATH: `${gate}${delimiter}${process.env.PATH}` },
-    })
-    await dev.ready
-    await waitFor(async () => dev.count('built ') === 3)
-    const second = Bun.file(join(dir, 'src/pages/.second')).lastModified
-    expect(Bun.file(join(gate, 'retry')).lastModified - second).toBeGreaterThanOrEqual(1000)
-  }, 40_000)
+        { mode: 0o755 },
+      )
+      const dev = spawnDev(dir, {
+        preload: await watchProbe(),
+        env: {
+          DROP_EVENTS: change === 'ignored file' ? '1' : '',
+          TRACE_SCANS: join(dir, 'src/pages'),
+          PATH: `${gate}${delimiter}${process.env.PATH}`,
+        },
+      })
+      const base = await dev.ready
+      await waitFor(async () => dev.count('built ') === 3)
+      // Count scans before each build so a slow machine cannot fail a wall-clock deadline.
+      const scans = dev
+        .output()
+        .split('built ', 3)
+        .map((part) => part.split('[scan]').length - 1)
+      if (change === 'source edit') {
+        expect(scans).toEqual([1, 1, 1])
+        expect((await text(base + '/docs/')).body).toContain('Saved')
+      } else {
+        expect(scans.slice(0, 2)).toEqual([1, 1])
+        const second = Bun.file(join(dir, 'src/pages/.second')).lastModified
+        expect(Bun.file(join(gate, 'retry')).lastModified - second).toBeGreaterThanOrEqual(1000)
+      }
+    },
+    40_000,
+  )
 
   test('builds a burst of saves together and stays idle without one', async () => {
     const dir = await makeDevProject()
