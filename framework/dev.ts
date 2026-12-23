@@ -1,6 +1,6 @@
 import { lstatSync, readlinkSync, realpathSync, watch } from 'fs'
 import { lstat, readdir, stat } from 'fs/promises'
-import { basename, dirname, join, relative, resolve, sep } from 'path'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'path'
 import { spawn } from 'bun'
 import { loadContentCollections } from './build/content'
 import { findDistFile, requestPath } from './build/dist-file'
@@ -328,7 +328,10 @@ async function fileStamps(dir: string, recursive: boolean, seen = new Set<string
       return file?.isFile() ? [[path, `${file.ino}:${file.ctimeMs}:${file.mtimeMs}:${file.size}`]] : []
     }),
   )
-  return stamps.flat()
+  const files = stamps.flat()
+  // Record a listed external directory as its own target so we never walk its parents.
+  if (files.length && dir !== root && !dir.startsWith(root + sep)) files.push([dir, dir])
+  return files
 }
 
 // A configured folder may not exist yet. Its nearest existing parent can already be a link.
@@ -346,8 +349,18 @@ function folderStamps(files: Map<string, string>, roots: ImageSourceRoot[]) {
   function add(path: string) {
     for (; !folders.has(path) && isSourceFolder(path); path = dirname(path)) folders.add(path)
   }
-  // Directory links carry their target path instead of a numeric file stamp.
-  for (const [file, stamp] of files) add(stamp.startsWith(root + sep) ? file : dirname(file))
+  // For an outside source, stop at the project link instead of walking through its target.
+  function addLink(path: string, target: string) {
+    if (!isSourceFolder(target)) {
+      while (isSourceFolder(path) && resolveNow(dirname(path)) !== dirname(path)) path = dirname(path)
+    }
+    add(path)
+  }
+  for (const [file, stamp] of files) {
+    if (file === stamp) folders.add(file)
+    else if (isAbsolute(stamp)) addLink(file, stamp)
+    else add(dirname(file))
+  }
   for (const { dir } of roots) {
     const target = mediaTarget(dir)
     if (!isSourceFolder(target)) continue
@@ -361,7 +374,9 @@ function folderStamps(files: Map<string, string>, roots: ImageSourceRoot[]) {
       const entry = lstatSync(path)
       stamps.set(path, `${entry.ino}:${entry.ctimeMs}`)
       // Include intermediate links, even when their final target is unchanged.
-      if (entry.isSymbolicLink() && isSourceFolder(resolveNow(path))) add(resolve(dirname(path), readlinkSync(path)))
+      if (entry.isSymbolicLink() && isSourceFolder(path)) {
+        addLink(resolve(dirname(path), readlinkSync(path)), resolveNow(path))
+      }
     } catch {}
   }
   return stamps
@@ -400,6 +415,7 @@ async function sourceFolders(files: Map<string, string>) {
       const media = mediaTarget(dir)
       if (media === real || media.startsWith(real + sep) || real.startsWith(media + sep)) return
     }
+    files.set(path, real)
     return real
   }
   const content = sourceTarget(join(root, 'content'))

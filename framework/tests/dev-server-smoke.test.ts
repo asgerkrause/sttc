@@ -466,23 +466,42 @@ exit $code
     )
   }, 40_000)
 
-  test('rebuilds edits to posts in a linked content collection', async () => {
-    const dir = await makeDevProject()
-    const posts = await tempDir('snz-dev-shared-posts-')
-    await mkdir(join(dir, 'content'))
-    await symlink(posts, join(dir, 'content/posts'), 'dir')
-    await mkdir(join(dir, 'src/templates'))
-    await writeFile(join(dir, 'src/components/Section.html'), '<section>{{slot}}</section>')
-    await writeFile(join(dir, 'src/templates/post.html'), '<h1>{{title}}</h1>{{body}}')
-    const file = join(posts, 'hello.md')
-    const post = '---\ntitle: Hello\ndescription: A post.\ndate: 2026-01-01\n---\n'
-    await writeFile(file, post + 'First version')
-    const dev = spawnDev(dir, { preload: await watchProbe(), env: { DROP_EVENTS: '1' } })
-    const base = await dev.ready
-    expect((await text(`${base}/insights/hello/`)).body).toContain('First version')
-    await writeFile(file, post + 'Next version')
-    await waitFor(async () => (await text(`${base}/insights/hello/index.md`)).body.includes('Next version'))
-  }, 40_000)
+  test.each(['post edits', 'collection link', 'collection target', 'content link'])(
+    'recovers a linked content collection after %s',
+    async (change) => {
+      const dir = await makeDevProject()
+      const library = await tempDir('snz-dev-shared-posts-')
+      const posts = join(library, 'posts')
+      const content = join(dir, 'content')
+      const collection = join(content, 'posts')
+      await mkdir(posts)
+      if (change === 'content link') await symlink(library, content, 'dir')
+      else {
+        await mkdir(content)
+        await symlink(posts, collection, 'dir')
+      }
+      await mkdir(join(dir, 'src/templates'))
+      await writeFile(join(dir, 'src/components/Section.html'), '<section>{{slot}}</section>')
+      await writeFile(join(dir, 'src/templates/post.html'), '<h1>{{title}}</h1>{{body}}')
+      const file = join(posts, 'hello.md')
+      const post = '---\ntitle: Hello\ndescription: A post.\ndate: 2026-01-01\n---\n'
+      await writeFile(file, post + 'First version')
+      if (change !== 'post edits') {
+        const moved = change === 'content link' ? content : change === 'collection link' ? collection : posts
+        const dev = await swapDuringBuild(dir, moved)
+        const base = await dev.ready
+        await waitFor(async () => dev.count('built ') === 2)
+        expect((await text(`${base}/feed.json`)).body).toContain('First version')
+        return
+      }
+      const dev = spawnDev(dir, { preload: await watchProbe(), env: { DROP_EVENTS: '1' } })
+      const base = await dev.ready
+      expect((await text(`${base}/insights/hello/`)).body).toContain('First version')
+      await writeFile(file, post + 'Next version')
+      await waitFor(async () => (await text(`${base}/insights/hello/index.md`)).body.includes('Next version'))
+    },
+    40_000,
+  )
 
   test.each(['src/lib', 'vendor/dist', 'node_modules/pkg/lib', 'packages/lib'])(
     'rebuilds imported modules through %s after a same-size replacement',
@@ -551,6 +570,7 @@ exit $code
     const cache = join(dir, 'node_modules/.cache/sttc')
     // The first build creates the cache alongside an existing dependency.
     await mkdir(join(dir, 'node_modules/pkg/photos'), { recursive: true })
+    await writeFile(join(dir, 'node_modules/pkg/photos/photo.png'), PNG)
     await writeFile(join(dir, '.pages.yml'), 'media:\n  input: node_modules/pkg/photos\n')
     await symlink(cache, join(dir, 'src/cache'), 'dir')
     const dev = spawnDev(dir)
@@ -596,15 +616,42 @@ exit $code
     expect(dev.count('Edits there rebuild on the next scan.')).toBe(1)
   }, 40_000)
 
-  test('restores a linked page directory after an intermediate link moves', async () => {
+  test.each(['intermediate link', 'external target', 'external alias', 'alias directory', 'linked parent'])(
+    'restores a linked page directory after its %s moves',
+    async (part) => {
+      const dir = await makeDevProject()
+      const pages = join(dir, 'src/pages')
+      const internal = part === 'intermediate link'
+      const sources = internal ? dir : await tempDir('snz-dev-library-')
+      const library = join(sources, 'library')
+      await rename(pages, library)
+      const links = join(dir, 'links')
+      const alias = join(links, 'library')
+      if (part === 'linked parent') await symlink(sources, links, 'dir')
+      else {
+        await mkdir(links)
+        await symlink(internal ? '../library' : library, alias, 'dir')
+      }
+      await symlink(alias, pages, 'dir')
+      let moved = alias
+      if (part === 'external target') moved = library
+      if (part === 'alias directory' || part === 'linked parent') moved = links
+      const dev = await swapDuringBuild(dir, moved)
+      const home = await dev.ready
+      await waitFor(async () => (await text(home)).body.includes('Before rebuild'))
+      expect((await text(home)).response.status).toBe(200)
+    },
+    40_000,
+  )
+
+  test('recovers modules nested under a linked directory with no files of its own', async () => {
     const dir = await makeDevProject()
-    const pages = join(dir, 'src/pages')
-    const alias = join(dir, 'links', 'alias')
-    await rename(pages, join(dir, 'library'))
-    await mkdir(join(dir, 'links'))
-    await symlink('../library', alias, 'dir')
-    await symlink(alias, pages, 'dir')
-    const dev = await swapDuringBuild(dir, alias)
+    const library = join(await tempDir('snz-dev-library-'), 'library')
+    await mkdir(join(library, 'nested'), { recursive: true })
+    await writeFile(join(library, 'nested/module.ts'), 'window.fromLibrary = 42')
+    await symlink(library, join(dir, 'src/lib'), 'dir')
+    await writeFile(join(dir, 'src/app.ts'), 'import "./lib/nested/module.ts"')
+    const dev = await swapDuringBuild(dir, library)
     const home = await dev.ready
     await waitFor(async () => (await text(home)).body.includes('Before rebuild'))
     expect((await text(home)).response.status).toBe(200)
