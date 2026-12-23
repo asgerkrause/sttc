@@ -208,12 +208,16 @@ function enrichRouteHead(
 /** Splits the shell inside its empty <main>, where every route body goes. */
 function splitShell(shellHtml: string) {
   let open: HtmlToken | undefined
+  let templates = 0
   for (const token of htmlTokens(shellHtml)) {
     if (token.kind === 'comment') continue
+    // Template content is inert, so a <main> there never shows.
+    if (token.name.toLowerCase() === 'template') templates += token.kind === 'open' ? 1 : -1
+    if (templates > 0) continue
     if (open && token.kind === 'close' && token.name.toLowerCase() === 'main') {
       const inner = shellHtml.slice(open.end, token.index)
       if (!inner.replace(/<!--[\s\S]*?-->/g, '').trim()) {
-        const attrs = open.attrs.replace(/\s+data-route-root(?=\s|$)/, '')
+        const attrs = open.attrs.trim() === 'data-route-root' ? '' : open.attrs
         return { before: `${shellHtml.slice(0, open.index)}<main${attrs}>`, after: shellHtml.slice(token.index) }
       }
     }

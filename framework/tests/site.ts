@@ -6,7 +6,7 @@ import { dirname, join } from 'path'
 import { createBuildContext } from '../build/build-context'
 import { build } from '../build/index'
 
-export type SiteFiles = Record<string, string | Uint8Array>
+type SiteFiles = Record<string, string | Uint8Array>
 
 const MINIMAL = {
   'src/site.json': JSON.stringify({
@@ -35,7 +35,7 @@ const MINIMAL = {
   'src/pages/404.html': '<h1>Not found</h1>\n',
 }
 
-export type Site = {
+type Site = {
   dir: string
   write: (files: SiteFiles) => Promise<void>
   /** Rejects with the BuildError of a failed build. */

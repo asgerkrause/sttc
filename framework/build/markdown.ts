@@ -102,28 +102,33 @@ const HELD_RE = /\0(\d+)\0/g
 
 /** Escapes once. Finished code, links, and images are held aside so emphasis never rewrites their URLs or text. */
 function inline(src: string, opts: MarkdownOptions, fullSource: string): string {
-  const held: string[] = []
-  const hold = (html: string) => `\0${held.push(html) - 1}\0`
-  const restore = (s: string): string => s.replace(HELD_RE, (_, index) => restore(held[Number(index)] ?? ''))
-  const attr = (name: string, value: string | undefined) => (value ? ` ${name}="${value}"` : '')
+  const held: { html: string; source: string }[] = []
+  const hold = (source: string, html: string) => `\0${held.push({ html, source }) - 1}\0`
+  const restore = (s: string, as: 'html' | 'source'): string =>
+    s.replace(HELD_RE, (_, index) => restore(held[Number(index)]?.[as] ?? '', as))
+  // Attribute values are plain text, so anything held inside one goes back to what the author typed.
+  const attr = (name: string, value = '') => ` ${name}="${restore(value, 'source')}"`
 
   const spans = (escaped: string): string =>
     escaped
-      .replace(/`([^`\n]+)`/g, (_, code) => hold(`<code>${code}</code>`))
-      .replace(/!\[([^\]]*)\]\(([^)\s]+)(?:\s+&quot;(.*?)&quot;)?\)/g, (_, alt, url, title, offset) => {
-        assertSafeUrl(url, opts.file, fullSource, offset)
-        return hold(`<img src="${url}" alt="${alt}"${attr('title', title)} loading="lazy">`)
+      .replace(/`([^`\n]+)`/g, (source, code) => hold(source, `<code>${code}</code>`))
+      .replace(/!\[([^\]]*)\]\(([^)\s]+)(?:\s+&quot;(.*?)&quot;)?\)/g, (source, alt, url, title, offset) => {
+        assertSafeUrl(restore(url, 'source'), opts.file, fullSource, offset)
+        return hold(
+          source,
+          `<img${attr('src', url)}${attr('alt', alt)}${title ? attr('title', title) : ''} loading="lazy">`,
+        )
       })
-      .replace(/\[([^\]]+)\]\(([^)\s]+)(?:\s+&quot;(.*?)&quot;)?\)/g, (_, text, url, title, offset) => {
-        assertSafeUrl(url, opts.file, fullSource, offset)
-        return hold(`<a href="${url}"${attr('title', title)}>${spans(text)}</a>`)
+      .replace(/\[([^\]]+)\]\(([^)\s]+)(?:\s+&quot;(.*?)&quot;)?\)/g, (source, text, url, title, offset) => {
+        assertSafeUrl(restore(url, 'source'), opts.file, fullSource, offset)
+        return hold(source, `<a${attr('href', url)}${title ? attr('title', title) : ''}>${spans(text)}</a>`)
       })
       .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
       .replace(/__([^_\n]+)__/g, '<strong>$1</strong>')
       .replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<em>$2</em>')
       .replace(/(^|[^_])_([^_\n]+)_/g, '$1<em>$2</em>')
 
-  return restore(spans(esc(src.replaceAll('\0', '\ufffd'))))
+  return restore(spans(esc(src.replaceAll('\0', '\ufffd'))), 'html')
 }
 
 type Block = {

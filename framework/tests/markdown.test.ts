@@ -28,6 +28,12 @@ const ok = true
     expect(render('![Q&A](/a.png)')).toContain('alt="Q&amp;A"')
   })
 
+  test('titles, alt text, and URLs stay plain text when they hold code or an image', () => {
+    expect(render('[Guide](/g "Try ![a](/i.png)")')).toBe('<p><a href="/g" title="Try ![a](/i.png)">Guide</a></p>')
+    expect(render('![Run `a*b*c`](/x.png "`b`")')).toContain('alt="Run `a*b*c`" title="`b`"')
+    expect(() => render('[x](`javascript:alert`)')).toThrow('Unsafe markdown URL')
+  })
+
   test('emphasis leaves code and URLs alone', () => {
     expect(render('`a*b*c` and [x](/foo_bar_baz)')).toContain('<code>a*b*c</code> and <a href="/foo_bar_baz">x</a>')
     expect(render('[**bold** `a_b_c`](/x)')).toContain('<a href="/x"><strong>bold</strong> <code>a_b_c</code></a>')

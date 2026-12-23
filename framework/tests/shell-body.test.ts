@@ -39,6 +39,9 @@ describe('route body in the shell', () => {
       ['<main>\n  </main>', '<main>'],
       ['<main data-route-root></main>', '<main>'],
       ['<main id="content"><!-- route --></main>', '<main id="content">'],
+      ['<main class="a data-route-root b"></main>', '<main class="a data-route-root b">'],
+      ['<template><main class="t"></main></template><main></main>', '</template><main>'],
+      ['<script src="https://x.test/a.js"></SCRIPT><main></main>', '</SCRIPT><main>'],
     ] as const) {
       await withSite({ 'src/shell.html': shell(main) }, async (site) => {
         await site.build()
@@ -50,7 +53,11 @@ describe('route body in the shell', () => {
   })
 
   test('fails when the shell has no empty <main>', async () => {
-    for (const main of ['<div id="app"></div>', '<main><p>Own content</p></main>']) {
+    for (const main of [
+      '<div id="app"></div>',
+      '<main><p>Own content</p></main>',
+      '<template><main></main></template>',
+    ]) {
       await withSite({ 'src/shell.html': shell(main) }, async (site) => {
         await expect(site.build()).rejects.toMatchObject({
           message: 'The shell has no empty <main> for the route body',

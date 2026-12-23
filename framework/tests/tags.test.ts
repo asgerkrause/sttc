@@ -79,6 +79,14 @@ describe('component tag parser', () => {
     )
   })
 
+  test('closes a script in any letter case and stays fast on unfinished tags', () => {
+    expect(nextComponent('<script src="/a.js"></SCRIPT ><Card />')?.name).toBe('Card')
+    const started = performance.now()
+    for (const tail of ['x'.repeat(50_000), ' a'.repeat(25_000), ' a="b"'.repeat(8_000), '<a'.repeat(5_000)])
+      expect(nextComponent(`<a${tail}`)).toBeNull()
+    expect(performance.now() - started).toBeLessThan(500)
+  })
+
   test('reports tags in order with their attributes', () => {
     const html = `<a href='/x?a>b' data-href="/no" HREF=/two>t</a><!-- <b> --><style>a>b{}</style><br/>`
     const tokens = [...htmlTokens(html)]
