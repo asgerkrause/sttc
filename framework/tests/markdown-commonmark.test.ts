@@ -181,6 +181,7 @@ describe('lists', () => {
   })
 
   test('an HTML tag on its own ends a list', () => {
+    expect(render('Before\n<hr>\nAfter')).toBe('<p>Before</p>\n<hr>\n<p>After</p>')
     expect(render('- a\n<hr>\n\nEnd')).toBe('<ul><li>a</li></ul>\n<hr>\n<p>End</p>')
     expect(render('- a\n<hr />\n- b\n<br>\n\nEnd')).toBe(
       '<ul><li>a</li></ul>\n<hr />\n<ul><li>b</li></ul>\n<br>\n<p>End</p>',

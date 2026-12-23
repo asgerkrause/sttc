@@ -68,7 +68,7 @@ const POSTS_COLLECTION: ContentCollectionConfig = {
 }
 
 const ISO_DATE_RE =
-  /^(\d{4}-\d{2}-\d{2})(?:[T\s]\s*(\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)\s*(?:Z|([+-]\d{2}):?(\d{2})?)?)?$/i
+  /^(\d{4}-\d{2}-\d{2})(?:[T\s]\s*(\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)\s*(?:Z|([+-]\d{2})(?::?(\d{2}))?)?)?$/i
 const ZONE_RE = /(?<![a-z])(?:Z|UTC?|GMT|[ECMP][SD]T)(?![a-z])|:\d{2}(?:\.\d+)?\s*(?:[ap]m\s*)?[+-]\d/i
 
 /** Any date `new Date` reads, as ISO. A written calendar day must exist, and a date without a zone is UTC. */
@@ -78,6 +78,8 @@ export function isoDate(value: string | undefined) {
   const written = text.match(/^\d{4}-\d{2}-\d{2}/)?.[0]
   if (written && toIso(new Date(written))?.slice(0, 10) !== written) return undefined
   const iso = text.match(ISO_DATE_RE)
+  // Not `0001-01-01 UTC`, which `new Date` reads as 2001.
+  if (iso && !iso[2]) return toIso(new Date(text))
   if (iso?.[2]) return toIso(new Date(`${iso[1]}T${iso[2]}${iso[3] ? `${iso[3]}:${iso[4] ?? '00'}` : 'Z'}`))
   // `new Date` skips text in parentheses.
   if (ZONE_RE.test(text.replace(/\(.*?\)/g, ''))) return toIso(new Date(text))
@@ -149,8 +151,9 @@ function mediaRefPattern(text: string, siteUrl?: string) {
   // A `|`, the next link, or a `,` or `;` before a site image ends a URL.
   const urlEnd = String.raw`\||\]\(|!?\[[^\]\n]*\]\(|[,;](?:${own})?${base}/(?:src|assets)/images/`
   const foreign = String.raw`(?!${own})(?:(?<![a-z0-9+.-])[a-z][a-z0-9+.-]*:)?//(?:(?!${urlEnd})(?:[^\s"'<>()]|\([^\s"'<>()]*\)))+`
-  // `photo-<size>.png` is one path, and the `>` of `</src/images/a.png>` ends one.
-  const image = String.raw`(${base})/(?:src|assets)/images/((?:[^\s)<>"'${'`'}]|<[^\s)<>"'${'`'}]*>)+)`
+  // `photo-<size>.png` and `photo(1).png` are one path, and the `>` of `</src/images/a.png>` ends one.
+  const char = String.raw`[^\s)<>"'${'`'}]`
+  const image = String.raw`(${base})/(?:src|assets)/images/((?:\((?:(?!\()${char})*\)|${char}|<${char}*>)+)`
   return new RegExp(String.raw`${foreign}|(?:(?<=${own})|(?<![\w~%./-]))${image}`, 'gi')
 }
 

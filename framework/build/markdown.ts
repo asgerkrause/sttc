@@ -402,6 +402,7 @@ function emphasis(text: string): string {
 /** `spaced` means a blank line comes before the block. */
 type Block = { content: string; paragraph: boolean; spaced: boolean }
 
+const HTML_HR_RE = /^<hr\s*\/?>\s*$/i
 const HR_RE = /^(?:[-*_]{3,}|<hr\s*\/?>)\s*$/i
 // Deeper indentation is text, for the closing line too.
 const FENCE_RE = /^ {0,3}(`{3,})([^`]*)$/
@@ -512,7 +513,13 @@ function closesTags(text: string, open: string[]) {
 /** Whether line `i` ends the paragraph above it. `open` names the component tags still open there. */
 function interruptsParagraph(lines: string[], i: number, open: string[]) {
   const line = (lines[i] ?? '').replace(/^ {1,3}(?=\S)/, '')
-  if (/^(?:#{1,6}\s|>)/.test(line) || FENCE_RE.test(line) || LIST_ITEM_RE.test(line) || isTableStart(lines, i))
+  if (
+    /^(?:#{1,6}\s|>)/.test(line) ||
+    HTML_HR_RE.test(line) ||
+    FENCE_RE.test(line) ||
+    LIST_ITEM_RE.test(line) ||
+    isTableStart(lines, i)
+  )
     return true
   const [tag, close] = line.match(/^<(?:\/([A-Z][A-Za-z0-9]*)\s*>|[A-Z])/) ?? []
   if (close) return open.includes(close)

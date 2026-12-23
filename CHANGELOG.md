@@ -37,9 +37,9 @@
 - Keep ordered list numbers, and support nested lists, wrapped items, and code inside items.
 - Start a new list when the bullet marker changes.
 - Pass components through when they sit on adjacent lines, come before text, or have `>` in an attribute, and render complete components inside list items.
-- Render `<hr>` on its own line as a rule when text or a list follows it directly.
+- Render `<hr>` on its own line as a rule when text or a list stands directly before or after it.
 - Print a closing component tag with no open tag as text instead of publishing a stray tag.
-- Keep parentheses in markdown URLs, accept image paths in `<...>`, and render bare `<sup>`, `<sub>`, `<kbd>`, `<mark>`, and `<br>` inside text.
+- Keep parentheses in markdown URLs and in image file names such as `photo(1).png`, accept image paths in `<...>`, and render bare `<sup>`, `<sub>`, `<kbd>`, `<mark>`, and `<br>` inside text.
 - Stop rejecting code samples and comparisons such as `x < input` as unsafe HTML.
 - Name the right line in unsafe markdown errors, and show image paths there as written.
 - Leave out the `id` on headings that have no Latin letters or digits. Two of them failed the build.
@@ -68,7 +68,7 @@
 - Give authors with non-Latin names their own identity in structured data.
 - Accept a full schema.org URL for product availability.
 - Keep indentation in code blocks in the Markdown files.
-- Keep words apart at line breaks, indent nested lists, and keep headings and table rows on one line in the Markdown files.
+- Keep words apart at line breaks and between blocks, such as a heading and a paragraph in one list item, indent nested lists, and keep headings and table rows on one line in the Markdown files.
 - Read image and link attributes correctly in the Markdown files when they contain an apostrophe or sit beside a data attribute.
 - Keep list items, table cells, and definitions without end tags in the Markdown files.
 - Build a page named home.html at /home/.
@@ -89,6 +89,7 @@
 - Read CSS strings, comments, and unquoted `url()` values correctly.
 - Apply the `media` attribute of component and route `<style>` blocks.
 - Ignore scripts, styles, and data blocks inside HTML comments.
+- Accept a space in a closing tag, such as `</style >` and `</script >`.
 - Leave data scripts such as `speculationrules`, `importmap`, `application/json`, and `text/plain` for consent tools in the page instead of compiling them. In a route they may also stand before its own scripts and its `<head>`.
 - Keep blank lines in `<pre>` and line breaks in script template literals as written.
 - Keep names in `src/app.ts` separate from shell, component, and route scripts.
