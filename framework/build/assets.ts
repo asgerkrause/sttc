@@ -18,7 +18,7 @@ import {
 export async function copyTree(
   srcDir: string,
   destDir: string,
-  skip: (relPath: string) => boolean = () => false,
+  skipFile: (relPath: string) => boolean = () => false,
   baseRel = '',
 ) {
   let entries
@@ -31,12 +31,11 @@ export async function copyTree(
   for (const entry of entries) {
     if (entry.name === '.DS_Store' || entry.name === '.gitkeep') continue
     const relPath = baseRel ? join(baseRel, entry.name) : entry.name
-    if (skip(relPath)) continue
     const srcPath = join(srcDir, entry.name)
     const destPath = join(destDir, entry.name)
     if (entry.isDirectory()) {
-      await copyTree(srcPath, destPath, skip, relPath)
-    } else if (entry.isFile()) {
+      await copyTree(srcPath, destPath, skipFile, relPath)
+    } else if (entry.isFile() && !skipFile(relPath)) {
       const srcStat = await stat(srcPath).catch(() => null)
       const destStat = await stat(destPath).catch(() => null)
       if (srcStat && destStat && destStat.mtimeMs >= srcStat.mtimeMs && destStat.size === srcStat.size) {
@@ -86,6 +85,7 @@ export async function copyAssetsTo(
   const imagesDist = join(assetsDist, 'images')
   await mkdir(imagesDist, { recursive: true })
   await copyTree(sourceImagesDir(projectRoot), imagesDist, (name) => !name.endsWith('.svg'))
+  await pruneEmptyDirs(imagesDist)
   await copyTree(sourceVideosDir(projectRoot), join(assetsDist, 'videos'))
   await copyTree(sourceFilesDir(projectRoot), join(assetsDist, 'files'))
   return hasGlobalStyles

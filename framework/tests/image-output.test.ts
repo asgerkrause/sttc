@@ -1,0 +1,173 @@
+import { describe, expect, test } from 'bun:test'
+import { readdir, rm } from 'fs/promises'
+import { join } from 'path'
+import { crc32, deflateSync } from 'zlib'
+import { withSite, type Site } from './site'
+
+const IMAGE = '<figure>{{imgMain}}</figure>'
+const RED = [255, 0, 0]
+const BLUE = [0, 0, 255]
+
+/** A one-color PNG. */
+function png(color: number[], width = 1000, height = 500) {
+  const chunk = (type: string, data: Uint8Array) => {
+    const body = Buffer.concat([Buffer.from(type), data])
+    const out = Buffer.alloc(body.length + 8)
+    out.writeUInt32BE(data.length)
+    body.copy(out, 4)
+    out.writeUInt32BE(crc32(body), body.length + 4)
+    return out
+  }
+  const header = Buffer.alloc(13)
+  header.writeUInt32BE(width)
+  header.writeUInt32BE(height, 4)
+  header.set([8, 2], 8)
+  const row = Buffer.from([0, ...Array.from({ length: width }, () => color).flat()])
+  return Buffer.concat([
+    Buffer.from('\x89PNG\r\n\x1a\n', 'latin1'),
+    chunk('IHDR', header),
+    chunk('IDAT', deflateSync(Buffer.concat(Array.from({ length: height }, () => row)))),
+    chunk('IEND', Buffer.alloc(0)),
+  ])
+}
+
+/** Hash of every encoded image by its path under /assets/. */
+async function images(site: Site) {
+  const out: Record<string, string> = {}
+  const assets = join(site.dir, 'dist', 'assets')
+  for (const file of await readdir(assets, { recursive: true })) {
+    if (/\.(webp|png)$/.test(file)) out[file] = Bun.hash(await Bun.file(join(assets, file)).bytes()).toString()
+  }
+  return out
+}
+
+async function longEdge(site: Site, file: string) {
+  return (await new Bun.Image(await Bun.file(join(site.dir, 'dist', 'assets', 'images', file)).bytes()).metadata())
+    .width
+}
+
+describe('image encode plan', () => {
+  test('reads max and quality from pages, components, and content templates', async () => {
+    await withSite(
+      {
+        'src/images/hero.png': png(RED, 1700, 20),
+        'src/images/card.png': png(RED, 1700, 20),
+        'src/images/post.png': png(RED, 1700, 20),
+        'src/components/Image.html': IMAGE,
+        'src/components/Section.html': '<section id="{{id}}">{{slot}}</section>',
+        'src/components/Card.html': '<div><Image src="card" alt="Card" max="800" /></div>',
+        'src/components/Unused.html': '<div><Image src="hero" alt="Hero" max="1650" /></div>',
+        'src/pages/index.html':
+          '<h1>Home</h1><!-- <Image src="hero" alt="" max="1690" /> --><Image src="hero" alt="Hero" max="1600" quality="82" /><Card />',
+        'src/templates/post.html': '<h1>{{title}}</h1><Image src="post" alt="Post" max="1500" />{{body}}',
+        'content/posts/a.md': '---\ntitle: A\ndescription: First post.\ndate: 2026-01-01\n---\nText\n',
+      },
+      async (site) => {
+        await site.build()
+        expect(await longEdge(site, 'hero.webp')).toBe(1650)
+        expect(await longEdge(site, 'card.webp')).toBe(800)
+        expect(await longEdge(site, 'post.webp')).toBe(1500)
+      },
+    )
+  })
+
+  test('still refuses a forwarded max', async () => {
+    await withSite(
+      {
+        'src/images/hero.png': png(RED, 1700, 20),
+        'src/components/Image.html': IMAGE,
+        'src/components/Card.html': '<div><Image src="hero" alt="Card" max="{{size}}" /></div>',
+        'src/pages/index.html': '<h1>Home</h1><Card size="800" />',
+      },
+      async (site) => {
+        const error = await site.build().catch((err: unknown) => err)
+        expect(String(error)).toContain('Image "hero" has dynamic max or quality')
+      },
+    )
+  })
+})
+
+describe('image cache', () => {
+  test('a failed build never leaves a stale image behind', async () => {
+    const page = '<h1>Home</h1><Image src="hero" alt="Hero" />'
+    await withSite(
+      {
+        'src/images/hero.png': png(RED),
+        'src/images/og.png': png(RED, 1200, 630),
+        'src/components/Image.html': IMAGE,
+        'src/pages/index.html': page,
+      },
+      async (site) => {
+        await site.build()
+        const red = await images(site)
+        await site.write({
+          'src/images/hero.png': png(BLUE),
+          'src/images/og.png': png(BLUE, 1200, 630),
+          'src/pages/index.html': `${page}<a href="/gone/">Gone</a>`,
+        })
+        await expect(site.build()).rejects.toThrow()
+        expect(await images(site)).toEqual(red)
+        await site.write({ 'src/pages/index.html': page })
+        await site.build()
+        const repaired = await images(site)
+
+        await rm(join(site.dir, 'dist'), { recursive: true })
+        await rm(join(site.dir, 'node_modules'), { recursive: true })
+        await site.build()
+        expect(repaired).toEqual(await images(site))
+        expect(Object.keys(repaired)).toHaveLength(6)
+        for (const [file, hash] of Object.entries(repaired)) expect(hash).not.toBe(red[file])
+      },
+    )
+  })
+
+  test('a variant never takes the file name of another master', async () => {
+    const page = '<h1>Home</h1><Image src="hero" alt="Hero" />'
+    const blue = png(BLUE)
+    await withSite(
+      { 'src/images/hero.png': png(RED), 'src/components/Image.html': IMAGE, 'src/pages/index.html': page },
+      async (site) => {
+        await site.build()
+        const alone = await images(site)
+        expect(await site.dist('index.html')).toContain('/assets/images/hero-640.webp 640w')
+
+        // The cached hero-640.webp of hero now belongs to a master.
+        await site.write({
+          'src/images/hero-640.png': blue,
+          'src/pages/index.html': `${page}<Image src="hero-640" alt="Detail" />`,
+        })
+        await site.build()
+        const both = await images(site)
+        expect(await site.dist('index.html')).toContain('/assets/images/hero-640w.webp 640w')
+        expect(both['images/hero-640w.webp']).toBe(alone['images/hero-640.webp'])
+        expect(both['images/hero-640.webp']).not.toBe(alone['images/hero-640.webp'])
+        expect(both['images/hero-640.webp']).toBe(both['images/hero-640-1000.webp'])
+        await site.build()
+        expect(await images(site)).toEqual(both)
+
+        await rm(join(site.dir, 'src', 'images', 'hero-640.png'))
+        await site.write({ 'src/pages/index.html': page })
+        await site.build()
+        expect(await images(site)).toEqual(alone)
+      },
+    )
+  })
+})
+
+test('copies SVGs from subfolders of src/images and leaves no empty folder', async () => {
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg"></svg>'
+  await withSite(
+    {
+      'src/images/icons/a.svg': svg,
+      'src/images/photos/hero.png': png(RED, 20, 10),
+      'src/pages/index.html': '<h1>Home</h1><img src="/assets/images/icons/a.svg" alt="">',
+    },
+    async (site) => {
+      await site.build()
+      await site.build()
+      expect(await site.dist('assets/images/icons/a.svg')).toBe(svg)
+      const entries = await readdir(join(site.dir, 'dist', 'assets', 'images'), { withFileTypes: true })
+      expect(entries.filter((entry) => entry.isDirectory()).map((entry) => entry.name)).toEqual(['icons'])
+    },
+  )
+})

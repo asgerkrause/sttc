@@ -93,8 +93,14 @@ function assertImageEncodePlan(
   }
 
   for (const [name, options] of concrete) {
-    const encoded = planned[name] ?? { max: DEFAULT_IMAGE_MAX, quality: DEFAULT_IMAGE_QUALITY }
-    if (encoded.max === options.max && encoded.quality === options.quality) continue
+    const encoded = planned[name]
+    // The plan also counts tags that no built route renders, so it may exceed what was composed.
+    if (
+      encoded
+        ? encoded.max >= options.max && encoded.quality >= options.quality
+        : options.max === DEFAULT_IMAGE_MAX && options.quality === DEFAULT_IMAGE_QUALITY
+    )
+      continue
     // lazy: forwarded encode controls fail instead of silently producing the wrong asset.
     // Ceiling: max/quality must be statically visible. Upgrade when image planning moves after composition.
     throw new BuildError(`Image "${name}" has dynamic max or quality that cannot be planned before encoding`, {
