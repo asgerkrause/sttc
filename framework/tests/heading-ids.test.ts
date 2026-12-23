@@ -20,6 +20,11 @@ describe('ensureHeadingIds', () => {
     )
   })
 
+  test('terminates when a page holds several scripts', () => {
+    const html = '<script>1</script><script>2</script>'
+    expect(ensureHeadingIds(`${html}<h2>Hello</h2>`, 'src/pages/index.html')).toBe(`${html}<h2 id="hello">Hello</h2>`)
+  })
+
   test('throws BuildError on collision', () => {
     try {
       ensureHeadingIds('<h2>Hello</h2><h2>Hello</h2>', 'src/pages/about.html')
@@ -40,6 +45,27 @@ describe('ensureHeadingIds', () => {
   test('leaves empty/unslugable headings unchanged', () => {
     const html = '<h2></h2><h3>!!!</h3><h4>&amp;</h4>'
     expect(ensureHeadingIds(html, 'src/pages/index.html')).toBe(html)
+  })
+
+  test('ignores commented headings and comment text', () => {
+    const html = '<!-- <h2>Team</h2> --><h2>Team<!-- <b>x</b> --></h2>'
+    expect(ensureHeadingIds(html, 'src/pages/index.html')).toBe(html.replace('--><h2>', '--><h2 id="team">'))
+  })
+
+  test('leaves script and style text out of a heading id', () => {
+    expect(
+      ensureHeadingIds('<h2>Hi<script>track()</script><style>h2{top:0}</style> there</h2>', 'test.html'),
+    ).toContain('<h2 id="hi-there">')
+  })
+
+  test('reads an id only from the id attribute', () => {
+    const page = 'src/pages/index.html'
+    expect(ensureHeadingIds('<h2 title="Your id=42">Team</h2>', page)).toBe(
+      '<h2 title="Your id=42" id="team">Team</h2>',
+    )
+    expect(ensureHeadingIds('<h2 title="a > b">Team</h2>', page)).toBe('<h2 title="a > b" id="team">Team</h2>')
+    const kept = `<h2 id='one'>Team</h2><h2 id=two>Team</h2><h2 id="">A</h2><h2 id="">B</h2>`
+    expect(ensureHeadingIds(kept, page)).toBe(kept)
   })
 
   test('does not rewrite headings inside svg/script', () => {

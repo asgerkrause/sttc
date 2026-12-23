@@ -98,28 +98,78 @@ function assertNoUnsafeHtml(src: string, opts: MarkdownOptions) {
   }
 }
 
+const HELD_RE = /\0(\d+)\0/g
+const INLINE_RE = /`([^`\n]+)`|!?\[|\]/g
+// The target may stand in `<...>`. A double-quoted title may hold quotes, but no parenthesis after one, so it never
+// runs into the next link.
+const LINK_TAIL_RE =
+  /\(\s*(?:&lt;((?:(?!&[lg]t;)[^\n])+)&gt;|(?!&lt;)([^)\s]+))(?:\s+(?:&quot;((?:(?!&quot;).)*(?:&quot;(?:(?!&quot;)[^()\n])*)*)&quot;|'([^'\n]*)'|\(([^()\n]*)\)))?\s*\)/y
+
+/**
+ * Escapes once and reads left to right, so nothing inside code, a URL, or a title is read as markup. Finished
+ * code, links, and images are held aside, so emphasis never rewrites them.
+ */
 function inline(src: string, opts: MarkdownOptions, fullSource: string): string {
-  let s = esc(src)
+  const text = esc(src.replaceAll('\0', '\ufffd'))
+  const held: string[] = []
+  const hold = (html: string) => `\0${held.push(html) - 1}\0`
+  const restore = (s: string): string => s.replace(HELD_RE, (_, index) => restore(held[Number(index)] ?? ''))
+  const parts: string[] = []
+  const openers: { part: number; index: number; image: boolean; active: boolean }[] = []
+  let cursor = 0
 
-  s = s.replace(/`([^`\n]+)`/g, (_, code) => `<code>${esc(code)}</code>`)
+  INLINE_RE.lastIndex = 0
+  for (let m = INLINE_RE.exec(text); m; m = INLINE_RE.exec(text)) {
+    const [mark, code] = m
+    parts.push(text.slice(cursor, m.index))
+    cursor = m.index + mark.length
+    if (code) {
+      parts.push(hold(`<code>${code}</code>`))
+      continue
+    }
+    if (mark.endsWith('[')) {
+      openers.push({ part: parts.push(mark), index: m.index, image: mark === '![', active: true })
+      continue
+    }
+    const opener = openers.pop()
+    const label = opener && text.slice(opener.index + (opener.image ? 2 : 1), m.index)
+    LINK_TAIL_RE.lastIndex = cursor
+    const tail = opener?.active && (label || opener.image) ? LINK_TAIL_RE.exec(text) : null
+    const [whole = '', angled, plain = '', ...titles] = tail ?? []
+    const url = angled?.replaceAll(' ', '%20') ?? plain
+    // Text such as `list[0](call(a, "b"))` only looks like a link, so anything but `[label](url)` needs a safe URL.
+    const simple = whole === `(${plain})` && !label?.includes(']')
+    if (!opener || !tail || (!simple && !isSafeUrl(url))) {
+      parts.push(mark)
+      continue
+    }
+    const title = titles.find(Boolean)
+    INLINE_RE.lastIndex = cursor += whole.length
+    assertSafeUrl(url, opts.file, fullSource, opener.index)
+    const inner = parts
+      .splice(opener.part - 1)
+      .slice(1)
+      .join('')
+    const titleAttr = title ? ` title="${title}"` : ''
+    if (opener.image) {
+      parts.push(hold(`<img src="${url}" alt="${label}"${titleAttr} loading="lazy">`))
+      continue
+    }
+    parts.push(hold(`<a href="${url}"${titleAttr}>${emphasis(inner)}</a>`))
+    // A link holds no other link, so brackets still open around it are text.
+    for (let i = openers.length - 1; i >= 0 && openers[i]?.active; i--) {
+      if (!openers[i].image) openers[i].active = false
+    }
+  }
+  return restore(emphasis(parts.join('') + text.slice(cursor)))
+}
 
-  s = s.replace(/!\[([^\]]*)\]\(([^)\s]+)(?:\s+"([^"]*)")?\)/g, (match, alt, url, title, offset) => {
-    assertSafeUrl(url, opts.file, fullSource, offset)
-    const t = title ? ` title="${esc(title)}"` : ''
-    return `<img src="${esc(url)}" alt="${esc(alt)}"${t} loading="lazy">`
-  })
-
-  s = s.replace(/\[([^\]]+)\]\(([^)\s]+)(?:\s+"([^"]*)")?\)/g, (match, text, url, title, offset) => {
-    assertSafeUrl(url, opts.file, fullSource, offset)
-    const t = title ? ` title="${esc(title)}"` : ''
-    return `<a href="${esc(url)}"${t}>${inline(text, opts, fullSource)}</a>`
-  })
-
-  s = s.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
-  s = s.replace(/__([^_\n]+)__/g, '<strong>$1</strong>')
-  s = s.replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<em>$2</em>')
-  s = s.replace(/(^|[^_])_([^_\n]+)_/g, '$1<em>$2</em>')
-  return s
+function emphasis(text: string) {
+  return text
+    .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
+    .replace(/__([^_\n]+)__/g, '<strong>$1</strong>')
+    .replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<em>$2</em>')
+    .replace(/(^|[^_])_([^_\n]+)_/g, '$1<em>$2</em>')
 }
 
 type Block = {

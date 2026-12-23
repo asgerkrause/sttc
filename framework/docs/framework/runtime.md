@@ -9,6 +9,8 @@ Two pieces of the shell make that feel fast:
 
 Both are project source. Edit or delete them without touching the renderer.
 
+The build puts each route body in the shell's empty `<main>`. It may have attributes such as `id`, but no content of its own; a shell without one fails the build.
+
 ## Page runtime
 
 The build ships `framework/runtime/router.js` as a hashed `/assets/js/router.[hash].js`. It mounts component lifecycle scripts, reports the page, tracks events, watches visibility and active media, and handles native disclosures. Starter sites include `src/snz.d.ts` with its types.

@@ -66,7 +66,7 @@ export function extractShellHeadScripts(raw: string): ShellHeadScripts {
 
   const headInner = headMatch[1]
   const { html: cleanedHead, scripts } = extractInlineScripts(headInner)
-  const html = raw.replace(headMatch[0], `<head>\n${cleanedHead}\n</head>`)
+  const html = raw.replace(headMatch[0], () => `<head>\n${cleanedHead}\n</head>`)
   const blocks = scripts.map((code) => ({ label: 'shell', code, file: 'src/shell.html' }))
   return { html, blocks }
 }

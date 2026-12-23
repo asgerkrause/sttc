@@ -48,6 +48,57 @@ describe('engine correctness', () => {
     expect(html).not.toMatch(/<slot\b/)
   })
 
+  test('style attributes keep semicolons inside entities and url()', async () => {
+    const style = 'font-family: &quot;A B&quot;, serif; background: url(data:image/png;base64,AA==)'
+    const box = createComposer(new Map([['Box', '<div style="{{css}}">{{slot}}</div>']]), new Map(), () => ({}))
+    const html = await box.prepareRouteSource(`<Box css="${style}">x</Box>`, {
+      slug: 'page',
+      fileHint: 'src/pages/page.html',
+    })
+    expect(html).toContain(`style="${style}"`)
+  })
+
+  test('style attributes keep their usual spacing and quoted semicolons', async () => {
+    const box = createComposer(new Map([['Box', '<p style="{{css}}">Hi</p>']]), new Map(), () => ({}))
+    for (const [css, out] of [
+      ['color:red;margin:0;', 'color:red; margin:0'],
+      ["content:'a;b'; color:red", 'content:&#39;a;b&#39;; color:red'],
+    ]) {
+      const html = await box.prepareRouteSource(`<Box css="${css}" />`, { slug: 'page', fileHint: 'page.html' })
+      expect(html).toContain(`style="${out}"`)
+    }
+    const quoted = createComposer(
+      new Map([['Box', `<p style="--a: 'x;y';color: {{c}}">Hi</p>`]]),
+      new Map(),
+      () => ({}),
+    )
+    expect(await quoted.prepareRouteSource('<Box />', { slug: 'page', fileHint: 'page.html' })).toContain(
+      `style="--a: 'x;y'"`,
+    )
+  })
+
+  test('an unset optional value drops only its own declaration', async () => {
+    for (const value of [
+      "url('banner(2).png')",
+      "'It\\'s (1); done'",
+      '&quot;It&#39;s;&quot;',
+      "url('data:image/svg+xml;utf8,%3Csvg fill=rgb(1,2,3)%3E')",
+      'url(data:image/png;base64,AA==)',
+      'var(--x, (a;b))',
+      '&#039;(&#039;',
+      'R\\&D_Sans',
+      'R\\&amp;Roll',
+      'var(--x, (a;b)&#41;',
+      'url(a;b&rpar;',
+    ]) {
+      const css = `--a: ${value}; color:{{color}}; font-family:'Inter'`
+      const box = createComposer(new Map([['Box', `<p style="${css}">Hi</p>`]]), new Map(), () => ({}))
+      expect(await box.prepareRouteSource('<Box />', { slug: 'page', fileHint: 'page.html' })).toContain(
+        `<p style="--a: ${value}; font-family:'Inter'">Hi</p>`,
+      )
+    }
+  })
+
   test('route error lines count the stripped <head> wrapper', async () => {
     const err = await catchBuildError(
       composer().prepareRouteSource('<head><SEO title="x" /></head>\n\n<Faqq />', {

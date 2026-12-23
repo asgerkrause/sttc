@@ -5,7 +5,7 @@ import { absoluteUrl, buildSchemaGraph, type SiteConfig } from './seo'
 import { loadSiteConfig as readSiteConfig } from './site-config'
 import { buildYear } from './source-files'
 import { publicMarkdownPathFromSlug, routeJsonPathFromSlug, slugFromPath } from '../runtime/lib/paths.js'
-import { nextComponent, pairedClose, parseAttrs, type ComponentMatch } from './tags'
+import { components, pairedClose, parseAttrs, type ComponentMatch } from './tags'
 import { decodeEntities, escapeHtml } from './html'
 import { html as safeHtml, renderPlaceholders, renderTemplate, type TemplateContext } from './template-directives'
 import { ensureHeadingIds } from './heading-ids'
@@ -14,6 +14,9 @@ const HEAD_WRAPPER_RE = /^<head[^>]*>([\s\S]*?)<\/head>\s*/i
 const SLOT_NAMED_RE = /\{\{slot:([\w-]+)\}\}/g
 const NAMED_SLOT_OPEN_RE = /<slot\s+name=["']([\w-]+)["']\s*(\/?)>/gi
 const SEO_RE = /<SEO((?:\s+(?:[\w-]+(?:="[^"]*")?))*)\s*\/>/i
+// CSS strings, unquoted url(...), and comments are one token. `\0` fills the place of a decoded entity.
+const STYLE_TOKEN_RE =
+  /\\[^]|"(?:\\[^]|[^"\\])*"|'(?:\\[^]|[^'\\])*'|\/\*[^]*?(?:\*\/|$)|url\((?![\s\0]*["'])(?:\\[^]|[^)\\])*(?:\)|$)|;\0*|[()[\]{}]/gi
 const SEO_ATTRS = new Set(['title', 'description', 'image', 'ogImage', 'path', 'unlisted'])
 
 export type SchemaAttr = {
@@ -82,12 +85,35 @@ export function createComposer(
       .join(' ')
   }
 
+  /** Drops declarations with an unresolved placeholder. A `;` in a string, brackets, or an entity does not end one. */
   function cleanStyleAttr(value: string) {
-    return value
-      .split(';')
-      .map((decl) => decl.trim())
-      .filter((decl) => decl && !UNRESOLVED_PLACEHOLDER_RE.test(decl))
-      .join('; ')
+    // Decoded at the same length, so a position in `css` is a position in `value`.
+    const css = value.replace(/&#?\w+;/g, (entity) => {
+      const text = decodeEntities(entity)
+      // `&bogus;` and `&ampx;` keep a `;` of their own.
+      return text.length > 2 ? entity : text.padEnd(entity.length, '\0')
+    })
+    let out = ''
+    let separator = ''
+    let start = 0
+    let depth = 0
+    const add = (end: number, next: string) => {
+      const decl = value.slice(start, end).trim()
+      if (!decl || UNRESOLVED_PLACEHOLDER_RE.test(decl)) return
+      out += out ? `${separator} ${decl}` : decl
+      separator = next
+    }
+    for (const { 0: token, index } of css.matchAll(STYLE_TOKEN_RE)) {
+      if (/^[([{]$/.test(token)) depth++
+      else if (/^[)\]}]$/.test(token)) depth = Math.max(0, depth - 1)
+      else if (token.startsWith(';') && depth === 0) {
+        const end = index + token.length
+        add(index, value.slice(index, end))
+        start = end
+      }
+    }
+    add(value.length, '')
+    return out
   }
 
   function pruneOptionalPlaceholders(html: string) {
@@ -355,21 +381,18 @@ export function createComposer(
   }
 
   async function compose(html: string, fileHint: string): Promise<string> {
-    let out = html
+    let out = ''
     let cursor = 0
     let guard = 0
-    while (true) {
-      if (guard++ > 1024) {
+    // expandOne resolves the components inside each fragment, so only the source is scanned here.
+    for (const m of components(html, fileHint)) {
+      if (guard++ >= 1024) {
         throw new BuildError('Component expansion exceeded 1024 iterations (cycle?)', { file: fileHint })
       }
-      const m = nextComponent(out, cursor, fileHint)
-      if (!m) return out
-      const fragment = await expandOne(m, fileHint, out)
-      out = out.slice(0, m.index) + fragment + out.slice(m.index + m.full.length)
-      // expandOne recursively resolves components introduced by this fragment, so resume after it
-      // instead of rescanning the already-rendered prefix for every sibling component.
-      cursor = m.index + fragment.length
+      out += html.slice(cursor, m.index) + (await expandOne(m, fileHint, html))
+      cursor = m.index + m.full.length
     }
+    return out + html.slice(cursor)
   }
 
   /**
