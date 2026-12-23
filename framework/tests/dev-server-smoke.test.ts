@@ -531,6 +531,8 @@ exit $code
     // Redirected dev output in the project root must not count as a change.
     await writeFile(join(dir, 'dev.log'), dev.output())
     await writeFile(join(cache, 'image.json'), '{}')
+    await writeFile(join(dir, 'src/.draft'), '')
+    await symlink(join(dir, 'dist'), join(dir, 'src/current'), 'dir')
     await untilQuiet(dev)
     expect(dev.count('built ')).toBe(1)
 
@@ -566,15 +568,17 @@ exit $code
     expect(dev.count('Edits there rebuild on the next scan.')).toBe(1)
   }, 40_000)
 
-  test.each(['present', 'missing'])(
+  test.each(['present', 'linked', 'missing'])(
     'restores a media folder that was %s before the failed build',
     async (state) => {
       const dir = await makeDevProject()
       const uploads = join(dir, 'assets', 'uploads')
       const photos = join(uploads, 'photos')
-      await mkdir(state === 'present' ? photos : join(dir, 'assets'), { recursive: true })
-      if (state === 'present') await writeFile(join(photos, 'two.png'), PNG)
-      await writeFile(join(dir, '.pages.yml'), 'media:\n  input: assets/uploads/photos\n')
+      const missing = state === 'missing'
+      await mkdir(missing ? join(dir, 'assets') : photos, { recursive: true })
+      if (!missing) await writeFile(join(photos, 'two.png'), PNG)
+      if (state === 'linked') await symlink(photos, join(dir, 'src/images'), 'dir')
+      else await writeFile(join(dir, '.pages.yml'), 'media:\n  input: assets/uploads/photos\n')
       const gate = await tempDir('snz-dev-swap-')
       await mkdir(join(gate, 'photos'))
       await writeFile(
@@ -599,7 +603,7 @@ exit $code
       const home = await dev.ready
       await waitFor(async () => dev.output().includes('Image source root escapes the project'))
       await waitFor(async () => (await text(home)).response.status === 200)
-      expect((await fetch(`${home}/assets/images/two.webp`)).status).toBe(state === 'present' ? 200 : 404)
+      expect((await fetch(`${home}/assets/images/two.webp`)).status).toBe(missing ? 404 : 200)
     },
     40_000,
   )

@@ -4,7 +4,7 @@ import { basename, dirname, join, relative, sep } from 'path'
 import { spawn } from 'bun'
 import { loadContentCollections } from './build/content'
 import { findDistFile, requestPath } from './build/dist-file'
-import { configuredImageRoots } from './build/images'
+import { configuredImageRoots, type ImageSourceRoot } from './build/images'
 import { isAssetPath } from './runtime/lib/paths.js'
 
 const packageRoot = import.meta.dir
@@ -62,12 +62,14 @@ async function check() {
   checking = true
   changedWhileChecking = false
   const started = performance.now()
-  const files = await scanSources()
+  const { files, roots } = await scanSources()
   const scanMs = performance.now() - started
   const changed = !Bun.deepEquals(files, builtFrom)
   if (changed) {
     builtFrom = files
+    const media = await mediaStamps(roots)
     await runBuild()
+    if (!Bun.deepEquals(media, await mediaStamps(roots))) builtFrom.clear()
   }
   checking = false
   // Target 1% idle work on large sites without letting one slow scan hide an edit for minutes.
@@ -338,6 +340,23 @@ function mediaTarget(path: string) {
   return path
 }
 
+// A media folder can move away and back during one build. Ignore unrelated directory changes between builds.
+async function mediaStamps(roots: ImageSourceRoot[]) {
+  const stamps = new Map<string, string>()
+  for (const { dir } of roots) {
+    const target = mediaTarget(dir)
+    if (!isSourceFolder(dir) || !isSourceFolder(target)) continue
+    for (const start of new Set([dir, target])) {
+      for (let path = start; path.startsWith(root + sep); path = dirname(path)) {
+        if (stamps.has(path)) break
+        const entry = await lstat(path).catch(() => null)
+        if (entry) stamps.set(path, `${entry.ino}:${entry.ctimeMs}`)
+      }
+    }
+  }
+  return stamps
+}
+
 /** Only ordinary sources can point outside the project. */
 async function sourceFolders(files: Map<string, string>) {
   const roots = await configuredImageRoots(root).catch((error: unknown) => {
@@ -353,13 +372,7 @@ async function sourceFolders(files: Map<string, string>) {
     const real = resolveNow(dir)
     // Moving an empty directory back inside the project must clear the build error.
     files.set(label, real)
-    if (!isSourceFolder(real || mediaTarget(dir))) continue
-    // A folder or its parent can move away and back during one build, leaving every file stamp unchanged.
-    for (let path = dir; path.startsWith(root + sep); path = dirname(path)) {
-      const entry = await lstat(path).catch(() => null)
-      if (entry) files.set(path + sep, `${entry.ino}:${entry.ctimeMs}`)
-    }
-    if (!real) continue
+    if (!isSourceFolder(real)) continue
     if (label.split('/').some((part) => part.startsWith('.'))) {
       for (const [file, stamp] of await fileStamps(real, true)) files.set(file, stamp)
     } else dirs.add(real)
@@ -393,12 +406,12 @@ async function sourceFolders(files: Map<string, string>) {
     const real = sourceTarget(dir)
     if (real && real !== dir) for (const [file, stamp] of await fileStamps(real, false)) files.set(file, stamp)
   }
-  return dirs
+  return { dirs, roots }
 }
 
 async function scanSources() {
   const files = new Map<string, string>()
-  const optional = await sourceFolders(files)
+  const { dirs: optional, roots } = await sourceFolders(files)
   for (const [path, { required }] of watchers) if (!required && !optional.has(path)) closeWatcher(path)
   const trees = await Promise.all([
     watchTree(src, false), // root files plus creation/removal of managed source subdirectories
@@ -408,7 +421,7 @@ async function scanSources() {
     ...[...optional].map((path) => watchTree(path, true, false)),
   ])
   for (const [path, stamp] of trees.flat()) files.set(path, stamp)
-  return files
+  return { files, roots }
 }
 
 await check()
