@@ -73,7 +73,7 @@ Rules:
 
 `src/app.ts` is the canonical entry and may import local TypeScript or JavaScript. `src/app.js` is an escape hatch; both cannot coexist. `Bun.build` bundles it, then the build adds the inline scripts from the shell `<head>`, component lifecycle registrations, and route scripts, in that order. They run after the app entry in a module scope of their own: they share top-level names with each other, never with `src/app.ts`.
 
-Only JavaScript is bundled: a `<script>` with no `type`, `module`, or a JavaScript MIME type. Any other type, such as `speculationrules`, `importmap`, or `application/json`, stays in the page. Scripts inside HTML comments are ignored. Only `PUBLIC_*` environment variables are inlined; keep secrets out of `PUBLIC_*`.
+Only JavaScript is bundled: a `<script>` with no `type`, `module`, or a JavaScript MIME type. Any other type, such as `speculationrules`, `application/json`, or `text/plain` for a consent tool, stays in the page. So does a script with a source, `src` or a loader's `data-src`. Scripts inside HTML comments are ignored. Only `PUBLIC_*` environment variables are inlined; keep secrets out of `PUBLIC_*`.
 
 ## Component lifecycle
 

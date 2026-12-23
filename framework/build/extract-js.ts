@@ -43,8 +43,9 @@ function isJavaScript(token: HtmlToken) {
   return isScript(token) && JAVASCRIPT_TYPE_RE.test((readAttr(token.attrs, 'type') ?? '').trim())
 }
 
+/** A script with a source stays in the page, also one that a loader reads from `data-src=` or `:src=`. */
 function isInlineJavaScript(token: HtmlToken) {
-  return isJavaScript(token) && readAttr(token.attrs, 'src') === undefined
+  return isJavaScript(token) && readAttr(token.attrs, 'src') === undefined && !/\bsrc=/i.test(token.attrs)
 }
 
 export function extractInlineScripts(html: string): ExtractedScripts {

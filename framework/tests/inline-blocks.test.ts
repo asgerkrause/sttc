@@ -69,6 +69,26 @@ ${dead}`,
     )
   })
 
+  test('keeps scripts that a loader or consent tool starts later', async () => {
+    const lazy = '<script class="lazy" data-src="https://embed.test/w.js"></script>'
+    const bound = '<script :src="url">window.fallbackRan = 1</script>'
+    const consent = '<script type="text/plain" data-category="ads">window.adsRan = 1</script>'
+    await withSite(
+      {
+        'src/shell.html': shell(`${lazy}\n  ${consent}`),
+        'src/pages/index.html': '<h1>Home</h1><Tile />',
+        'src/components/Tile.html': `<div>${lazy}${bound}${consent}</div>`,
+      },
+      async (site) => {
+        await site.build()
+        const html = await site.dist('index.html')
+        expect(html).toContain(`${lazy}\n  ${consent}`)
+        expect(html).toContain(`<div>${lazy}${bound}${consent}</div>`)
+        expect(await appJs(site)).not.toContain('Ran')
+      },
+    )
+  })
+
   test('keeps blank lines that are content', async () => {
     const pre = '<pre>a = 1\n\n\ndef f():\n    pass</pre>'
     await withSite(
