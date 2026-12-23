@@ -35,6 +35,7 @@ const cssText = (tokens: CssToken[]) => tokens.map((token) => token.text).join('
 
 /** Drops comments, with a space where the tokens on both sides would become one. */
 function stripComments(css: string) {
+  if (!css.includes('/*')) return css
   const kept: string[] = []
   let before: CssToken | undefined
   let commented = false
@@ -195,6 +196,8 @@ async function flattenCss(
     })
   }
 
+  if (!/@import|url\(/i.test(source)) return source
+
   const tokens = cssTokens(source)
   const parts: string[] = []
   let text = ''
@@ -302,6 +305,7 @@ function externalImport(token: string, target: string, own: string, conditions: 
  * Layers rank by first appearance, so the layers of the rules an import moves over are declared before it.
  */
 function hoistImports(css: string, external: string[]) {
+  if (!external.length) return css
   const tokens = cssTokens(css)
   const importAt = (token: CssToken) => external[Number(token.text.match(/^\/\*sttc-import-(\d+)\*\/$/)?.[1])]
   const last = tokens.findLastIndex((token) => importAt(token) !== undefined)
