@@ -82,6 +82,13 @@ describe('inline markdown', () => {
     )
   })
 
+  test('a target may stand in angle brackets', () => {
+    expect(render('[Docs](</button-guide> "Buttons") ![x [a [b](/c) d] y](</p (1).png>)')).toBe(
+      '<p><a href="/button-guide" title="Buttons">Docs</a> <img src="/p%20(1).png" alt="x [a [b](/c) d] y" loading="lazy"></p>',
+    )
+    expect(failure('[a](<button> "x")').message).toBe('Unsafe <button> tag in markdown')
+  })
+
   test('a bracket closes the nearest one still open', () => {
     expect(render('[a [b] *c*](/d) [e [f](/g) h](/i)')).toBe(
       '<p><a href="/d">a [b] <em>c</em></a> [e <a href="/g">f</a> h](/i)</p>',
@@ -150,6 +157,36 @@ describe('lists', () => {
     expect(render(src)).toBe(html)
   })
 
+  test('a complete component right after an item is a block of its own', () => {
+    for (const component of [
+      '<Card title="Tip">\nBody\n</Card>',
+      '<Card title="Tip">Body\nmore</Card>',
+      '<Card title="Tip">\n\n<p>Body</p>\n\n</Card>',
+      '<Image src="x"\n  alt="a > b" />',
+      '<Grid>\n  <Chip />\n</Grid>',
+      '<Card>x</Card>',
+    ]) {
+      const published = render(component)
+      expect(published).toStartWith(component.slice(0, 6))
+      expect(render(`- a\n- b\n${component}\n\nEnd`)).toBe(`<ul><li>a</li><li>b</li></ul>\n${published}\n<p>End</p>`)
+      expect(render(`> 1. a\n>    - b\n${component.replace(/^/gm, '> ')}`)).toBe(
+        `<blockquote><ol><li>a\n<ul><li>b</li></ul></li></ol>\n${published}</blockquote>`,
+      )
+    }
+    expect(render('<Grid>\n\n- a\n</Grid>\nEnd')).toBe('<Grid>\n<ul><li>a</li></ul>\n</Grid>\n<p>End</p>')
+    expect(render('- a\n<Card>\nb\n\n`</Card>`')).toBe(
+      '<ul><li>a &lt;Card&gt; b</li></ul>\n<p><code>&lt;/Card&gt;</code></p>',
+    )
+  })
+
+  test('an HTML tag on its own ends a list', () => {
+    expect(render('- a\n<hr>\n\nEnd')).toBe('<ul><li>a</li></ul>\n<hr>\n<p>End</p>')
+    expect(render('- a\n<hr />\n- b\n<br>\n\nEnd')).toBe(
+      '<ul><li>a</li></ul>\n<hr />\n<ul><li>b</li></ul>\n<br>\n<p>End</p>',
+    )
+    expect(render('- a\n<br>\nb')).toBe('<ul><li>a <br> b</li></ul>')
+  })
+
   test('items hold complete tags', () => {
     expect(render('- <Card>x</Card>\n- <mark>y</mark>\n- <Chip />')).toBe(
       '<ul><li><Card>x</Card></li><li><mark>y</mark></li><li><Chip /></li></ul>',
@@ -180,6 +217,24 @@ describe('components in markdown', () => {
     )
     expect(render('<Section id="a">\nText\n\n</Section>')).toBe('<Section id="a">\n<p>Text</p>\n</Section>')
     expect(render('<A>x</A> and **raw** <B>y</B>')).toBe('<A>x</A> and **raw** <B>y</B>')
+  })
+
+  test('an open tag may share its line with paired components', () => {
+    expect(render('<Grid><Card>x</Card>\n\n*a*\n\n<Card>y</Card></Grid>')).toBe(
+      '<Grid><Card>x</Card>\n<p><em>a</em></p>\n<Card>y</Card></Grid>',
+    )
+    expect(render('<Grid><Card>\n<A>x</A>\n\n*a*\n\n</Card></Grid>')).toBe(
+      '<Grid><Card>\n<A>x</A>\n<p><em>a</em></p>\n</Card></Grid>',
+    )
+  })
+
+  test('a closing tag with no open tag is text', () => {
+    expect(render('Read this:\n<Card title="Tip">\nBody\n</Card>')).toBe(
+      '<p>Read this: &lt;Card title=&quot;Tip&quot;&gt; Body &lt;/Card&gt;</p>',
+    )
+    expect(render('Text\n<Card>\n\nBody\n\n</Card>')).toBe(
+      '<p>Text &lt;Card&gt;</p>\n<p>Body</p>\n<p>&lt;/Card&gt;</p>',
+    )
   })
 
   test('a component name in prose stays text', () => {
@@ -271,6 +326,7 @@ describe('components in markdown', () => {
     render('<Card a="\n'.repeat(4000))
     render('<Card>\n'.repeat(5000))
     render('<Card a="b" />\nCaption *text* here\n'.repeat(1000))
+    render(`- a\n${'<Card>\n'.repeat(5000)}</Card>`)
     // CPU time, so a busy machine does not fail it.
     expect(process.cpuUsage(started).user / 1000).toBeLessThan(1500)
   })

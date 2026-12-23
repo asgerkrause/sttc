@@ -40,7 +40,7 @@ Front matter may set `slug` to override the filename as the URL slug. Use lowerc
 
 Markdown renders at build time through `framework/build/markdown.ts`. Unsafe HTML, unsafe URL protocols, and unsupported media references fail with the file and line. HTML inside a component meets the same rules. See [Markdown rendering](../decisions/markdown-rendering.md) for the supported syntax and the rules.
 
-A heading takes its id from its text, and a heading without Latin letters or digits gets no id. Two headings with the same text fail the build; reword one of them. Write spaces in media file names as `%20` (`/assets/files/my%20doc.pdf`, `image: /src/images/my%20photo.png`); raw spaces are not parsed as URLs. `<Image src="...">` still takes a logical name without spaces. The route Markdown mirrors that discovery emits keep links inside list items and table cells.
+A heading takes its id from its text, and a heading without Latin letters or digits gets no id. Two headings with the same text fail the build; reword one of them. Write spaces in media file names as `%20` (`/assets/files/my%20doc.pdf`, `image: /src/images/my%20photo.png`); raw spaces are parsed only in `[label](</assets/files/my doc.pdf>)`, and never in image paths. `<Image src="...">` still takes a logical name without spaces. The route Markdown mirrors that discovery emits keep links inside list items and table cells.
 
 ## Ownership
 

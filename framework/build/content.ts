@@ -134,7 +134,8 @@ function mediaRefPattern(siteUrl?: string) {
   // A `|`, the next link, or a `,` or `;` before a site image ends a URL.
   const urlEnd = String.raw`\||\]\(|!?\[[^\]\n]*\]\(|[,;](?:${own})?${base}/(?:src|assets)/images/`
   const foreign = String.raw`(?!${own})(?:(?<![a-z0-9+.-])[a-z][a-z0-9+.-]*:)?//(?:(?!${urlEnd})(?:[^\s"'<>()]|\([^\s"'<>()]*\)))+`
-  const image = String.raw`(${base})/(?:src|assets)/images/([^\s)"'${'`'}]+)`
+  // `photo-<size>.png` is one path, and the `>` of `</src/images/a.png>` ends one.
+  const image = String.raw`(${base})/(?:src|assets)/images/((?:[^\s)<>"'${'`'}]|<[^\s)<>"'${'`'}]*>)+)`
   return new RegExp(String.raw`${foreign}|(?:(?<=${own})|(?<![\w~%./-]))${image}`, 'gi')
 }
 

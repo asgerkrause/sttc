@@ -151,10 +151,21 @@ test.each([
   })
 })
 
+test('an image path in angle brackets is optimized', async () => {
+  const files = posts({
+    'content/posts/one.md': post('![A](</src/images/a.png>) ![B](</src/images/b.png> "x") /src/images/c-<size>.png'),
+  })
+  await withSite(files, async ({ dir }) => {
+    const [route] = await compileContentFrom({ rootDir: dir })
+    expect(route?.body).toContain('<img src="/assets/images/a.webp" alt="A"')
+    expect(route?.body).toContain('<img src="/assets/images/b.webp" alt="B" title="x"')
+    expect(route?.body).toContain('/assets/images/c-&lt;size&gt;.webp')
+  })
+})
+
 test('an unsafe URL error shows the image path as written', async () => {
   for (const [url, body] of [
     ['@/src/images/a.png', '![x](@/src/images/a.png)'],
-    ['</src/images/a.png>', '![x](</src/images/a.png>)'],
     ['blob:/src/images/a.png', '<Card href="blob:/src/images/a.png" />'],
     ['@/src/images/b.svg', '/src/images/a.png![x](@/src/images/b.svg)'],
   ]) {
