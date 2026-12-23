@@ -22,7 +22,8 @@ export type ShellHeadScripts = { html: string; blocks: ScriptBlock[] }
 export function cutRawElements(html: string, take: (element: HtmlToken) => boolean) {
   const kept: string[] = []
   let cursor = 0
-  for (const token of htmlTokens(html)) {
+  // Elements shown in a <textarea> are taken too, as they always were.
+  for (const token of htmlTokens(html, 0, undefined, true)) {
     if (token.kind !== 'raw' || !take(token)) continue
     kept.push(html.slice(cursor, token.index))
     cursor = token.end
