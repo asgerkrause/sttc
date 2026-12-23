@@ -2,7 +2,8 @@
 // Replaces build/attrs.ts and the various COMPONENT_TAG_RE / IMAGE_TAG_RE / SEO regexes
 // that used to live scattered across compose.ts and scan-images.ts.
 
-import { buildErrorAt, BuildError, lineOf } from './errors'
+import { randomUUID } from 'crypto'
+import { BuildError, lineOf, type BuildErrorFrame } from './errors'
 
 const COMMENT = '<!--(?:-?>|[\\s\\S]*?(?:--!?>|$))'
 // A quote opens a value only after `=`; a quote that never closes leaves the tag unmatched.
@@ -26,6 +27,48 @@ const VALUE_END_RE = /'(?:\s+[\w-]+(?:=[^\s>"']*)?)*\s*\/?>[^<]*</
 const ATTR_LIST_RE = /^(?:\s+[\w-]+(?:="[^"]*"|='[^']*')?)*\s+[\w-]+=/
 const STRICT_ATTRS_RE = /^(?:\s+[\w-]+(?:="[^"]*")?)*\s*$/
 const ATTR_PAIR_RE = /([\w-]+)(?:="([^"]*)")?/g
+
+// Marks stand in for a slot, or say where a component tag was written, while a page composes. compose()
+// removes every one, and the random key keeps author text from matching.
+const MARK = `sttc-${randomUUID()}-`
+export const SLOT_MARK_RE = new RegExp(`${MARK}slot(\\d+)_`, 'g')
+const LINE_MARK_RE = new RegExp(`${MARK}line(\\d+)(?:by(\\d+))?_`, 'g')
+const LINE_MARK_END_RE = new RegExp(`${LINE_MARK_RE.source}$`)
+const LINE_MARK_MAX = MARK.length + 40
+
+export function slotMark(index: number) {
+  return `${MARK}slot${index}_`
+}
+
+/** Puts its line before each component tag, so the line survives stripped blocks, branches, loops, and slots. */
+export function markLines(source: string) {
+  let line = 1
+  let cursor = 0
+  let out = ''
+  for (const token of htmlTokens(source)) {
+    if (!isComponentOpen(token)) continue
+    const before = source.slice(cursor, token.index)
+    line += before.split('\n').length - 1
+    out += `${before}${MARK}line${line}_`
+    cursor = token.index
+  }
+  return out + source.slice(cursor)
+}
+
+/** Adds to each line mark which source it counts in. */
+export function signLines(marked: string, source: number) {
+  return marked.replace(LINE_MARK_RE, `${MARK}line$1by${source}_`)
+}
+
+export function dropLines(marked: string) {
+  return marked.replace(LINE_MARK_RE, '')
+}
+
+/** The signed mark right before `index`. */
+export function readLine(marked: string, index: number) {
+  const m = marked.slice(Math.max(0, index - LINE_MARK_MAX), index).match(LINE_MARK_END_RE)
+  return m?.[2] === undefined ? undefined : { line: Number(m[1]), source: Number(m[2]) }
+}
 
 /**
  * `raw` is a whole <script> or <style> element and `body` its text. `broken` is a component tag
@@ -277,6 +320,22 @@ export function readAttr(attrs: string, name: string) {
   return undefined
 }
 
+/** Writes one attribute into an attribute source, in place of an existing one or after the last. */
+export function setAttr(attrs: string, name: string, value: string) {
+  const found = [...attrs.matchAll(ATTR_RE)]
+  const last = found.at(-1)
+  const end = last ? last.index + last[0].length : 0
+  const tail = attrs.slice(end).trim()
+  const attr = `${name}="${value.replaceAll('"', '&quot;')}"`
+  const old = found.find((m) => m[1]?.toLowerCase() === name)
+  if (!old) return `${attrs.slice(0, end)} ${attr}${tail}`
+  return `${attrs.slice(0, old.index)}${attr}${attrs.slice(old.index + old[0].length, end)}${tail}`
+}
+
+export function isComponentOpen(token: HtmlToken) {
+  return (token.kind === 'open' || token.kind === 'broken') && /^[A-Z]/.test(token.name)
+}
+
 export type ComponentMatch = {
   full: string
   name: string
@@ -286,6 +345,8 @@ export type ComponentMatch = {
   index: number
   /** Children string if this is a paired open/close tag (e.g. `<Card>...</Card>`). Empty if self-closing. */
   children: string
+  /** Index of `children` in the source string. */
+  childrenIndex: number
 }
 
 export function parseAttrs(attrPart: string) {
@@ -300,50 +361,48 @@ export function parseAttrs(attrPart: string) {
  * The component invocations of `html` in order, both self-closing (`<Card />`) and paired
  * (`<Card>children</Card>`). A component inside another's children is part of those children.
  */
-export function* components(html: string, fileHint?: string): Generator<ComponentMatch, undefined> {
+export function* components(
+  html: string,
+  fileHint?: string,
+  at: (index: number) => BuildErrorFrame = (index) => ({ file: fileHint, line: lineOf(html, index) }),
+): Generator<ComponentMatch, undefined> {
   // One stream for the whole source, so text after a component inside a <textarea> is still text.
   const tokens = htmlTokens(html)
   for (let next = tokens.next(); !next.done; next = tokens.next()) {
     const token = next.value
-    if ((token.kind !== 'open' && token.kind !== 'broken') || !/^[A-Z]/.test(token.name)) continue
+    if (!isComponentOpen(token)) continue
     const { name, index, end, selfClosing } = token
-    const attrPart = selfClosing ? token.attrs.slice(0, -1) : token.attrs
+    const attrPart = dropLines(selfClosing ? token.attrs.slice(0, -1) : token.attrs)
     // Matched loosely above, so a malformed attribute list is an error, not silently passed through.
     if (token.kind === 'broken' || !/^[A-Za-z0-9]+$/.test(name) || !STRICT_ATTRS_RE.test(attrPart)) {
       const shown = token.kind === 'broken' ? html.slice(index) : html.slice(index, end)
-      throw buildErrorAt(`<${name} /> has malformed attributes: ${shown.split('\n')[0]}`, html, index, {
-        file: fileHint,
+      throw new BuildError(`<${name} /> has malformed attributes: ${dropLines(shown).split('\n')[0]}`, {
+        ...at(index),
         hint: 'Write attributes as name="value" with double quotes, or as a bare flag.',
       })
     }
     const attrs = parseAttrs(attrPart)
     if (selfClosing) {
-      yield { full: html.slice(index, end), name, attrs, selfClosing, index, children: '' }
+      yield { full: html.slice(index, end), name, attrs, selfClosing, index, children: '', childrenIndex: end }
       continue
     }
     const close = closingToken(tokens, name)
     if (!close) {
       throw new BuildError(`Unclosed <${name}> tag`, {
-        file: fileHint,
-        line: lineOf(html, index),
+        ...at(index),
         hint: `Either close with </${name}> or use the self-closing form <${name} ... />`,
       })
     }
     const children = html.slice(end, close.index)
-    yield { full: html.slice(index, close.end), name, attrs, selfClosing, index, children }
+    yield { full: html.slice(index, close.end), name, attrs, selfClosing, index, children, childrenIndex: end }
   }
 }
 
 /**
- * Find the `</name>` that closes an open tag ending at `openEnd`, skipping nested same-name pairs.
- * Returns null when the tag is never closed.
+ * Reads on from an open tag to the `</name>` that closes it, skipping nested same-name pairs. Returns
+ * null when the tag is never closed.
  */
-export function pairedClose(html: string, name: string, openEnd: number): { index: number; length: number } | null {
-  const close = closingToken(htmlTokens(html, openEnd), name)
-  return close && { index: close.index, length: close.end - close.index }
-}
-
-function closingToken(tokens: Generator<HtmlToken>, name: string) {
+export function closingToken(tokens: Generator<HtmlToken>, name: string) {
   let depth = 1
   for (let next = tokens.next(); !next.done; next = tokens.next()) {
     const token = next.value

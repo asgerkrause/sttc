@@ -7,7 +7,8 @@ import { extractInlineScripts } from './extract-js'
 import { stripStyleBlocks, type CssBlock } from './extract-css'
 import { root } from './paths'
 import { extractTemplateData } from './template-data'
-import type { TemplateContext } from './template-directives'
+import { markLines } from './tags'
+import { tightenPlaceholders, type TemplateContext } from './template-directives'
 
 function rendersImageBridge(html: string) {
   const renderable = html
@@ -53,7 +54,7 @@ export async function prepareComponents(
         hint: 'Delete SEO.html and use one self-closing <SEO ... /> directive in each route <head>.',
       })
     }
-    const { html: noData, data: componentData } = await extractTemplateData(raw, {
+    const { html: noData, data: componentData } = await extractTemplateData(markLines(raw), {
       file: `src/components/${file}`,
       projectRoot,
     })
@@ -64,7 +65,8 @@ export async function prepareComponents(
     if (schema.description || (schema.attrs && Object.keys(schema.attrs).length) || schema.schema) {
       schemas.set(name, schema)
     }
-    const { html, css } = stripStyleBlocks(noComment)
+    const { html: noStyle, css } = stripStyleBlocks(noComment)
+    const html = tightenPlaceholders(noStyle)
     if (name === 'Image' && !rendersImageBridge(html)) {
       throw new BuildError('Image component must render the compiler image bridge exactly once as element content', {
         file: `src/components/${file}`,

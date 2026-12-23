@@ -2,7 +2,15 @@ import { BuildError } from './errors'
 import { escapeHtml } from './html'
 import { slugify } from './markdown'
 
-export type SafeHtml = { kind: 'html'; value: string }
+/** Trusted HTML, recognized by class so project data can never pass for it. */
+export class SafeHtml {
+  constructor(
+    /** The HTML itself, which conditions and filters read. */
+    readonly value: string,
+    /** What a placeholder inserts. */
+    readonly inserted = value,
+  ) {}
+}
 export type TemplateValue =
   string | number | boolean | null | undefined | SafeHtml | TemplateValue[] | { [key: string]: TemplateValue }
 export type TemplateContext = Record<string, TemplateValue>
@@ -32,35 +40,35 @@ type RenderOptions = {
   file?: string
 }
 
-const TOKEN_RE = /\{#if\s+([^}]+)\}|\{#each\s+([^}]+)\}|\{:else\s+if\s+([^}]+)\}|\{:else\}|\{\/(if|each)\}/g
+const TOKEN_RE =
+  /\{#if\s+([^}]+)\}|\{#each\s+([^}]+)\}|\{:else\s+if\s+([^}]+)\}|\{:else(\s*)\}|\{\/(if|each)\}|\{:else[^}]*\}/g
 const PLACEHOLDER_RE = /\{\{\s*([^}]+?)\s*\}\}/g
-const PATH_RE = /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*$|^slot:[\w-]+$/
+const PATH_RE = /^[A-Za-z_$][\w$-]*(?:\.[A-Za-z_$][\w$-]*)*$|^slot:[\w-]+$/
 const EACH_EXPR_RE =
   /^([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)(?:\s+sort\s+(.+?))?\s+as\s+([A-Za-z_$][\w$]*)(?:\s*,\s*([A-Za-z_$][\w$]*))?$/
 const SORT_ITEM_RE = /^([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\s+(asc|desc)$/
-const FILTER_RE = /^([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\s*\|\s*([A-Za-z_$][\w$]*)$/
+const FILTER_RE = /^([A-Za-z_$][\w$-]*(?:\.[A-Za-z_$][\w$-]*)*)\s*\|\s*([A-Za-z_$][\w$]*)$/
 
 function assertNever(value: never): never {
   throw new Error(`Unhandled template directive token ${(value as { kind?: string }).kind}`)
 }
 
-export function html(value: string): SafeHtml {
-  return { kind: 'html', value }
+export function html(value: string, inserted?: string) {
+  return new SafeHtml(value, inserted)
 }
 
 function isSafeHtml(value: TemplateValue): value is SafeHtml {
-  return (
-    !!value &&
-    typeof value === 'object' &&
-    !Array.isArray(value) &&
-    (value as { kind?: unknown }).kind === 'html' &&
-    typeof (value as { value?: unknown }).value === 'string'
-  )
+  return value instanceof SafeHtml
 }
 
-function valueToString(value: TemplateValue, rawHtml: boolean) {
+/** Writes `{{ name }}` as `{{name}}`, the only spelling that slots, pruning, and the output check look for. */
+export function tightenPlaceholders(template: string) {
+  return template.replace(PLACEHOLDER_RE, '{{$1}}')
+}
+
+function valueToString(value: TemplateValue) {
   if (value == null) return ''
-  if (isSafeHtml(value)) return rawHtml ? value.value : escapeHtml(value.value)
+  if (isSafeHtml(value)) return value.inserted
   if (Array.isArray(value) || typeof value === 'object') return escapeHtml(JSON.stringify(value))
   return escapeHtml(String(value))
 }
@@ -130,7 +138,7 @@ function parseEachExpr(expr: string, index: number, end: number): DirectiveToken
     : { kind: 'eachOpen', source, alias, sort, index, end }
 }
 
-function tokenize(template: string): DirectiveToken[] {
+function tokenize(template: string, file?: string): DirectiveToken[] {
   TOKEN_RE.lastIndex = 0
   const tokens: DirectiveToken[] = []
   for (const match of template.matchAll(TOKEN_RE)) {
@@ -139,9 +147,10 @@ function tokenize(template: string): DirectiveToken[] {
     if (match[1] !== undefined) tokens.push({ kind: 'ifOpen', expr: match[1], index, end: index + raw.length })
     else if (match[2] !== undefined) tokens.push(parseEachExpr(match[2], index, index + raw.length))
     else if (match[3] !== undefined) tokens.push({ kind: 'elseIf', expr: match[3], index, end: index + raw.length })
-    else if (raw === '{:else}') tokens.push({ kind: 'else', index, end: index + raw.length })
-    else if (match[4] === 'if' || match[4] === 'each')
-      tokens.push({ kind: 'close', name: match[4], index, end: index + raw.length })
+    else if (match[4] !== undefined) tokens.push({ kind: 'else', index, end: index + raw.length })
+    else if (match[5] === 'if' || match[5] === 'each')
+      tokens.push({ kind: 'close', name: match[5], index, end: index + raw.length })
+    else throw new BuildError(`Malformed component branch "${raw}"`, { file, hint: 'Use {:else} or {:else if attr}.' })
   }
   return tokens
 }
@@ -214,7 +223,7 @@ export function renderPlaceholders(segment: string, context: TemplateContext, op
     const value = getPath(context, path)
     if (value === undefined && options.preserveUnknownPlaceholders) return full
     const rendered = filterMatch ? applyFilter(value, filterMatch[2]!) : value
-    return valueToString(rendered, true)
+    return valueToString(rendered)
   })
 }
 
@@ -262,7 +271,7 @@ function sortedEachSource(source: TemplateValue[], sort: SortKey[] | undefined) 
 }
 
 export function renderTemplate(template: string, context: TemplateContext, options: RenderOptions = {}): string {
-  const tokens = tokenize(template)
+  const tokens = tokenize(template, options.file)
   if (!tokens.length) return renderPlaceholders(template, context, options)
 
   let out = ''

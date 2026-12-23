@@ -1,18 +1,35 @@
-import { buildErrorAt, BuildError, lineOf } from './errors'
+import { buildErrorAt, BuildError, lineOf, type BuildErrorFrame } from './errors'
 import { resolveImageAttrs, type ImageMeta } from './images'
 import { rejectStyleInRoute } from './extract-css'
 import { absoluteUrl, buildSchemaGraph, type SiteConfig } from './seo'
 import { loadSiteConfig as readSiteConfig } from './site-config'
 import { buildYear } from './source-files'
 import { publicMarkdownPathFromSlug, routeJsonPathFromSlug, slugFromPath } from '../runtime/lib/paths.js'
-import { components, pairedClose, parseAttrs, type ComponentMatch } from './tags'
+import {
+  closingToken,
+  components,
+  dropLines,
+  htmlTokens,
+  markLines,
+  parseAttrs,
+  readAttr,
+  readLine,
+  setAttr,
+  signLines,
+  SLOT_MARK_RE,
+  slotMark,
+  type ComponentMatch,
+} from './tags'
 import { decodeEntities, escapeHtml } from './html'
 import { html as safeHtml, renderPlaceholders, renderTemplate, type TemplateContext } from './template-directives'
 import { ensureHeadingIds } from './heading-ids'
 
 const HEAD_WRAPPER_RE = /^<head[^>]*>([\s\S]*?)<\/head>\s*/i
 const SLOT_NAMED_RE = /\{\{slot:([\w-]+)\}\}/g
-const NAMED_SLOT_OPEN_RE = /<slot\s+name=["']([\w-]+)["']\s*(\/?)>/gi
+const SLOT_NAME_ATTR_RE = /^\s+name=["']([\w-]+)["']\s*$/i
+// shortcut: stops cycles by depth. One that also doubles its slot or an attribute at each level can still
+// run out of memory first; compare invocations if that ever happens.
+const MAX_DEPTH = 100
 const SEO_RE = /<SEO((?:\s+(?:[\w-]+(?:="[^"]*")?))*)\s*\/>/i
 // CSS strings, unquoted url(...), and comments are one token. `\0` fills the place of a decoded entity.
 const STYLE_TOKEN_RE =
@@ -47,6 +64,32 @@ export type RouteComposeInput = {
   data?: TemplateContext
 }
 
+/** Where a component tag was written. */
+type Origin = {
+  file: string
+  line: number
+  /** Components whose templates led here, outermost first. */
+  chain: string[]
+}
+
+/** Rewrites tags, comments, scripts, and styles with `change`, and what is between them with `text`. */
+function mapTokens(html: string, change: (token: string) => string, text = (between: string) => between) {
+  let out = ''
+  let start = 0
+  let end = 0
+  for (const token of htmlTokens(html)) {
+    // A component inside an attribute belongs to the tag around it, which may end before it does.
+    if (token.index < end) {
+      end = Math.max(end, token.end)
+      continue
+    }
+    out += change(html.slice(start, end)) + text(html.slice(end, token.index))
+    start = token.index
+    end = token.end
+  }
+  return out + change(html.slice(start, end)) + text(html.slice(end))
+}
+
 export type Composer = ReturnType<typeof createComposer>
 
 export function createComposer(
@@ -61,6 +104,7 @@ export function createComposer(
 ) {
   let siteConfig: SiteConfig | null = null
   let currentRoute: string | undefined
+  const sources: Omit<Origin, 'line'>[] = []
 
   async function loadSiteConfig(): Promise<SiteConfig> {
     if (siteConfig) return siteConfig
@@ -116,8 +160,9 @@ export function createComposer(
     return out
   }
 
-  function pruneOptionalPlaceholders(html: string) {
-    return html
+  /** Cleans one tag of a rendered template: attributes, classes, and styles with no value go. */
+  function pruneOptionalPlaceholders(tag: string) {
+    return tag
       .replace(/\sclass="([^"]*)"/g, (_, value: string) => {
         const cleaned = cleanClassAttr(value)
         return cleaned ? ` class="${cleaned}"` : ''
@@ -127,6 +172,24 @@ export function createComposer(
         return cleaned ? ` style="${cleaned}"` : ''
       })
       .replace(/\s[\w:-]+="\{\{[\w.-]+(?::[\w.-]+)?\}\}"/g, '')
+  }
+
+  /**
+   * A content template may leave an optional field unset. Inside a component's children that drops the
+   * attribute, as it does in a component template.
+   */
+  function pruneUnsetFields(html: string, file: string) {
+    if (!UNRESOLVED_PLACEHOLDER_RE.test(html)) return html
+    let out = ''
+    let cursor = 0
+    for (const m of components(html, file, (index) => originAt(html, index, file))) {
+      out += html.slice(cursor, m.childrenIndex)
+      out += mapTokens(m.children, (tag) =>
+        UNRESOLVED_PLACEHOLDER_RE.test(tag) ? pruneOptionalPlaceholders(tag) : tag,
+      )
+      cursor = m.childrenIndex + m.children.length
+    }
+    return out + html.slice(cursor)
   }
 
   /** Attribute values are HTML attribute text: entities decode here and every placeholder escapes on render. */
@@ -193,7 +256,7 @@ export function createComposer(
     return { siteName: site.name, currentYear: buildYear(), ...attrs }
   }
 
-  function loadComponent(name: string, fileHint: string, source?: string, index?: number) {
+  function loadComponent(name: string, at: BuildErrorFrame) {
     const tpl = templates.get(name)
     if (tpl !== undefined) return tpl
     // No case-insensitive fallback. Suggest the right cased name if close.
@@ -201,13 +264,10 @@ export function createComposer(
     const hint = candidates.length
       ? `Did you mean <${candidates[0]} ... />? (PascalCase required.)`
       : `Create src/components/${name}.html`
-    if (source && index !== undefined) {
-      throw buildErrorAt(`Unknown component <${name} />`, source, index, { file: fileHint, hint })
-    }
-    throw new BuildError(`Unknown component <${name} />`, { file: fileHint, hint })
+    throw new BuildError(`Unknown component <${name} />`, { ...at, hint })
   }
 
-  function validateAttrs(name: string, attrs: Record<string, string>, fileHint: string, source: string, index: number) {
+  function validateAttrs(name: string, attrs: Record<string, string>, at: BuildErrorFrame) {
     const schema = schemas.get(name)
     if (!schema) return // no schema = no validation (back-compat)
 
@@ -215,25 +275,23 @@ export function createComposer(
     for (const [key, rule] of Object.entries(declared)) {
       const allowsEmptyAlt = name === 'Image' && key === 'alt' && attrs[key] === ''
       if (rule.required && !allowsEmptyAlt && (attrs[key] === undefined || attrs[key] === '')) {
-        throw buildErrorAt(`<${name} /> missing required attribute "${key}"`, source, index, {
-          file: fileHint,
+        throw new BuildError(`<${name} /> missing required attribute "${key}"`, {
+          ...at,
           hint: rule.description,
         })
       }
       if (rule.enum && attrs[key] !== undefined && attrs[key] !== '' && !rule.enum.includes(attrs[key])) {
-        throw buildErrorAt(
+        throw new BuildError(
           `<${name} /> attribute "${key}" must be one of ${rule.enum.join(', ')} — got "${attrs[key]}"`,
-          source,
-          index,
-          { file: fileHint },
+          at,
         )
       }
     }
     for (const key of Object.keys(attrs)) {
       if (declared[key] !== undefined) continue
       if (key === 'track') continue
-      throw buildErrorAt(`<${name} /> has unknown attribute "${key}"`, source, index, {
-        file: fileHint,
+      throw new BuildError(`<${name} /> has unknown attribute "${key}"`, {
+        ...at,
         hint: `Declared attrs: ${Object.keys(declared).join(', ') || '(none)'} — add it to the inline schema comment if intended.`,
       })
     }
@@ -243,91 +301,105 @@ export function createComposer(
     return new Set([...template.matchAll(SLOT_NAMED_RE)].map((m) => m[1]))
   }
 
-  /** Pulls the template's own named slots out of children. A nested `<slot>` stays inside its parent's body. */
+  /**
+   * Splits children into the template's own named slots and the rest. A nested component keeps the
+   * slots written inside it.
+   */
   function readSlots(children: string, template: string) {
     const ownSlots = templateSlotNames(template)
-    const named: Record<string, string> = {}
-    const re = new RegExp(NAMED_SLOT_OPEN_RE)
-    let defaultChildren = ''
+    const named = new Map<string, string>()
+    let rest = ''
     let pos = 0
-    for (let m = re.exec(children); m; m = re.exec(children)) {
-      const [open, n, selfClosing] = m
-      if (selfClosing || !ownSlots.has(n)) continue
-      const close = pairedClose(children, 'slot', m.index + open.length)
-      if (!close) continue
-      named[n] = children.slice(m.index + open.length, close.index)
-      defaultChildren += children.slice(pos, m.index)
-      pos = close.index + close.length
-      re.lastIndex = pos
+    const tokens = htmlTokens(children)
+    for (let next = tokens.next(); !next.done; next = tokens.next()) {
+      const token = next.value
+      if (token.kind !== 'open' || token.selfClosing) continue
+      if (/^[A-Z]/.test(token.name)) closingToken(tokens, token.name)
+      const slot = token.name === 'slot' ? token.attrs.match(SLOT_NAME_ATTR_RE)?.[1] : undefined
+      if (slot === undefined || !ownSlots.has(slot)) continue
+      const close = closingToken(tokens, 'slot')
+      if (!close) break
+      named.set(slot, children.slice(token.end, close.index))
+      rest += children.slice(pos, token.index)
+      pos = close.end
     }
-    defaultChildren += children.slice(pos)
-    return { defaultChildren: defaultChildren.trim(), named }
+    return { rest: (rest + children.slice(pos)).trim(), named }
   }
 
-  /** One pass: blocks, attrs, and slots render together. Slots are raw HTML; interpolated values are never rescanned. */
+  /**
+   * One pass: blocks and attrs render together, and interpolated values are never rescanned. A slot
+   * stays a mark until the template's own tags are cleaned, so its text stays as written.
+   */
   function renderTemplateOnce(
     name: string,
     template: string,
     attrs: TemplateContext,
-    slots: ReturnType<typeof readSlots>,
+    children: string,
+    chain: string[],
   ) {
+    const file = componentFileHint(name)
+    const { rest, named } = readSlots(children, template)
+    const slots: string[] = []
+    const slotValue = (text: string) => safeHtml(dropLines(text), slotMark(slots.push(text) - 1))
     const componentData = dataByComponent.get(name)
-    const context: TemplateContext = {
-      ...componentData,
-      ...attrs,
-      slot: safeHtml(slots.defaultChildren),
-      ...Object.fromEntries(
-        [...templateSlotNames(template)].map((slot) => [`slot:${slot}`, safeHtml(slots.named[slot] ?? '')]),
-      ),
-    }
-    return renderTemplate(template, context, {
+    const context: TemplateContext = { ...componentData, ...attrs, slot: slotValue(rest) }
+    for (const slot of templateSlotNames(template)) context[`slot:${slot}`] = slotValue(named.get(slot) ?? '')
+    const rendered = renderTemplate(signLines(template, sources.push({ file, chain }) - 1), context, {
       allowEach: !!componentData,
       placeholders: true,
       preserveUnknownPlaceholders: true,
-      file: componentFileHint(name),
+      file,
     })
+    const fill = (text: string) => text.replace(SLOT_MARK_RE, (_, index) => slots[Number(index)] ?? '')
+    return mapTokens(rendered, (tag) => pruneOptionalPlaceholders(fill(tag)), fill)
   }
 
   function componentFileHint(name: string) {
     return `src/components/${name}.html`
   }
 
-  async function expandOne(m: ComponentMatch, fileHint: string, source: string): Promise<string> {
+  async function expandOne(m: ComponentMatch, { chain: origin, ...at }: Origin): Promise<string> {
+    const chain = [...origin, m.name]
+    // A cycle can pass through components that are not in it, so wait for a name that comes back.
+    if (chain.length > MAX_DEPTH && origin.includes(m.name)) {
+      const cycle = chain.slice(chain.lastIndexOf(m.name, -2))
+      throw new BuildError(`Components nest more than ${MAX_DEPTH} levels deep: ${cycle.join(' > ')}`, {
+        ...at,
+        hint: 'A component that renders itself needs a condition, such as {#if ...}, that ends the cycle.',
+      })
+    }
+
     const rawAttrs = decodeAttrs(m.attrs)
     let attrs: TemplateContext
     try {
-      validateAttrs(m.name, rawAttrs, fileHint, source, m.index)
+      validateAttrs(m.name, rawAttrs, at)
       attrs = await enrichComponentAttrs(m.name, rawAttrs)
     } catch (err) {
       if (err instanceof BuildError && err.line) throw err
-      throw buildErrorAt(err instanceof Error ? err.message : String(err), source, m.index, {
-        file: err instanceof BuildError ? (err.file ?? fileHint) : fileHint,
+      throw new BuildError(err instanceof Error ? err.message : String(err), {
+        file: err instanceof BuildError ? (err.file ?? at.file) : at.file,
+        line: at.line,
         hint: err instanceof BuildError ? err.hint : 'Check the component attributes and referenced source files.',
       })
     }
     if (onInstance) onInstance({ name: m.name, attrs: rawAttrs, route: currentRoute })
 
-    const template = loadComponent(m.name, fileHint, source, m.index)
-    const slots = readSlots(m.children, template)
-    const frame = { file: fileHint, line: lineOf(source, m.index), label: `<${m.name} />` }
-    let fragment: string
+    const template = loadComponent(m.name, at)
     try {
-      fragment = pruneOptionalPlaceholders(renderTemplateOnce(m.name, template, attrs, slots))
+      const fragment = renderTemplateOnce(m.name, template, attrs, m.children, chain)
+      return augmentRoot(m.name, await compose(fragment, componentFileHint(m.name), chain), rawAttrs, at)
     } catch (err) {
       if (!(err instanceof BuildError)) throw err
       err.file ??= componentFileHint(m.name)
-      throw err.addFrame(frame)
-    }
-    fragment = augmentRoot(m.name, fragment, rawAttrs)
-    try {
-      return await compose(fragment, componentFileHint(m.name))
-    } catch (err) {
-      if (err instanceof BuildError) throw err.addFrame(frame)
-      throw err
+      const frame = { ...at, label: `<${m.name} />` }
+      // A deep recursion passes the same invocation many times; one frame says it.
+      const seen = err.frames.some((f) => f.file === frame.file && f.line === frame.line && f.label === frame.label)
+      throw seen ? err : err.addFrame(frame)
     }
   }
 
-  function augmentRoot(name: string, fragment: string, rawAttrs: Record<string, string>): string {
+  /** Puts class-backed attrs, the lifecycle marker, and `track` on the first element of the composed output. */
+  function augmentRoot(name: string, html: string, rawAttrs: Record<string, string>, at: BuildErrorFrame) {
     const schema = schemas.get(name)
     const asClassAttrs = schema?.attrs
       ? Object.entries(schema.attrs)
@@ -338,6 +410,7 @@ export function createComposer(
     for (const cls of extraClasses) {
       if (!/^[A-Za-z_][\w-]*$/.test(cls)) {
         throw new BuildError(`Invalid class token "${cls}" from <${name} /> attribute`, {
+          ...at,
           hint: 'Class-backed attrs may contain space-separated class tokens only.',
         })
       }
@@ -346,53 +419,55 @@ export function createComposer(
 
     // Built-in components don't get data-snz-component injected (chrome, primitives).
     const hasComponentScript = scriptsByComponent?.has(name) ?? false
-    const wantDataAttr = hasComponentScript
+    if (extraClasses.length === 0 && !hasComponentScript && !track) return html
 
-    if (extraClasses.length === 0 && !wantDataAttr && !track) return fragment
+    let pos = 0
+    for (const token of htmlTokens(html)) {
+      if (html.slice(pos, token.index).trim()) return html
+      pos = token.end
+      if (token.kind === 'comment') continue
+      if (token.kind !== 'open' && token.kind !== 'raw') return html
 
-    // Find the first opening tag and augment class + data-snz-component.
-    const tagRe = /^(\s*)<([a-z][\w-]*)((?:\s+[\w-]+(?:="[^"]*")?)*)\s*(\/?>)/i
-    const match = fragment.match(tagRe)
-    if (!match) return fragment
-    const [full, lead, tag, attrStr, close] = match
-    let newAttrStr = attrStr
-
-    if (extraClasses.length) {
-      const classRe = /(\sclass=")([^"]*)(")/
-      if (classRe.test(newAttrStr)) {
-        newAttrStr = newAttrStr.replace(classRe, (_, a, existing, c) => {
-          const joined = [existing, ...extraClasses].filter(Boolean).join(' ')
-          return `${a}${joined}${c}`
-        })
-      } else {
-        newAttrStr += ` class="${extraClasses.join(' ')}"`
+      let { attrs } = token
+      if (extraClasses.length) {
+        attrs = setAttr(attrs, 'class', [readAttr(attrs, 'class'), ...extraClasses].filter(Boolean).join(' '))
       }
+      // A root that is another component keeps that component's name first.
+      const mounted = (readAttr(attrs, 'data-snz-component') ?? '').split(/\s+/).filter(Boolean)
+      if (hasComponentScript && !mounted.includes(name)) {
+        attrs = setAttr(attrs, 'data-snz-component', [...mounted, name].join(' '))
+      }
+      if (track && readAttr(attrs, 'data-snz-track') === undefined) {
+        attrs = setAttr(attrs, 'data-snz-track', escapeAttr(track))
+      }
+      const start = token.index + 1 + token.name.length
+      return html.slice(0, start) + attrs + html.slice(start + token.attrs.length)
     }
-
-    if (wantDataAttr && !/\sdata-snz-component=/.test(newAttrStr)) {
-      newAttrStr += ` data-snz-component="${name}"`
-    }
-
-    if (track && !/\sdata-snz-track=/.test(newAttrStr)) {
-      newAttrStr += ` data-snz-track="${escapeAttr(track)}"`
-    }
-
-    return `${lead}<${tag}${newAttrStr}${close}${fragment.slice(full.length)}`
+    return html
   }
 
-  async function compose(html: string, fileHint: string): Promise<string> {
+  function composeAuthored(html: string, file: string) {
+    const signed = signLines(markLines(html), sources.push({ file, chain: [] }) - 1)
+    return compose(pruneUnsetFields(signed, file), file, [])
+  }
+
+  /** Where the component at `index` was written: its mark says, or else it was made by this fragment. */
+  function originAt(html: string, index: number, file: string, chain: string[] = []): Origin {
+    const mark = readLine(html, index)
+    const source = mark && sources[mark.source]
+    return source ? { ...source, line: mark.line } : { file, chain, line: lineOf(html, index) }
+  }
+
+  async function compose(html: string, file: string, chain: string[]): Promise<string> {
+    const at = (index: number) => originAt(html, index, file, chain)
     let out = ''
     let cursor = 0
-    let guard = 0
     // expandOne resolves the components inside each fragment, so only the source is scanned here.
-    for (const m of components(html, fileHint)) {
-      if (guard++ >= 1024) {
-        throw new BuildError('Component expansion exceeded 1024 iterations (cycle?)', { file: fileHint })
-      }
-      out += html.slice(cursor, m.index) + (await expandOne(m, fileHint, html))
+    for (const m of components(html, file, at)) {
+      out += dropLines(html.slice(cursor, m.index)) + (await expandOne(m, at(m.index)))
       cursor = m.index + m.full.length
     }
-    return out + html.slice(cursor)
+    return out + dropLines(html.slice(cursor))
   }
 
   /**
@@ -513,7 +588,7 @@ export function createComposer(
         await mergeSeoAttrs(slug, seoOverrides, fileHint),
         unlisted || slug === '404',
       )
-      const composedBody = ensureHeadingIds(await compose(body, fileHint), fileHint).trimStart()
+      const composedBody = ensureHeadingIds(await composeAuthored(body, fileHint), fileHint).trimStart()
       const headExtras = [seoHead, ...headLinks].filter(Boolean)
       const extraHead = headExtras.length ? `\n${headExtras.join('\n')}` : ''
       return { html: `<head>\n${seoMarkup}${extraHead}\n</head>\n${composedBody}`, unlisted }
@@ -549,7 +624,7 @@ export function createComposer(
         .replace(/\s+data-scroll=(['"])[^'"]*\1/i, '')
         .replace(/\n?[ \t]*<script\b[^>]*\bsrc=(['"])\/assets\/js\/scroll\.js\1[^>]*><\/script>[ \t]*/i, '')
     }
-    return compose(substituted, fileHint)
+    return composeAuthored(substituted, fileHint)
   }
 
   return {
