@@ -21,7 +21,6 @@ import { IO_CONCURRENCY, mapConcurrent } from './concurrency'
 import { extractInlineScripts } from './extract-js'
 import { decodeEntities } from './html'
 import { absoluteUrl, type SiteConfig } from './seo'
-import { URL_ATTRS } from './markdown'
 import { blankComments, htmlTokens, readAttr, readAttrs, type HtmlToken } from './tags'
 import {
   publicPathFromSlug,
@@ -216,7 +215,7 @@ const ASSET_REF_RE = new RegExp(`(?:https?:)?//${URL_TEXT}|${ASSET_FOLDER}${URL_
 const ASSET_PATH_RE = new RegExp(`^${ASSET_FOLDER}[^{}]+$`)
 const CSS_QUOTED_URL_RE = /url\(\s*(["'])(.*?)\1\s*\)/gis
 // As in a browser: white space ends a URL, a comma at its end too, and a comma outside parentheses ends its descriptors.
-const SRCSET_URL_RE = /([^\s,]\S*)(?:(?<=,)|(?:[^,(]|\([^)]*(?:\)|$))*)/g
+const SRCSET_URL_RE = /([^\t\n\f\r ,][^\t\n\f\r ]*)(?:(?<=,)|(?:[^,(]|\([^)]*(?:\)|$))*)/g
 const ASSET_VALUE_RE = new RegExp(`^${ASSET_FOLDER}[^"\`\\s<>{}\\\\]+$`)
 
 /** Takes a page with its comments blanked: what stands in a comment is not live. */
@@ -360,7 +359,11 @@ function jsonAssetRefs(json: string, siteUrl?: string, feed = false) {
 }
 
 function srcsetUrls(value: string) {
-  return [...value.matchAll(SRCSET_URL_RE)].map(([, url = '']) => url.replace(/,+$/, ''))
+  return [...value.matchAll(SRCSET_URL_RE)].map(([, url = '']) => {
+    let end = url.length
+    while (url[end - 1] === ',') end--
+    return url.slice(0, end)
+  })
 }
 
 /** References in one attribute. */
@@ -911,15 +914,19 @@ function privateOutputUrl(file: string, text: string) {
   }
 }
 
+const URL_ATTRS = new Set(
+  'href src srcset imagesrcset action formaction poster data xlink:href background cite longdesc ping'.split(' '),
+)
+
 /** Finds what the text search cannot: a URL without a scheme, or one spelled with entities. */
 function privateAttrUrl({ file, html, tokens }: Page) {
   for (const { attrs, index } of tokens) {
-    if (!/[/\\]{2}|&/.test(attrs)) continue
+    if (!attrs) continue
     for (const [name, source] of readAttrs(attrs)) {
-      const srcset = name.endsWith('srcset')
-      if (!srcset && !URL_ATTRS.has(name)) continue
+      if (!URL_ATTRS.has(name)) continue
       const value = decodeEntities(source)
-      for (const url of srcset ? srcsetUrls(value) : [value]) {
+      const urls = name.endsWith('srcset') ? srcsetUrls(value) : name === 'ping' ? value.split(/[\t\n\f\r ]+/) : [value]
+      for (const url of urls) {
         const { protocol, hostname } = URL.parse(url, 'https://public.invalid') ?? {}
         if (hostname && /^https?:$/.test(protocol ?? '') && isPrivateHost(hostname))
           return privateUrlError(file, html, index)

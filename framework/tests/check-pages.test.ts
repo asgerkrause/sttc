@@ -407,9 +407,21 @@ test('the launch check finds a private host without a scheme', async () => {
     '//a.example.org/a.png 1x, //localhost/b.png 2x',
     "//a.example.org/o'neil.png 1x, //localhost/b 2x",
     '//a.example.org/a 1x,&#32;//localhost/b 2x',
+    '//a.example.org/foo&nbsp;(img 1x, //localhost/b 2x',
   ])
     expect(await launch(`<img alt="A" srcset="${srcset}">`), srcset).toContain('private URL')
-  expect(await launch('<img alt="A" srcset="https://a.example.org/crop,//localhost/b 2x">')).toBe('')
+  for (const tag of [
+    '<a href="/" ping="/x //localhost/y">Demo</a>',
+    '<q cite="//localhost/doc">Demo</q>',
+    '<img alt="A" src="/\t/localhost/b">',
+  ])
+    expect(await launch(tag), tag).toContain('private URL')
+  for (const srcset of [
+    'https://a.example.org/crop,//localhost/b 2x',
+    'https://a.example.org/b,&nbsp;//localhost/b 2x',
+  ])
+    expect(await launch(`<img alt="A" srcset="${srcset}">`), srcset).toBe('')
+  expect(await launch('<p data-example-srcset=" //localhost">Demo</p>')).toBe('')
   expect(await launch('<p>Set host = " //localhost" in development.</p>')).toBe('')
   for (const url of [
     'https://a.example.org/x(//localhost)/y',

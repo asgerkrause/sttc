@@ -213,7 +213,7 @@ export function cases(browser: Browser, url: string) {
             window.snz.onActive(box, { change: ({ active: now }) => void active.push(now) })
             // Only the first call counts, also when there are more calls than subscriptions.
             for (let i = 0; i < 5; i++) stop()
-            // Before the first state arrives, the active one must not settle on "hidden".
+            // A tab switch before the first state arrives reports nothing by itself.
             Object.defineProperty(document, 'hidden', { value: true, configurable: true })
             document.dispatchEvent(new Event('visibilitychange'))
             Reflect.deleteProperty(document, 'hidden')
@@ -222,7 +222,7 @@ export function cases(browser: Browser, url: string) {
             await new Promise((resolve) => setTimeout(resolve, 300))
             return { nested, late, active }
           })
-          assert.deepEqual(log, { nested: [true, false], late: [true, false], active: [false, true, false] })
+          assert.deepEqual(log, { nested: [true, false], late: [true, false], active: [true, false] })
         }),
     ],
     [

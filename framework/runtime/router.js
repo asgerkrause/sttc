@@ -15,7 +15,7 @@ const DEFAULT_MEDIA_THRESHOLD = 0.2
 const pageHandlers = new Map() // slug | '*' -> Set<fn>
 const componentRegistry = new Map() // name -> Set<fn>
 const componentMounts = new WeakMap() // el -> Map<fn, cleanup>
-const visibilityObservers = new Map() // options key -> { observer, counts, reported }
+const visibilityObservers = new Map() // options key -> { observer, counts, last }
 const visibilitySubscriptions = new Set()
 const activeMediaCleanups = new WeakMap()
 const activeMediaPaused = new WeakMap()
@@ -121,7 +121,8 @@ function updateVisibilitySubscription(sub, visible, entry) {
 }
 
 function updateActiveSubscriptions() {
-  for (const sub of [...visibilitySubscriptions].filter(({ activeMode }) => activeMode)) {
+  // A subscription without a first state gets the new `document.hidden` along with that state.
+  for (const sub of [...visibilitySubscriptions].filter(({ activeMode, reported }) => activeMode && reported)) {
     if (!visibilitySubscriptions.has(sub)) continue
     sub.active = sub.visible && !document.hidden
     notifyVisibilitySubscription(sub)
@@ -152,6 +153,7 @@ function observeVisibility(el, handlers = {}, activeMode = false) {
     visible: false,
     active: false,
     lastState: undefined,
+    reported: false,
   }
   visibilitySubscriptions.add(sub)
 
