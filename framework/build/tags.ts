@@ -11,7 +11,13 @@ const HTML_TOKEN_RE = new RegExp(
   `${COMMENT}|<!\\[CDATA\\[|<(/?)([A-Za-z][^\\s/<>]*)(?=[\\s/>])(${ATTRS})>|<([A-Z][A-Za-z0-9]*)`,
   'g',
 )
-const TAG_REST_RE = new RegExp(`(${ATTRS})>`, 'y')
+// The rest of a tag from outside a quoted value, or from inside a double- or single-quoted one.
+const TAG_REST_RES = new Map(
+  Object.entries({ '': '', '"': '[^"]*"', "'": "[^']*'" }).map(([quote, value]) => [
+    quote,
+    new RegExp(`(${value}${ATTRS})>`, 'y'),
+  ]),
+)
 const COMPONENT_TAG_RE = new RegExp(`<(/?)([A-Z][^\\s/<>]*)(?=[\\s/>])(${ATTRS})>|<([A-Z][A-Za-z0-9]*)`, 'g')
 // <Script> and <TextArea> are component names, not the HTML elements.
 const RAW_NAME_RE = /^(?!Script$|Style$)(?i:script|style)$/
@@ -72,19 +78,24 @@ export function* htmlTokens(html: string, from = 0): Generator<HtmlToken> {
     if (!/^[A-Z]/.test(token.name)) {
       // The tag's attributes with each component as one word: in `href=/<Locale />/` the last slash is in the value.
       let words = ''
+      let quote = ''
       let from = token.end - 1 - token.attrs.length
       for (let part = token; /<\/?[A-Z]/.test(part.attrs);) {
         const tags = [...attrComponents(html, part)]
         const spans = closeSpans(html, tags, unclosed)
         inner.push(...tags)
         for (const span of spans) {
-          words += `${html.slice(from, span.index)}x`
+          const text = `${html.slice(from, span.index)}x`
+          quote = openQuote(quote, text)
+          words += text
           from = span.end
         }
         // A `>` in a component inside the tag ends the match early, so read on to the tag's own `>`.
         pos = Math.max(pos, from)
-        TAG_REST_RE.lastIndex = pos
-        const rest = spans.length > 0 && pos === from ? TAG_REST_RE.exec(html) : null
+        const restRe = spans.length > 0 && pos === from ? TAG_REST_RES.get(quote) : undefined
+        if (!restRe) break
+        restRe.lastIndex = pos
+        const rest = restRe.exec(html)
         if (!rest) break
         pos += rest[0].length
         part = { ...part, attrs: rest[1] ?? '', end: pos }
@@ -191,6 +202,16 @@ function tagToken(m: RegExpExecArray): HtmlToken {
     index: m.index,
     end: m.index + m[0].length,
   }
+}
+
+/** The quote of the attribute value that is open after `text`, or `''`. `quote` is the one open before it. */
+function openQuote(quote: string, text: string) {
+  for (const m of text.matchAll(/=\s*(["'])|["']/g)) {
+    if (quote) {
+      if (m[0].endsWith(quote)) quote = ''
+    } else quote = m[1] ?? ''
+  }
+  return quote
 }
 
 /** Whether the attributes end in a `/` that is not part of an unquoted value. */

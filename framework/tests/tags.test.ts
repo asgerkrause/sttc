@@ -89,6 +89,8 @@ describe('component tag parser', () => {
       '<p <Card /> title="Map<K, V">m</p><Card />',
       '<script src="/<Card><slot name="lang">en</slot></Card>/a.js">"<Gone />"</script><Card />',
       '<script data-base=/<Card>a > b</Card>/>"<Gone />"</script><Card />',
+      '<script data-a="<b><Card title="y" /></b>" data-b="<Card />">"<Gone />"</script>',
+      `<textarea data-a='<b>' data-b="<Card title="y" /> > " data-c="<Card />"> <!-- </textarea>`,
       '<textarea <Card />>Map<K, V><!-- </textarea><Card />',
       '<textarea data-base=/docs/<Card />/>Map<K, V><!-- </textarea><Card />',
       '<script data-base=/docs/<Card />/>"<Gone />"</script><Card />',
