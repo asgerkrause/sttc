@@ -23,6 +23,20 @@ const INERT_OR_COMPONENT_RE = new RegExp(
 )
 const RAW_NAME_RE = /^(?!Script$|Style$)(?i:script|style)$/
 const TEXT_NAME_RE = /^(?![A-Z]\w*[a-z])(?i:textarea|iframe|xmp|noembed|noframes)$/
+// Names that change how the text after them is read.
+const STATEFUL_NAMES = new Set([
+  'head',
+  'body',
+  'svg',
+  'title',
+  'script',
+  'style',
+  'textarea',
+  'iframe',
+  'xmp',
+  'noembed',
+  'noframes',
+])
 const ATTR_RE = /([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>][^\s>]*)))?/g
 
 // A single quote, the rest of a tag, and more markup.
@@ -76,7 +90,17 @@ export function* htmlTokens(html: string, from = 0, inText = false): Generator<H
   let endless = 0
   let pos = from
   while (true) {
-    HTML_TOKEN_RE.lastIndex = pos
+    const index = html.indexOf('<', pos)
+    if (index < 0) return
+    const kind = html[index + 1] === '/' ? 'close' : 'open'
+    const nameAt = index + (kind === 'close' ? 2 : 1)
+    const plain = plainTagName(html, nameAt)
+    if (plain && !STATEFUL_NAMES.has(plain)) {
+      pos = nameAt + plain.length + 1
+      yield { kind, name: plain, attrs: '', selfClosing: false, body: '', index, end: pos }
+      continue
+    }
+    HTML_TOKEN_RE.lastIndex = index
     const m = HTML_TOKEN_RE.exec(html)
     if (!m) return
     pos = m.index + m[0].length
@@ -176,6 +200,14 @@ function componentHere(html: string, index: number) {
   COMPONENT_HERE_RE.lastIndex = index
   const m = COMPONENT_HERE_RE.exec(html)
   return m && tagToken(m)
+}
+
+/** The name at `from` when it is lowercase and `>` follows it, else `''`. Most tags are this plain, and need no expression. */
+function plainTagName(html: string, from: number) {
+  let to = from
+  for (let c = html.charCodeAt(to); (c >= 97 && c <= 122) || (to > from && c >= 48 && c <= 57); c = html.charCodeAt(to))
+    to++
+  return html[to] === '>' ? html.slice(from, to) : ''
 }
 
 /** The component tags after `open` up to its own close tag; none when it is never closed. */
