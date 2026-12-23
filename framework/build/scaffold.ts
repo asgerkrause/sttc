@@ -9,6 +9,7 @@
 import { mkdir, writeFile } from 'fs/promises'
 import { join } from 'path'
 import { parseInlineSchema } from './component-meta'
+import { BuildError } from './errors'
 import { exists, root } from './paths'
 
 type Kind = 'component' | 'route' | 'post' | 'page' | 'cms' | 'collection'
@@ -417,10 +418,16 @@ if (kind === 'cms') {
   const basename = requiredName.split('/').at(-1) ?? requiredName
   const title = titleize(basename)
   const section = Bun.file(join(root, 'src/components/Section.html'))
-  const id = (await section.exists())
-    ? parseInlineSchema(await section.text(), 'src/components/Section.html').schema.attrs?.id
-    : undefined
-  const sectionId = id && !id.enum && !id.asClass ? ` id="${basename}-section"` : ''
+  let sectionId = ''
+  if (await section.exists()) {
+    try {
+      const id = parseInlineSchema(await section.text(), 'src/components/Section.html').schema.attrs?.id
+      if (id && !id.enum && !id.asClass) sectionId = ` id="${basename}-section"`
+    } catch (error) {
+      console.error(error instanceof BuildError ? error.toPretty() : String(error))
+      process.exit(1)
+    }
+  }
   const html = `<head>
   <SEO title="${title}" description="..." />
 </head>

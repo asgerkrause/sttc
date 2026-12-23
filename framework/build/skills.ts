@@ -107,7 +107,7 @@ export async function syncSkills({ sourceRoot, projectRoot, check = false }: Syn
 
 async function main() {
   const args = process.argv.slice(2)
-  if (args[0] !== 'sync' || args.slice(1).some((arg) => arg !== '--check')) {
+  if (args[0] !== 'sync' || args.slice(1).some((arg) => arg !== '--' && arg !== '--check')) {
     console.error('Usage: sttc skills sync [--check]')
     process.exit(1)
   }
@@ -119,6 +119,7 @@ async function main() {
   })
 
   for (const key of ['created', 'updated', 'unchanged', 'missing', 'outdated', 'conflicts'] as const) {
+    if (key === 'missing' && result.code === 0) continue
     if (result[key].length > 0) console.log(`${key}: ${result[key].join(', ')}`)
   }
   process.exit(result.code)

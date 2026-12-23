@@ -88,6 +88,24 @@ describe('CLI exploration', () => {
     }
   })
 
+  test('skills sync distinguishes missing from installed guides with the Bun separator', async () => {
+    const dir = await tempProject()
+    try {
+      const check = () => runBun(binPath, ['skills', 'sync', '--', '--check'], dir)
+      const pending = await check()
+      expect(pending.code).toBe(1)
+      expect(pending.stdout).toContain('missing: snz-collection')
+      expect(await readdir(dir)).toEqual([])
+      const installed = await runBun(binPath, ['skills', 'sync'], dir)
+      expect(installed.code).toBe(0)
+      expect(installed.stdout).toContain('created: snz-collection')
+      expect(installed.stdout).not.toContain('missing:')
+      expect((await check()).code).toBe(0)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
   test('refuses unsupported arguments before writing any source', async () => {
     const dir = await tempProject()
     try {
@@ -389,6 +407,13 @@ describe('authoring scaffold', () => {
         const route = await readFile(join(dir, 'src/pages/work/case-study.html'), 'utf8')
         expect(route).toContain(source === starter ? '<Section id="case-study-section">' : '<Section>')
       }
+      await writeFile(file, '<!-- @unknown example --><section>{{slot}}</section>')
+      const invalid = await runScaffold(['route', 'about'], dir)
+      expect(invalid.code).toBe(1)
+      expect(invalid.stderr.trim()).toBe(
+        'BuildError: Unknown contract tag "@unknown" (src/components/Section.html:1)\n  hint: Supported: @desc, @attr, @schema',
+      )
+      expect(await Bun.file(join(dir, 'src/pages/about.html')).exists()).toBe(false)
     } finally {
       await rm(dir, { recursive: true, force: true })
     }
