@@ -17,6 +17,7 @@ const RAW_NAME_RE = /^(?!Script$|Style$)(?i:script|style)$/
 const TEXT_NAME_RE = /^(?![A-Z]\w*[a-z])(?i:textarea|title|iframe|xmp|noembed|noframes)$/
 const ATTR_RE = /([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>][^\s>]*)))?/g
 
+const ATTR_LIST_RE = /^(?:\s+[\w-]+(?:="[^"]*"|='[^']*')?)*\s+[\w-]+=/
 const STRICT_ATTRS_RE = /^(?:\s+[\w-]+(?:="[^"]*")?)*\s*$/
 const ATTR_PAIR_RE = /([\w-]+)(?:="([^"]*)")?/g
 
@@ -52,11 +53,11 @@ export function* htmlTokens(html: string, from = 0): Generator<HtmlToken> {
     if (m[0] === '<![CDATA[') {
       const end = html.indexOf(']]>', pos)
       if (end < 0) continue
-      yield* componentTags(html.slice(pos, end), pos)
+      yield* componentTags(html, pos, end)
       pos = end
       continue
     }
-    const token = tagToken(m, 0)
+    const token = tagToken(m)
     if (token.kind === 'comment' || token.kind === 'broken') {
       yield token
       continue
@@ -73,27 +74,37 @@ export function* htmlTokens(html: string, from = 0): Generator<HtmlToken> {
     }
     yield token
     if (!/^[A-Z]/.test(token.name) && /<[A-Z]/.test(token.attrs)) {
-      for (const inner of componentTags(html.slice(token.index), token.index)) {
-        if (inner.index >= token.end) break
-        if (inner.kind === 'broken') continue
+      for (const inner of componentTags(html, token.index, token.end)) {
         yield inner
         // `srcdoc="<Card title="x" />"` ends the outer tag at the component's `>`, or before it.
         pos = Math.max(pos, inner.end)
       }
     }
     if (!close || close.index < pos) continue
-    yield* componentTags(html.slice(pos, close.index), pos)
+    yield* componentTags(html, pos, close.index)
     pos = close.index
   }
 }
 
-function* componentTags(text: string, offset: number) {
-  for (const m of text.matchAll(COMPONENT_TAG_RE)) yield tagToken(m, offset)
+/** Component tags that start in a stretch of text. Text like `Map<K, V` is not one; a tag with an attribute list is. */
+function* componentTags(html: string, from: number, to: number) {
+  let pos = from
+  while (true) {
+    COMPONENT_TAG_RE.lastIndex = pos
+    const m = COMPONENT_TAG_RE.exec(html)
+    if (!m || m.index >= to) return
+    const token = tagToken(m)
+    const attrs = token.selfClosing ? token.attrs.slice(0, -1) : token.attrs
+    const valid = token.kind !== 'broken' && STRICT_ATTRS_RE.test(attrs)
+    if (/^\w+$/.test(token.name) && (valid || ATTR_LIST_RE.test(html.slice(m.index + 1 + token.name.length, to)))) {
+      yield token
+      pos = token.end
+    } else pos = m.index + 1
+  }
 }
 
-function tagToken(m: RegExpExecArray, offset: number): HtmlToken {
+function tagToken(m: RegExpExecArray): HtmlToken {
   const attrs = m[3] ?? ''
-  const index = offset + m.index
   const last = attrs.endsWith('/') ? [...attrs.matchAll(ATTR_RE)].at(-1) : undefined
   const inValue = last?.[4] !== undefined && last.index + last[0].length === attrs.length
   const kind = m[2] === undefined ? (m[4] === undefined ? 'comment' : 'broken') : m[1] ? 'close' : 'open'
@@ -103,8 +114,8 @@ function tagToken(m: RegExpExecArray, offset: number): HtmlToken {
     attrs,
     selfClosing: attrs.endsWith('/') && !inValue,
     body: '',
-    index,
-    end: index + m[0].length,
+    index: m.index,
+    end: m.index + m[0].length,
   }
 }
 

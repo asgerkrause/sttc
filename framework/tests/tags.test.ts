@@ -98,11 +98,25 @@ describe('component tag parser', () => {
       expect([...components(html)].map((match) => match.name)).toEqual(['Card', 'Card'])
   })
 
+  test('leaves comparison signs and generics in text alone', () => {
+    for (const text of ['Map<K, V', 'x <B', 'a <B && c', 'List<String, Number>'])
+      expect(
+        nextComponent(`<p title="${text}" class="a">x</p><textarea>${text}</textarea><svg><![CDATA[${text}]]></svg>`),
+      ).toBeNull()
+    expect(nextComponent('<p title="a <B c" data-html="<Card />">x</p>')?.name).toBe('Card')
+  })
+
   test('rejects a component whose last quote never closes', () => {
     expect(() => nextComponent('<h1>Hi</h1>\n<Note text="Hello />\n<p>After</p>', 'src/pages/a.html')).toThrow(
       '<Note /> has malformed attributes: <Note text="Hello />',
     )
     expect(() => nextComponent('<textarea><Card title="bad /></textarea><p title="x">y</p>')).toThrow(
+      '<Card /> has malformed attributes',
+    )
+    expect(() => nextComponent(`<iframe srcdoc='<Card open title="bad />'></iframe>`)).toThrow(
+      '<Card /> has malformed attributes',
+    )
+    expect(() => nextComponent('<iframe srcdoc="<Card title=x />"></iframe>')).toThrow(
       '<Card /> has malformed attributes',
     )
   })
