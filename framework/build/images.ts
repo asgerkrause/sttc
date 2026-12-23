@@ -337,6 +337,10 @@ export async function assertUniqueImageNames(...roots: Array<string | ImageSourc
   })
 }
 
+export async function masterNames(roots: ImageSourceRoot[]) {
+  return new Set((await Promise.all(roots.map((root) => rasterFiles(root.dir)))).flat().map(imageName))
+}
+
 export async function processImageSources(
   roots: ImageSourceRoot[],
   distDir: string,
@@ -345,7 +349,7 @@ export async function processImageSources(
   logger: BuildLogger = console,
 ): Promise<Record<string, ImageMeta>> {
   const meta: Record<string, ImageMeta> = {}
-  const masters = new Set((await Promise.all(roots.map((root) => rasterFiles(root.dir)))).flat().map(imageName))
+  const masters = await masterNames(roots)
   for (const root of roots) {
     Object.assign(meta, await processImages(root.dir, distDir, cacheDir, options, logger, masters))
   }

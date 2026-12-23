@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { readdir, rm } from 'fs/promises'
+import { readdir, rename, rm, symlink } from 'fs/promises'
 import { join } from 'path'
 import { crc32, deflateSync } from 'zlib'
 import { withSite, type Site, type SiteFiles } from './site'
@@ -106,6 +106,54 @@ describe('image encode plan', () => {
       })
     }
     for (const name of Object.keys(uses)) expect(encoded.get(name), name).toEqual(encoded.get('none'))
+  })
+
+  test('only the images a forwarded src shows get the default options', async () => {
+    const small = (name: string) => `<Image src="${name}" alt="" max="96" quality="60" />`
+    await withSite(
+      {
+        'src/images/logo.png': png(RED, 1700, 20),
+        'src/images/small-hero.png': png(RED, 1700, 20),
+        'src/images/big-hero.png': png(RED, 1700, 20),
+        'src/components/Image.html': IMAGE,
+        'src/components/Unused.html':
+          '<div><Image src="logo" alt="" /><Image src="small-hero" alt="" /><Image src="big-hero" alt="" /></div>',
+        'src/components/Card.html': '<div title="{{label}}"><Image src="{{kind}}-hero" alt="" /></div>',
+        'src/pages/index.html': `<h1 class="logo">logo</h1><Card kind="big" label="logo" />${small('logo')}${small('small-hero')}${small('big-hero')}`,
+      },
+      async (site) => {
+        await site.build()
+        expect(await longEdge(site, 'logo.webp')).toBe(96)
+        expect(await longEdge(site, 'small-hero.webp')).toBe(96)
+        expect(await longEdge(site, 'big-hero.webp')).toBe(1200)
+        expect(await site.dist('index.html')).toContain('src="/assets/images/logo.webp" alt="" width="96"')
+      },
+    )
+  })
+
+  test('Markdown counts by what it renders, code samples left out and symlinks followed', async () => {
+    const post = (body: string) => `---\ntitle: A\ndescription: First post.\ndate: 2026-01-01\n---\n${body}\n`
+    const small = '<Image src="hero" alt="" max="600" quality="60" />'
+    await withSite(
+      {
+        'src/images/hero.png': png(RED, 1700, 20),
+        'src/components/Image.html': IMAGE,
+        'src/components/Section.html': '<section id="{{id}}">{{slot}}</section>',
+        'src/templates/post.html': '<h1>{{title}}</h1>{{body}}',
+        'src/pages/index.html': `<h1>Home</h1>${small}`,
+        'content/posts/a.md': post(`${small}\n\n\`\`\`html\n<Image src="hero" alt="" />\n\`\`\``),
+      },
+      async (site) => {
+        await site.build()
+        expect(await longEdge(site, 'hero.webp')).toBe(600)
+
+        await site.write({ 'content/posts/a.md': post('<Image src="hero" alt="" />') })
+        await rename(join(site.dir, 'content', 'posts'), join(site.dir, 'notes'))
+        await symlink('../notes', join(site.dir, 'content', 'posts'))
+        await site.build()
+        expect(await longEdge(site, 'hero.webp')).toBe(1200)
+      },
+    )
   })
 
   test('still refuses a forwarded max', async () => {
