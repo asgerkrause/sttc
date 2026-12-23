@@ -26,9 +26,9 @@ Outside a component, HTML that is not on the list above is escaped. A component 
 
 - `script`, `style`, `iframe`, `object`, `embed`, `form`, `input`, `button`, `textarea`, `select`, `base`, `link`, and `meta` fail. The first ten also fail in other markdown text, but not in code.
 - `srcdoc` fails, and so do `on*` attributes with a value on HTML tags. A component attribute such as `onsale` is only a name.
-- A value that starts with `javascript:` or `vbscript:` fails in every HTML attribute that holds a URL. On a component it fails in every attribute except `title`, `alt`, `label`, `caption`, `heading`, `description`, `summary`, and `text`, because the template may print it into an `href`.
+- A value that starts with `javascript:` or `vbscript:` fails in every HTML attribute that holds a URL. On a component it fails in every attribute except `title`, `alt`, `label`, `aria-label`, `caption`, `heading`, `description`, `summary`, and `text`, because the template may print it into an `href`.
 - `href`, `src`, `srcset`, `action`, `formaction`, `poster`, `data`, and `xlink:href` accept relative URLs, `http(s)`, `mailto`, and `tel`. `src` also accepts `data:image/`. On a component, `data` may hold any value.
-- Unclosed tags, quotes, and comments fail, because a browser could read them differently from the build. A component inside an HTML attribute value fails too. A component attribute may hold markup such as `-->`, because the component escapes it. Only `<slot name=...>` fails there.
+- Unclosed tags, quotes, and comments fail, because a browser could read them differently from the build. A component inside an HTML attribute value fails too. A component attribute may hold markup such as `-->`, because the component escapes it.
 
 Markdown does not add a runtime parser or page-builder abstraction. Authored marketing pages remain HTML in `src/pages/`; content records render through source-owned templates.
 

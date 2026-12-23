@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test'
+import { createComposer } from '../build/compose'
 import { BuildError } from '../build/errors'
 import { ensureHeadingIds } from '../build/heading-ids'
 import { parseFrontMatter, render } from '../build/markdown'
@@ -288,8 +289,9 @@ describe('components in markdown', () => {
     '<a title="<Card><img src=x onerror=alert(1)></Card>">y</a>',
     "<a href='<Empty/>javascript:alert(1)'>y</a>",
     '<a hr{{x}}ef="javascript:alert(1)">y</a>',
-    // The composer reads named slots before it reads the component they are written in.
-    '<Card title="<slot name=\'top\'><img src=x onerror=alert(1)></slot>" />',
+    // The composer drops what has no value, and that would join the text around it.
+    `<a data-x=v title='{{x}}'/lang=" onclick=alert(1) ">y</a>`,
+    '<!-- {{x}} -- style="&#59;"><img src=x onerror=alert(1)> -->',
   ])('rejects malformed markup inside a component: %s', (html) => {
     expect(failure(`<Card>${html}</Card>`).message).toBe('Malformed HTML in markdown')
   })
@@ -305,7 +307,14 @@ describe('components in markdown', () => {
   })
 
   test('a component attribute may hold markup, because the component escapes it', () => {
-    for (const value of ['Learn more -->', '<!-- x', 'The <slot> element', 'Use </slot>', 'How </title> works'])
+    for (const value of [
+      'Learn more -->',
+      '<!-- x',
+      'The <slot> element',
+      'Use </slot>',
+      'How </title> works',
+      "<slot name='top'><img src=x onerror=alert(1)></slot>",
+    ])
       expect(render(`<Card cta="${value}">Body</Card>`)).toBe(`<Card cta="${value}">Body</Card>`)
     expect(failure('<Card><p title="Learn more -->">x</p></Card>').message).toBe('Malformed HTML in markdown')
   })
@@ -315,9 +324,37 @@ describe('components in markdown', () => {
       '<Image src="book" alt="JavaScript: The Good Parts" />',
       '<Card title="JavaScript: a" note="Week 2: HTML; JavaScript: basics" />',
       '<Card note="Java Script: a" onsale="true" online="yes" />',
+      '<Card aria-label="JavaScript: a">x</Card>',
       '<Card><img src="/a.png" alt="JavaScript: a" title="VBScript: b"></Card>',
     ])
       expect(render(html)).toBe(html)
+  })
+
+  // The markdown check passes these, so the composer has to keep every tag and quote as it was checked.
+  test.each([
+    '<Two>a class="{{x}}<p title="><img src=x onerror=alert(1)>">b</p></Two>',
+    '<Two>a style="<img src=x ;onerror="alert(1)"></Two>',
+    '<Two><img title="a style=" ;onerror="alert(1)"></Two>',
+    '<Two><Card title="a style="><img src=x ;onerror="alert(1)"></Card></Two>',
+    '<Two>< cla<slot name="top"></slot>ss=""img src=x onerror=alert(1)></Two>',
+    '<Two><Card title="<slot name=\'top\'><img src=x onerror=alert(1)></slot>" /></Two>',
+    '<Two><a style=a:b;onclick=alert(1);c:{{x}}>y</a></Two>',
+    `<Two><img alt=' style="' title={{x}} lang="' ><img src=x onerror=alert(1)>"></Two>`,
+  ])('a composed page has no live handler: %s', async (src) => {
+    const templates = new Map([
+      ['Two', '<div title="{{title}}">{{slot:top}}<i>{{slot}}</i></div>'],
+      ['Card', '<b>{{title}}</b>{{slot}}'],
+    ])
+    const composer = createComposer(templates, new Map(), () => ({}))
+    const page = await composer.prepareRouteSource(render(src), { slug: 'x', fileHint: 'post.md' })
+    const live: string[] = []
+    const scan = new HTMLRewriter().on('*', {
+      element({ attributes }) {
+        for (const [name, value] of attributes) if (/^on/i.test(name) || /^javascript:/i.test(value)) live.push(name)
+      },
+    })
+    scan.transform(page)
+    expect(live).toEqual([])
   })
 
   test('large blocks without complete tags render quickly', () => {
@@ -327,6 +364,7 @@ describe('components in markdown', () => {
     render('<Card>\n'.repeat(5000))
     render('<Card a="b" />\nCaption *text* here\n'.repeat(1000))
     render(`- a\n${'<Card>\n'.repeat(5000)}</Card>`)
+    render(`<Card><a title=' style="${'&a;'.repeat(5000)}'>x</a></Card>`)
     // CPU time, so a busy machine does not fail it.
     expect(process.cpuUsage(started).user / 1000).toBeLessThan(1500)
   })

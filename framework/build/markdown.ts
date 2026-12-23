@@ -129,17 +129,26 @@ const URL_ATTRS = new Set(['href', 'src', 'srcset', 'action', 'formaction', 'pos
 // These hold a URL too, but only a script scheme is unsafe there. SVG animation writes the last four into an href.
 const SCRIPT_URL_ATTRS = new Set(['background', 'cite', 'ping', 'longdesc', 'from', 'to', 'by', 'values'])
 // Component attributes that are plain text by name. Any other one may end up in an href.
-const TEXT_ATTRS = new Set(['title', 'alt', 'label', 'caption', 'heading', 'description', 'summary', 'text'])
-// Only syntax that htmlTokens and a browser split the same way. Any other tag is malformed.
-const STRICT_ATTR_RE = /[\t\n\f\r /]+([^\s"'<>/=]+)(?:[\t\n\f\r ]*=[\t\n\f\r ]*(?:"([^"]*)"|'([^']*)'|([^\s"'<>`]+)))?/y
+const TEXT_ATTRS = new Set([
+  'title',
+  'alt',
+  'label',
+  'aria-label',
+  'caption',
+  'heading',
+  'description',
+  'summary',
+  'text',
+])
+// Only syntax that htmlTokens and a browser split the same way. Any other tag is malformed. A `/` alone starts only the
+// first attribute: when the composer drops an attribute with no value, the `/` after it would join its neighbors.
+const STRICT_ATTR_RE =
+  /(?:^\/|[\t\n\f\r ])[\t\n\f\r /]*([^\s"'<>/=]+)(?:[\t\n\f\r ]*=[\t\n\f\r ]*(?:"([^"]*)"|'([^']*)'|([^\s"'<>`]+)))?/y
 // A `<` that starts no complete tag could swallow later markup, or join it once a slot or an empty attribute is removed.
 const OPEN_TEXT_RE = /<(?:[A-Za-z/!?]|\s+[\w:-]+="|$)/
 // Text the browser or the component engine would read as markup even inside a comment or an attribute value.
 const HIDDEN_MARKUP_RE =
-  /<\/?slot\b|<\/(?:title|noscript|noembed|noframes|xmp)\b|\s(?:class|style)="\s*"|="[^"]*\{\{|<!--|-->/i
-
-// A component escapes its attributes when it prints them. Only a named slot is read from the source, before that.
-const HIDDEN_SLOT_RE = /<slot\s+name=/i
+  /<\/?slot\b|<\/(?:title|noscript|noembed|noframes|xmp)\b|\s(?:class|style)="(?:[\s;]|&#?\w+)*"|="[^"]*\{\{|<!--|-->/i
 
 /** A component block ships as written, so it must meet the rules that escaping gives all other markdown. */
 function assertSafePassthrough(html: string, opts: MarkdownOptions) {
@@ -196,8 +205,8 @@ function assertSafeAttrs(
     const written = m[1] ?? ''
     const name = written.toLowerCase()
     const value = m[2] ?? m[3] ?? m[4] ?? ''
-    const hidden = isComponent ? HIDDEN_SLOT_RE : HIDDEN_MARKUP_RE
-    if (hidden.test(value) || (!isComponent && name.includes('{'))) throw malformed(index)
+    // A component escapes its attributes when it prints them.
+    if (!isComponent && (HIDDEN_MARKUP_RE.test(value) || name.includes('{'))) throw malformed(index)
     // A component attribute is a handler only if the project's template makes it one.
     if (name === 'srcdoc' || (!isComponent && /^on[a-z]{3,}$/.test(name) && value)) {
       throw new BuildError(`Unsafe ${name} attribute in markdown`, {
