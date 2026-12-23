@@ -290,6 +290,11 @@ function scriptClose(html: string, from: number, unclosed: Set<string>) {
   return null
 }
 
+/** The lowercase name and source text of every attribute, entities not decoded. A bare attribute is `''`. */
+export function* readAttrs(attrs: string): Generator<[name: string, value: string]> {
+  for (const m of attrs.matchAll(ATTR_RE)) yield [(m[1] ?? '').toLowerCase(), m[2] ?? m[3] ?? m[4] ?? '']
+}
+
 /** Source text of one attribute, entities not decoded. A bare attribute is `''`; a missing one is undefined. */
 export function readAttr(attrs: string, name: string) {
   for (const m of attrs.matchAll(ATTR_RE)) {

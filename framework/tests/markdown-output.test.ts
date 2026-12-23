@@ -37,4 +37,45 @@ describe('agent-readable Markdown output', () => {
     expect(markdown).toContain('[![Preview](/thumb.webp)](/full/)')
     expect(markdown).toContain('- [![Preview](/thumb.webp)](/full/) caption')
   })
+
+  test('keeps code exactly, in the page and in a list', () => {
+    const code = '    def f(x):\n        if x:\n\n\n            return a  &lt;b&gt;\n\treturn 1'
+    const plain = code.replace('&lt;b&gt;', '<b>')
+    expect(htmlToMarkdown(`<p>Run</p><pre><code>\n${code}\n</code></pre><p>Then</p>`)).toBe(
+      `Run\n\n\`\`\`\n${plain}\n\`\`\`\n\nThen`,
+    )
+    expect(htmlToMarkdown(`<ul><li>Run<pre>${code}</pre></li></ul>`)).toBe(`- Run\n\`\`\`\n${plain}\n\`\`\``)
+  })
+
+  test('breaks words at br and block children', () => {
+    expect(htmlToMarkdown('<h1>Ship<br>faster</h1>')).toBe('# Ship faster')
+    expect(htmlToMarkdown('<ul><li><p>A</p><p>B</p></li></ul>')).toBe('- A B')
+    expect(htmlToMarkdown('<a href="/x/"><h3>Title</h3><p>Text</p></a>')).toBe('[Title Text](/x/)')
+  })
+
+  test('indents nested lists under their item', () => {
+    const html = `<ul>
+  <li>Fruit
+    <ol>
+      <li>Apple<ul><li>Red</li><li>Green</li></ul></li>
+      <li>Pear</li>
+    </ol>
+  </li>
+  <li>Bread</li>
+</ul>`
+    expect(htmlToMarkdown(html)).toBe('- Fruit\n  1. Apple\n     - Red\n     - Green\n  2. Pear\n- Bread')
+  })
+
+  test('reads attributes by name and to their own closing quote', () => {
+    expect(htmlToMarkdown(`<img src="/a.webp" alt="Asger's photo">`)).toBe("![Asger's photo](/a.webp)")
+    expect(htmlToMarkdown(`<a data-href="/no/" href="/o'neil/">x</a>`)).toBe("[x](/o'neil/)")
+    expect(htmlToMarkdown('<img data-src="/lazy.png" src="/a.png" alt="x">')).toBe('![x](/a.png)')
+  })
+
+  test('writes a heading or a table row on one line and escapes pipes in cells', () => {
+    expect(htmlToMarkdown('<h2>A heading long enough\n    to wrap</h2>')).toBe('## A heading long enough to wrap')
+    expect(
+      htmlToMarkdown('<table><tr><th>A\n  b</th><th>c | d</th></tr><tr><td>1 &#124; 2</td><td>3</td></tr></table>'),
+    ).toBe('| A b | c \\| d |\n| --- | --- |\n| 1 \\| 2 | 3 |')
+  })
 })

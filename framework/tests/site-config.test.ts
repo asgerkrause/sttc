@@ -226,4 +226,41 @@ describe('site configuration', () => {
       robots: {},
     })
   })
+
+  test('reports the line of a key inside its own object', () => {
+    const base = { name: 'Acme', url: 'https://acme.test', description: 'Acme makes anvils.' }
+    const lineIn = (config: Record<string, unknown>) => {
+      const raw = JSON.stringify({ ...base, ...config }, null, 2)
+      try {
+        parseSiteConfig(raw)
+      } catch (error) {
+        if (error instanceof BuildError) return raw.split('\n')[(error.line ?? 0) - 1]?.trim()
+      }
+      return 'no error'
+    }
+
+    expect(lineIn({ organization: { name: 'Acme ApS', description: 'nope' } })).toBe('"description": "nope"')
+    expect(lineIn({ organization: { contact: { url: 'x' } }, contact: { url: 7 } })).toBe('"url": 7')
+    expect(
+      lineIn({
+        authors: [
+          { name: 'A, [B', url: '/a/' },
+          { name: 'C', url: 7 },
+        ],
+      }),
+    ).toBe('"url": 7')
+    expect(
+      lineIn({
+        robots: {
+          groups: [
+            { userAgents: ['*'], allow: ['/'] },
+            { userAgents: ['x'], alow: [] },
+          ],
+        },
+      }),
+    ).toBe('"alow": []')
+    expect(lineIn({ product: { name: 'P', description: 'D', path: '/p/', offers: { url: 7 } } })).toBe('"url": 7')
+    // A missing key has no line, so the error points at the object that needs it.
+    expect(lineIn({ product: { name: 'P', path: '/p/' } })).toBe('"product": {')
+  })
 })

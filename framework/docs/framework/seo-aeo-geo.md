@@ -13,9 +13,9 @@ Every route receives deterministic metadata from `src/site.json`, its filename, 
 
 The renderer handles `<SEO />` itself; it is accepted only in the route's leading `<head>` wrapper. `title`, `description`, and optional `image` are the normal page-specific inputs. Canonical URLs derive from route filenames. `ogImage` remains a compatibility alias for `image`.
 
-`src/site.json` accepts only the settings STTC declares: `name`, `url`, `description`, `locale`, `twitter`, `image`, `ogImage`, `scroll`, `organization`, `brand`, `product`, `author`, `authors`, `sameAs`, `contact`, `address`, `topics`, `discovery`, and `robots`. Nested objects accept only their declared fields. An unknown or misspelled key fails the build, naming the key, its line, and the known keys. Keep project-specific values in route or component data, not in `site.json`.
+`src/site.json` accepts only the settings STTC declares: `name`, `url`, `description`, `locale`, `twitter`, `image`, `ogImage`, `scroll`, `organization`, `brand`, `product`, `author`, `authors`, `sameAs`, `contact`, `address`, `topics`, `discovery`, and `robots`. Nested objects accept only their declared fields. An unknown or misspelled key fails the build, naming the key, its line inside its own object, and the known keys. Keep project-specific values in route or component data, not in `site.json`.
 
-Use `<SEO ... unlisted />` only for a directly reachable route that should be omitted from public discovery. It receives `noindex,nofollow`. Unlisted is not authentication or access control.
+Use `<SEO ... unlisted />` only for a directly reachable route that should be omitted from public discovery. It receives `noindex,nofollow`. Unlisted is not authentication or access control. A page with its own `noindex` robots meta tag but no `unlisted` fails the check, because it would still be listed in the sitemap and the manifest.
 
 Declare canonical organization, brand, and product facts once in `site.json`. Product structured data appears only on its configured `path`. The visible route should use the same `site.product.*` values so published facts do not drift:
 
@@ -35,6 +35,8 @@ Declare canonical organization, brand, and product facts once in `site.json`. Pr
 <h1>{{site.product.name}}</h1>
 <p>{{site.product.description}}</p>
 ```
+
+`product.offers.availability` takes a Schema.org name such as `InStock` or the full URL `https://schema.org/InStock`.
 
 ## Google vs other engines
 
@@ -76,6 +78,14 @@ Build checks compare composed HTML paths and route markers with canonical URLs, 
 
 HTML and JSON representation links must target their own route, even when a wrong target exists. Same-path Markdown must exactly match its `/routes/` copy. HTML and Markdown body text are intentionally not required to match. These checks also run with `check --skip-build` and are not disabled by `--allow-broken-links`. They verify local output consistency, not deployed headers, crawling, indexing, or citations.
 
+## Reserved page names
+
+A page file name becomes a URL, so `#`, `?`, and `%` in it fail the build. These routes also fail, because the build writes its own output there:
+
+- a public page at `/assets/` or below it
+- a page named after a file at the root of `dist/`, such as `sitemap.xml` or `llms.txt`
+- a public page whose `index.md` is already another route's file under `/routes/`; `src/pages/routes.html` collides with the home page
+
 ## llms.txt
 
 `llms.txt` is a short agent index, not a second sitemap. `llms-full.txt` stays exhaustive.
@@ -111,7 +121,7 @@ Optional `site.author` or `site.authors` emit Schema.org `Person` nodes.
 }
 ```
 
-Post front matter `author` maps onto those people when the name matches. The renderer does not invent an author if the name is missing or unmatched. Launch checks warn when a public post has no author.
+Post front matter `author` maps onto those people when the name matches. Case, accents, and punctuation do not matter, and names in every script are compared. Each person gets an `@id` such as `/#person-jordan-lee`. A name without Latin letters, or one that would share its `@id` with another author, keeps its own letters in percent-encoded form. The renderer does not invent an author if the name is missing or unmatched. Launch checks warn when a public post has no author.
 
 Posts add `BlogPosting` schema. Components may add explicit structured data with `@schema Type field=attr`. Declared facts must be visible and accurate. Human content review remains required.
 
@@ -154,6 +164,8 @@ To allow answer bots and block training crawlers, name the agents:
   ]
 }
 ```
+
+A group without `allow` or `disallow` gets `Allow: /`.
 
 Robots rules are advisory, not privacy. Choosing to block training is a project decision. The renderer does not default to blocking.
 

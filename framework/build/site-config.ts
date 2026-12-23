@@ -52,9 +52,34 @@ function displayFile(file: string) {
   return rel === file && file.startsWith('/') ? file : rel
 }
 
+const JSON_TOKEN_RE = /"((?:[^"\\]+|\\.)*)"(\s*:)?|[{}[\],]/g
+
+/** Start and end of a direct member in the first object or array of `raw`: a key, or an array item by its position. */
+function findMember(raw: string, member: string) {
+  const isArray = /^\s*\[/.test(raw)
+  let depth = 0
+  let item = 0
+  for (const token of raw.matchAll(JSON_TOKEN_RE)) {
+    const end = token.index + token[0].length
+    if (depth === 1 && token[2] && token[1] === member) return { index: token.index, end }
+    if (token[0] === '}' || token[0] === ']') depth--
+    if (token[0] === '{' || token[0] === '[') depth++
+    if (depth === 0) return undefined
+    if (!isArray || depth !== 1 || (token[0] !== '[' && token[0] !== ',')) continue
+    if (String(item++) === member) return { index: end, end }
+  }
+  return undefined
+}
+
+/** `raw` from a member's value on. Earlier text is blank, so line numbers stay and its keys cannot match. */
+function within(raw: string, member: string | number) {
+  const end = findMember(raw, String(member))?.end ?? 0
+  return raw.slice(0, end).replace(/[^\n]/g, ' ') + raw.slice(end)
+}
+
+/** Line of a key in the object `raw` starts with, or of that object when it lacks the key. */
 function keyLine(raw: string, key: string) {
-  const match = new RegExp(`"${key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}"\\s*:`).exec(raw)
-  return match?.index === undefined ? 1 : lineOf(raw, match.index)
+  return lineOf(raw, findMember(raw, key)?.index ?? raw.search(/\S/))
 }
 
 function fail(raw: string, key: string, message: string, hint: string): never {
@@ -142,18 +167,20 @@ function decodeSameAs(raw: string, value: Json | undefined, label: string) {
 function decodeContact(raw: string, owner: JsonObject, label: string) {
   const value = optionalObject(raw, owner, 'contact', label)
   if (!value) return undefined
+  const source = within(raw, 'contact')
   const contact: SiteContact = {}
-  for (const key of CONTACT_KEYS) setDefined(contact, key, optionalString(raw, value, key, `${label}.${key}`))
-  rejectUnknownKeys(raw, value, CONTACT_KEYS, `${label}.`)
+  for (const key of CONTACT_KEYS) setDefined(contact, key, optionalString(source, value, key, `${label}.${key}`))
+  rejectUnknownKeys(source, value, CONTACT_KEYS, `${label}.`)
   return contact
 }
 
 function decodeAddress(raw: string, owner: JsonObject, label: string) {
   const value = optionalObject(raw, owner, 'address', label)
   if (!value) return undefined
+  const source = within(raw, 'address')
   const address: SiteAddress = {}
-  for (const key of ADDRESS_KEYS) setDefined(address, key, optionalString(raw, value, key, `${label}.${key}`))
-  rejectUnknownKeys(raw, value, ADDRESS_KEYS, `${label}.`)
+  for (const key of ADDRESS_KEYS) setDefined(address, key, optionalString(source, value, key, `${label}.${key}`))
+  rejectUnknownKeys(source, value, ADDRESS_KEYS, `${label}.`)
   return address
 }
 
@@ -162,8 +189,9 @@ function decodeRobots(raw: string, value: Json | undefined) {
   if (!isJsonObject(value) || (value.groups !== undefined && !Array.isArray(value.groups))) {
     fail(raw, 'robots', 'site.json robots must contain a groups array', 'Use { "robots": { "groups": [...] } }.')
   }
+  const source = within(raw, 'robots')
   const groups: RobotsGroup[] = []
-  for (const group of Array.isArray(value.groups) ? value.groups : []) {
+  for (const [index, group] of (Array.isArray(value.groups) ? value.groups : []).entries()) {
     const userAgents = isJsonObject(group) && Array.isArray(group.userAgents) ? texts(group.userAgents) : undefined
     if (!isJsonObject(group) || !userAgents || !userAgents.length || userAgents.some((item) => !cleanToken(item))) {
       fail(
@@ -183,25 +211,26 @@ function decodeRobots(raw: string, value: Json | undefined) {
       }
       decoded[key] = paths
     }
-    rejectUnknownKeys(raw, group, ROBOTS_GROUP_KEYS, 'robots.groups.')
+    rejectUnknownKeys(within(within(source, 'groups'), index), group, ROBOTS_GROUP_KEYS, 'robots.groups.')
     groups.push(decoded)
   }
-  rejectUnknownKeys(raw, value, ROBOTS_KEYS, 'robots.')
+  rejectUnknownKeys(source, value, ROBOTS_KEYS, 'robots.')
   return value.groups === undefined ? {} : { groups }
 }
 
-function decodePerson(raw: string, value: Json, key: string) {
+/** `source` starts at the person, for the lines of its own keys. */
+function decodePerson(source: string, value: Json, key: string) {
   if (!isJsonObject(value))
-    fail(raw, key, `site.json "${key}" must be an object`, `Set "${key}" to an object with a non-empty name.`)
+    fail(source, key, `site.json "${key}" must be an object`, `Set "${key}" to an object with a non-empty name.`)
   const name = value.name
   if (!isText(name) || !name.trim()) {
-    fail(raw, key, `site.json "${key}.name" is required`, `Set "${key}.name" to a non-empty string.`)
+    fail(source, 'name', `site.json "${key}.name" is required`, `Set "${key}.name" to a non-empty string.`)
   }
   const person: SitePerson = { name }
   for (const field of ['url', 'jobTitle', 'image'] as const)
-    setDefined(person, field, optionalString(raw, value, field))
-  setDefined(person, 'sameAs', decodeSameAs(raw, value.sameAs, key))
-  rejectUnknownKeys(raw, value, PERSON_KEYS, `${key}.`)
+    setDefined(person, field, optionalString(source, value, field))
+  setDefined(person, 'sameAs', decodeSameAs(source, value.sameAs, key))
+  rejectUnknownKeys(source, value, PERSON_KEYS, `${key}.`)
   return person
 }
 
@@ -209,19 +238,21 @@ function decodeAuthors(raw: string, value: Json | undefined) {
   if (value === undefined) return undefined
   if (!Array.isArray(value))
     fail(raw, 'authors', 'site.json "authors" must be an array', 'Use an array of people, each with a name.')
-  return value.map((person) => decodePerson(raw, person, 'authors'))
+  const source = within(raw, 'authors')
+  return value.map((person, index) => decodePerson(within(source, index), person, 'authors'))
 }
 
 function decodeDiscovery(raw: string, value: Json | undefined) {
   if (value === undefined) return undefined
   if (!isJsonObject(value))
     fail(raw, 'discovery', 'site.json discovery must be an object', 'Use { "featured": ["about"], "notes": "..." }.')
+  const source = within(raw, 'discovery')
   const discovery: NonNullable<SiteConfig['discovery']> = {}
   if (value.featured !== undefined) {
     const featured = Array.isArray(value.featured) ? texts(value.featured) : undefined
     if (!featured || featured.some((item) => !item.trim() || item.startsWith('/') || item.includes('.html'))) {
       fail(
-        raw,
+        source,
         'featured',
         'site.json discovery.featured must be slug strings',
         'Use slugs such as "index" or "insights/hello" with no leading slash or .html.',
@@ -232,10 +263,15 @@ function decodeDiscovery(raw: string, value: Json | undefined) {
   const notes = value.notes
   if (notes !== undefined) {
     if (!isText(notes))
-      fail(raw, 'notes', 'site.json discovery.notes must be a string', 'Set discovery.notes to a string or remove it.')
+      fail(
+        source,
+        'notes',
+        'site.json discovery.notes must be a string',
+        'Set discovery.notes to a string or remove it.',
+      )
     if (notes.includes('##')) {
       fail(
-        raw,
+        source,
         'notes',
         'site.json discovery.notes cannot contain markdown headings',
         'llms.txt v2 forbids headings in the notes block. Remove ## from discovery.notes.',
@@ -243,7 +279,7 @@ function decodeDiscovery(raw: string, value: Json | undefined) {
     }
     discovery.notes = notes
   }
-  rejectUnknownKeys(raw, value, DISCOVERY_KEYS, 'discovery.')
+  rejectUnknownKeys(source, value, DISCOVERY_KEYS, 'discovery.')
   return discovery
 }
 
@@ -258,8 +294,9 @@ function decodeOffer(raw: string, value: Json | undefined) {
   if (value === undefined) return undefined
   if (!isJsonObject(value))
     fail(raw, 'offers', 'site.json product.offers must be an object', 'Declare only truthful visible offer facts.')
+  const source = within(raw, 'offers')
   const offer: SiteOffer = {}
-  for (const key of ['price', 'priceCurrency'] as const) setDefined(offer, key, optionalString(raw, value, key))
+  for (const key of ['price', 'priceCurrency'] as const) setDefined(offer, key, optionalString(source, value, key))
   if ((offer.price === undefined) !== (offer.priceCurrency === undefined)) {
     fail(
       raw,
@@ -269,8 +306,8 @@ function decodeOffer(raw: string, value: Json | undefined) {
     )
   }
   for (const key of ['availability', 'url'] as const)
-    setDefined(offer, key, optionalString(raw, value, key, `product.offers.${key}`))
-  rejectUnknownKeys(raw, value, OFFER_KEYS, 'product.offers.')
+    setDefined(offer, key, optionalString(source, value, key, `product.offers.${key}`))
+  rejectUnknownKeys(source, value, OFFER_KEYS, 'product.offers.')
   return offer
 }
 
@@ -278,38 +315,41 @@ function decodeProduct(raw: string, value: Json | undefined) {
   if (value === undefined) return undefined
   if (!isJsonObject(value))
     fail(raw, 'product', 'site.json product must be an object', 'Declare name, description, and canonical path.')
-  const name = requiredProductString(raw, value, 'name')
-  const description = requiredProductString(raw, value, 'description')
-  const path = requiredProductString(raw, value, 'path')
+  const source = within(raw, 'product')
+  const name = requiredProductString(source, value, 'name')
+  const description = requiredProductString(source, value, 'description')
+  const path = requiredProductString(source, value, 'path')
   if (!path.startsWith('/') || !path.endsWith('/')) {
-    fail(raw, 'path', 'site.json product.path must be a canonical route path', 'Use a path such as "/platform/".')
+    fail(source, 'path', 'site.json product.path must be a canonical route path', 'Use a path such as "/platform/".')
   }
   const product: SiteProduct = { name, description, path }
-  setDefined(product, 'offers', decodeOffer(raw, value.offers))
-  for (const key of PRODUCT_TEXT_KEYS) setDefined(product, key, optionalString(raw, value, key, `product.${key}`))
-  rejectUnknownKeys(raw, value, PRODUCT_KEYS, 'product.')
+  setDefined(product, 'offers', decodeOffer(source, value.offers))
+  for (const key of PRODUCT_TEXT_KEYS) setDefined(product, key, optionalString(source, value, key, `product.${key}`))
+  rejectUnknownKeys(source, value, PRODUCT_KEYS, 'product.')
   return product
 }
 
 function decodeBrand(raw: string, owner: JsonObject) {
   const value = optionalObject(raw, owner, 'brand', 'brand')
   if (!value) return undefined
+  const source = within(raw, 'brand')
   const brand: SiteBrand = {}
-  for (const key of BRAND_KEYS) setDefined(brand, key, optionalString(raw, value, key, `brand.${key}`))
-  rejectUnknownKeys(raw, value, BRAND_KEYS, 'brand.')
+  for (const key of BRAND_KEYS) setDefined(brand, key, optionalString(source, value, key, `brand.${key}`))
+  rejectUnknownKeys(source, value, BRAND_KEYS, 'brand.')
   return brand
 }
 
 function decodeOrganization(raw: string, owner: JsonObject) {
   const value = optionalObject(raw, owner, 'organization', 'organization')
   if (!value) return undefined
+  const source = within(raw, 'organization')
   const organization: SiteOrganization = {}
   for (const key of ['name', 'legalName', 'logo'] as const)
-    setDefined(organization, key, optionalString(raw, value, key, `organization.${key}`))
-  setDefined(organization, 'sameAs', decodeSameAs(raw, value.sameAs, 'organization'))
-  setDefined(organization, 'contact', decodeContact(raw, value, 'organization.contact'))
-  setDefined(organization, 'address', decodeAddress(raw, value, 'organization.address'))
-  rejectUnknownKeys(raw, value, ORGANIZATION_KEYS, 'organization.')
+    setDefined(organization, key, optionalString(source, value, key, `organization.${key}`))
+  setDefined(organization, 'sameAs', decodeSameAs(source, value.sameAs, 'organization'))
+  setDefined(organization, 'contact', decodeContact(source, value, 'organization.contact'))
+  setDefined(organization, 'address', decodeAddress(source, value, 'organization.address'))
+  rejectUnknownKeys(source, value, ORGANIZATION_KEYS, 'organization.')
   return organization
 }
 
@@ -376,7 +416,7 @@ export function parseSiteConfig(raw: string, file = 'src/site.json'): SiteConfig
   // Checks that existed before the decoder keep their order, so existing errors win.
   setDefined(site, 'product', decodeProduct(raw, parsed.product))
   setDefined(site, 'robots', decodeRobots(raw, parsed.robots))
-  if (parsed.author !== undefined) site.author = decodePerson(raw, parsed.author, 'author')
+  if (parsed.author !== undefined) site.author = decodePerson(within(raw, 'author'), parsed.author, 'author')
   setDefined(site, 'authors', decodeAuthors(raw, parsed.authors))
   setDefined(site, 'discovery', decodeDiscovery(raw, parsed.discovery))
 

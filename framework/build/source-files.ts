@@ -45,6 +45,12 @@ async function scanHtml(dir: string) {
 export async function discoverSourceRoutes(options: { srcDir?: string } = {}): Promise<SourceRoute[]> {
   const sourcePagesDir = join(options.srcDir ?? src, 'pages')
   const routes = (await scanHtml(sourcePagesDir)).map((rel) => {
+    if (/[#?%]/.test(rel)) {
+      throw new BuildError(`Unsafe page filename "${rel}"`, {
+        file: `src/pages/${rel}`,
+        hint: 'Rename it without #, ?, or %. In a URL those characters point at another address.',
+      })
+    }
     const slug = slugFromPageRel(rel)
     return {
       slug,

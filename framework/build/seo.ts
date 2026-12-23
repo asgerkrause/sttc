@@ -104,12 +104,23 @@ function cleanObject<T extends Record<string, unknown>>(value: T): T {
   return value
 }
 
+function withoutAccents(value: string) {
+  return value.normalize('NFKD').replace(/[\u0300-\u036f]/g, '')
+}
+
 function personSlug(value: string) {
-  return value
-    .normalize('NFKD')
-    .replace(/[\u0300-\u036f]/g, '')
+  return withoutAccents(value)
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+}
+
+/** Keeps the letters of every script, where personSlug keeps only a-z. */
+function unicodeSlug(value: string) {
+  return value
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{M}\p{N}]+/gu, '-')
     .replace(/^-+|-+$/g, '')
 }
 
@@ -119,15 +130,23 @@ export function authorsFor(site: SiteConfig): SitePerson[] {
   return []
 }
 
+/** A published @id must not change, so the Unicode slug is used only when the ASCII one names nobody or two people. */
 export function personId(site: SiteConfig, person: SitePerson): string {
-  return `${new URL(site.url).origin}/#person-${personSlug(person.name)}`
+  const ascii = personSlug(person.name)
+  const unicode = unicodeSlug(person.name) || person.name.trim()
+  const shared = authorsFor(site).some(
+    (other) => personSlug(other.name) === ascii && unicodeSlug(other.name) !== unicodeSlug(person.name),
+  )
+  return `${new URL(site.url).origin}/#person-${ascii && !shared ? ascii : encodeURIComponent(unicode)}`
 }
 
 export function matchAuthor(site: SiteConfig, name: string): SitePerson | undefined {
-  const slug = personSlug(name)
+  const people = authorsFor(site)
   const lower = name.trim().toLowerCase()
-  return authorsFor(site).find(
-    (person) => person.name.trim().toLowerCase() === lower || personSlug(person.name) === slug,
+  const slug = unicodeSlug(withoutAccents(name))
+  return (
+    people.find((person) => person.name.trim().toLowerCase() === lower) ??
+    people.find((person) => slug && unicodeSlug(withoutAccents(person.name)) === slug)
   )
 }
 
@@ -246,6 +265,10 @@ function brandNode(site: SiteConfig): JsonLdNode | undefined {
   })
 }
 
+function schemaUrl(name: string) {
+  return /^https?:\/\/schema\.org\//.test(name) ? name : `https://schema.org/${name}`
+}
+
 function productNode(site: SiteConfig, canonical: string): JsonLdNode | undefined {
   const product = site.product
   if (!product || absoluteUrl(site.url, product.path) !== canonical) return undefined
@@ -267,7 +290,7 @@ function productNode(site: SiteConfig, canonical: string): JsonLdNode | undefine
           '@type': 'Offer',
           price: offer.price,
           priceCurrency: offer.priceCurrency,
-          availability: offer.availability ? `https://schema.org/${offer.availability}` : undefined,
+          availability: offer.availability ? schemaUrl(offer.availability) : undefined,
           url: offer.url ? absoluteUrl(site.url, offer.url) : canonical,
         })
       : undefined,
@@ -364,7 +387,8 @@ export async function writeSitemap(distDir: string, siteUrl: string, routes: Sit
 
   const lines = [...entries.entries()].map(([path, lastModified]) => {
     const lastmod = lastModified ? `<lastmod>${lastModified}</lastmod>` : ''
-    return `  <url><loc>${absoluteUrl(siteUrl, path)}</loc>${lastmod}</url>`
+    // A URL has no other character that XML reserves.
+    return `  <url><loc>${absoluteUrl(siteUrl, path).replaceAll('&', '&amp;')}</loc>${lastmod}</url>`
   })
   const xml = `<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
@@ -380,7 +404,8 @@ export async function writeRobots(distDir: string, siteUrl: string, groups: Robo
   const lines = configured.flatMap((group, index) => [
     ...(index ? [''] : []),
     ...group.userAgents.map((agent) => `User-agent: ${agent}`),
-    ...(group.allow ?? []).map((path) => `Allow: ${path}`),
+    // Without a rule of its own, a group would take the next group's rules.
+    ...(group.allow?.length || group.disallow?.length ? (group.allow ?? []) : ['/']).map((path) => `Allow: ${path}`),
     ...(group.disallow ?? []).map((path) => `Disallow: ${path}`),
   ])
   await writeFile(join(distDir, 'robots.txt'), `${lines.join('\n')}\n\nSitemap: ${sitemap}\n`)

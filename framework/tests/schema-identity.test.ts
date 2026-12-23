@@ -179,4 +179,32 @@ describe('schema identity and breadcrumbs', () => {
     expect(typesOf(graph)).toContain('WebSite')
     expect(typesOf(graph)).toEqual(['Organization', 'WebSite', 'WebPage'])
   })
+
+  test('keeps authors with names in any script apart', () => {
+    const site: SiteConfig = { ...baseSite, authors: [{ name: '王小明' }, { name: '韩梅梅' }, { name: 'Анна' }] }
+
+    expect(authorsFor(site).map((person) => decodeURIComponent(personId(site, person)))).toEqual([
+      'https://example.com/#person-王小明',
+      'https://example.com/#person-韩梅梅',
+      'https://example.com/#person-анна',
+    ])
+    expect(personId(site, { name: '王' })).toBe('https://example.com/#person-%E7%8E%8B')
+    expect(matchAuthor(site, '李雷')).toBeUndefined()
+    expect(matchAuthor(site, 'анна')?.name).toBe('Анна')
+    expect(matchAuthor({ ...baseSite, author: { name: '🙂' } }, '🚀')).toBeUndefined()
+  })
+
+  test('changes a Latin author id only when two different names would share it', () => {
+    const id = (site: SiteConfig, name: string) => personId(site, { name })
+    const one: SiteConfig = { ...baseSite, authors: [{ name: 'Søren' }, { name: 'José' }] }
+    const two: SiteConfig = { ...baseSite, authors: [{ name: 'Søren' }, { name: 'S Ren' }, { name: 'Ada L' }] }
+
+    expect(id(one, 'Søren')).toBe('https://example.com/#person-s-ren')
+    expect(id(one, 'José')).toBe('https://example.com/#person-jose')
+    expect(matchAuthor(one, 'jose')?.name).toBe('José')
+    expect(id(two, 'Søren')).toBe('https://example.com/#person-s%C3%B8ren')
+    expect(id(two, 'S Ren')).toBe('https://example.com/#person-s-ren')
+    expect(id(two, 'Ada L')).toBe('https://example.com/#person-ada-l')
+    expect(matchAuthor(two, 'S Ren')?.name).toBe('S Ren')
+  })
 })

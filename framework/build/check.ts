@@ -2,7 +2,8 @@
 // --allow-broken-links). Also runnable as `bun run check` for an out-of-band scan.
 
 import { readdir, readFile, stat } from 'fs/promises'
-import { basename, join, sep } from 'path'
+import { BlockList, isIP } from 'net'
+import { basename, join, normalize, sep } from 'path'
 import { packageRoot, root } from './paths'
 import { discoverSourceRoutes } from './source-files'
 import { BuildError, lineOf, diagnostic, printJsonResult } from './errors'
@@ -19,7 +20,8 @@ import { loadSiteConfig } from './site-config'
 import { IO_CONCURRENCY, mapConcurrent } from './concurrency'
 import { INLINE_SCRIPT_RE } from './extract-js'
 import { decodeEntities } from './html'
-import { absoluteUrl } from './seo'
+import { absoluteUrl, type SiteConfig } from './seo'
+import { htmlTokens, readAttr, readAttrs, type HtmlToken } from './tags'
 import {
   publicPathFromSlug,
   publicMarkdownPathFromSlug,
@@ -43,20 +45,20 @@ export async function runChecks(opts: CheckOptions = {}): Promise<CheckReport> {
   const fail = (m: string) => errors.push(m)
   const warn = (m: string) => warnings.push(m)
 
-  await checkSiteJson(context.srcDir, fail)
+  const site = await checkSiteJson(context.srcDir, fail)
   await checkSourceContracts(context, fail, warn, !!opts.validatedBuildInputs)
   await checkSeoFiles(context.distDir, fail)
   // Keep the emitted page facts and diagnostics, then release the HTML before reading another page.
-  const pages = await scanPublicPages(context.distDir, (file, html, readFailure) => ({
+  const pages = await scanPublicPages(context.distDir, (page, readFailure) => ({
     readFailure,
-    ...inspectBuiltPage(file, html, !!opts.allowBrokenLinks),
-    emitted: inspectEmittedPage(file, html),
-    discovery: readDiscoveryHead(html),
-    launch: opts.launch ? inspectLaunchPage(file, html) : undefined,
+    ...inspectBuiltPage(page, !!opts.allowBrokenLinks, site?.url),
+    emitted: inspectEmittedPage(page),
+    discovery: readDiscoveryHead(page),
+    launch: opts.launch ? inspectLaunchPage(page) : undefined,
   }))
-  await checkBuiltFiles(context.distDir, fail, pages)
+  await checkBuiltFiles(context.distDir, fail, pages, site?.url)
   await checkEmittedFiles(context.distDir, context.srcDir, fail, opts.launch ? warn : () => {}, pages)
-  await checkDiscoveryArtifacts(context, fail, pages)
+  await checkDiscoveryArtifacts(context, site, fail, pages)
   if (opts.launch) await checkLaunchReadiness(context, fail, warn, pages)
 
   return { errors, warnings }
@@ -96,24 +98,36 @@ async function collectPublicPages(distDir: string) {
 
 type PageReadFailure = { cause: unknown }
 
-async function scanPublicPages<T>(
-  distDir: string,
-  inspect: (file: string, html: string, readFailure?: PageReadFailure) => T,
-) {
-  return mapConcurrent(await collectPublicPages(distDir), IO_CONCURRENCY, (file) =>
-    readFile(file, 'utf8').then(
-      // Bun regex captures can share the entire input's backing store. Detach the compact facts.
-      (html) => structuredClone(inspect(file, html)),
-      (cause: unknown) => inspect(file, '', { cause }),
-    ),
+/** One built page. Its tokens are read once and shared by every inspection. */
+type Page = { file: string; html: string; tokens: HtmlToken[]; head: HtmlToken[] }
+
+function readPage(file: string, html: string): Page {
+  const tokens = [...htmlTokens(html)]
+  const headEnd = tokens.findIndex((token) => token.kind === 'close' && token.name.toLowerCase() === 'head')
+  return { file, html, tokens, head: headEnd === -1 ? tokens : tokens.slice(0, headEnd) }
+}
+
+/** Opening tags by lowercase name, `<script>` and `<style>` included. */
+function openTags(tokens: HtmlToken[], ...names: string[]) {
+  return tokens.filter(
+    (token) => (token.kind === 'open' || token.kind === 'raw') && names.includes(token.name.toLowerCase()),
   )
 }
 
-function extractLdJson(html: string) {
-  const re = /<script[^>]*type="application\/ld\+json"[^>]*>([\s\S]*?)<\/script>/gi
-  const blocks: string[] = []
-  for (const m of html.matchAll(re)) blocks.push(m[1].trim())
-  return blocks
+/** An attribute value with its entities decoded. */
+function attrOf(token: HtmlToken, name: string) {
+  const value = readAttr(token.attrs, name)
+  return value === undefined ? undefined : decodeEntities(value)
+}
+
+async function scanPublicPages<T>(distDir: string, inspect: (page: Page, readFailure?: PageReadFailure) => T) {
+  return mapConcurrent(await collectPublicPages(distDir), IO_CONCURRENCY, (file) =>
+    readFile(file, 'utf8').then(
+      // Bun regex captures can share the entire input's backing store. Detach the compact facts.
+      (html) => structuredClone(inspect(readPage(file, html))),
+      (cause: unknown) => inspect(readPage(file, ''), { cause }),
+    ),
+  )
 }
 
 async function checkSeoFiles(distDir: string, fail: (m: string) => void) {
@@ -126,33 +140,48 @@ async function checkSeoFiles(distDir: string, fail: (m: string) => void) {
   else if (!sitemap.includes('<urlset')) fail('sitemap.xml invalid')
 }
 
-async function routeExists(distDir: string, href: string) {
-  return assetExists(distDir, `${href.replace(/\/$/, '')}/index.html`)
-}
-
-// Refs are percent-encoded (my%20doc.pdf); files on disk keep their spaces.
-function decodeRef(ref: string) {
+/** The dist file for a site path. Refs are percent-encoded (my%20doc.pdf); files on disk keep their spaces. */
+function distPath(distDir: string, ref: string) {
+  let path = ref
   try {
-    const decoded = decodeURIComponent(ref)
-    // Encoded dot segments must not step outside dist.
-    return decoded.split('/').includes('..') ? ref : decoded
+    path = decodeURIComponent(ref)
   } catch {
-    return ref
+    // A lone % is part of the file name.
   }
+  // An absolute path cannot be normalized above its root, so dot segments never step outside dist.
+  return join(distDir, normalize(`/${path}`))
 }
 
-async function assetExists(distDir: string, href: string) {
-  const rel = decodeRef(href.endsWith('/') ? `${href}index.html` : href).replace(/^\//, '')
-  return stat(join(distDir, rel))
-    .then(() => true)
-    .catch(() => false)
+async function isFile(path: string) {
+  return stat(path).then(
+    (entry) => entry.isFile(),
+    () => false,
+  )
 }
 
-const PUBLIC_ASSET_RE = /\/assets\/(images|videos|files)\/[^"'`\s<>)\\]+/g
-
-function cleanAssetRef(ref: string) {
-  return ref.replace(/[.,;:]+$/g, '').replace(/[?#].*$/, '')
+/** A link resolves to a file, or to a folder with an index page. */
+async function linkExists(distDir: string, href: string) {
+  const path = distPath(distDir, href)
+  return (!href.endsWith('/') && (await isFile(path))) || isFile(join(path, 'index.html'))
 }
+
+/** Turns an absolute URL on the site's own origin into a path. Any other value stays as it is. */
+function siteRelative(value: string, siteUrl?: string) {
+  return siteUrl && value.startsWith(`${siteUrl}/`) ? value.slice(siteUrl.length) : value
+}
+
+/** The path of a root-relative link. Relative and absolute URLs are not checked. */
+function rootLinks(link: HtmlToken) {
+  const href = attrOf(link, 'href')?.trim() ?? ''
+  return /^\/(?!\/)/.test(href) ? [href.replace(/[?#][\s\S]*$/, '')] : []
+}
+
+const ASSET_FOLDER = '/assets/(?:images|videos|files)/'
+// Parentheses belong to a URL only in pairs, so url(...) and Markdown links end where they should.
+const URL_TEXT = '(?:[^"\'`\\s<>()\\\\]+|\\([^"\'`\\s<>()\\\\]*\\))+'
+// An absolute URL is one match, so its path is never mistaken for a path on this site.
+const ASSET_REF_RE = new RegExp(`(?:https?:)?//${URL_TEXT}|${ASSET_FOLDER}${URL_TEXT}`, 'g')
+const ASSET_VALUE_RE = new RegExp(`^${ASSET_FOLDER}[^"\`\\s<>{}\\\\]+$`)
 
 function placeholderErrors(file: string, html: string) {
   const errors: string[] = []
@@ -169,26 +198,26 @@ function placeholderErrors(file: string, html: string) {
   return errors
 }
 
-function inspectBuiltPage(file: string, html: string, allowBrokenLinks: boolean) {
+function inspectBuiltPage({ file, html, tokens }: Page, allowBrokenLinks: boolean, siteUrl?: string) {
   const errors: string[] = []
   if (!html) return { file, errors: [`missing ${file}`], assets: [], links: [] }
-  const blocks = extractLdJson(html)
+  const blocks = openTags(tokens, 'script').filter((token) => attrOf(token, 'type') === 'application/ld+json')
   if (blocks.length === 0) errors.push(`${file}: no application/ld+json`)
-  for (const raw of blocks) {
+  for (const { body } of blocks) {
     try {
-      const data = JSON.parse(raw)
+      const data = JSON.parse(body)
       if (!data['@context']) errors.push(`${file}: JSON-LD missing @context`)
     } catch {
       errors.push(`${file}: invalid JSON-LD`)
     }
   }
   errors.push(...placeholderErrors(file, html))
-  const links = allowBrokenLinks ? [] : [...html.matchAll(/href="(\/[^"#?]*)"/g)].map((match) => match[1])
-  return { file, errors, assets: extractBuiltPublicAssetRefs(html), links }
+  const links = allowBrokenLinks ? [] : openTags(tokens, 'a', 'area', 'link').flatMap(rootLinks)
+  return { file, errors, assets: pageAssetRefs(tokens, siteUrl), links }
 }
 
 export async function checkBuiltOutput(distDir: string, fail: (m: string) => void, allowBrokenLinks: boolean) {
-  const pages = await scanPublicPages(distDir, (file, html) => inspectBuiltPage(file, html, allowBrokenLinks))
+  const pages = await scanPublicPages(distDir, (page) => inspectBuiltPage(page, allowBrokenLinks))
   await checkBuiltFiles(distDir, fail, pages)
 }
 
@@ -196,9 +225,10 @@ async function checkBuiltFiles(
   distDir: string,
   fail: (m: string) => void,
   pages: ReturnType<typeof inspectBuiltPage>[],
+  siteUrl?: string,
 ) {
   const routeHtmlSet = new Set(pages.map((page) => page.file))
-  if (!(await assetExists(distDir, '/404.html'))) {
+  if (!(await isFile(join(distDir, '404.html')))) {
     fail('missing dist/404.html\n  hint: Add src/pages/404.html. Hosts serve dist/404.html for unmatched paths.')
   }
 
@@ -225,10 +255,13 @@ async function checkBuiltFiles(
     ...(await collectFilesByExtension(join(distDir, 'assets'), '.css')),
     ...(await collectFilesByExtension(join(distDir, 'assets'), '.js')),
   ].sort()
-  const otherRefs = await mapConcurrent(otherFiles, IO_CONCURRENCY, async (file) => ({
-    file,
-    refs: extractBuiltPublicAssetRefs(await readFile(file, 'utf8').catch(() => '')),
-  }))
+  const otherRefs = await mapConcurrent(otherFiles, IO_CONCURRENCY, async (file) => {
+    const text = await readFile(file, 'utf8').catch(() => '')
+    return {
+      file,
+      refs: file.endsWith('.json') ? jsonAssetRefs(text, siteUrl) : extractBuiltPublicAssetRefs(text, siteUrl),
+    }
+  })
   for (const { file, refs } of otherRefs) {
     for (const ref of refs) if (!assetOwners.has(ref)) assetOwners.set(ref, file)
   }
@@ -240,31 +273,68 @@ async function checkBuiltFiles(
   for (const error of assetErrors.filter((value): value is string => !!value).sort()) fail(error)
 
   const linkErrors = await mapConcurrent([...linkOwners], IO_CONCURRENCY, async ([href, file]) => {
-    if (href.startsWith('/assets/') || href.startsWith('/media/') || href.startsWith('/lib/')) {
-      if (!(await assetExists(distDir, href))) return `${file}: broken asset ${href}`
-    } else if (href.endsWith('.html') || href.endsWith('.json') || href.endsWith('.md') || href.endsWith('.txt')) {
-      if (!(await assetExists(distDir, href))) return `${file}: broken link ${href}`
-    } else if (!(await routeExists(distDir, href))) {
-      return `${file}: broken route ${href}`
-    }
-    return null
+    if (await linkExists(distDir, href)) return null
+    if (/^\/(?:assets|media|lib)\//.test(href)) return `${file}: broken asset ${href}`
+    return `${file}: broken ${/\.(?:html|json|md|txt)$/.test(href) ? 'link' : 'route'} ${href}`
   })
   for (const error of linkErrors.filter((value): value is string => !!value).sort()) fail(error)
 }
 
-export function extractBuiltPublicAssetRefs(text: string) {
+/** Public asset paths in CSS, JavaScript, or other text. An absolute URL counts only on the site's own origin. */
+export function extractBuiltPublicAssetRefs(text: string, siteUrl?: string) {
   const refs = new Set<string>()
-  for (const match of text.matchAll(PUBLIC_ASSET_RE)) {
-    const ref = cleanAssetRef(match[0])
-    if (ref.includes('{') || ref.includes('}')) continue
+  for (const [match] of text.matchAll(ASSET_REF_RE)) {
+    const ref = siteRelative(match, siteUrl)
+      .replace(/[.,;:]+$/, '')
+      .replace(/[?#].*$/, '')
+    if (!ref.startsWith('/assets/') || /[{}]/.test(ref)) continue
     refs.add(ref)
   }
   return [...refs].sort()
 }
 
-async function builtAssetExists(distRoot: string, ref: string) {
-  const rel = decodeRef(ref.startsWith('/') ? ref.slice(1) : ref)
-  return stat(join(distRoot, rel))
+/** Like extractBuiltPublicAssetRefs, but a value that is one path keeps the characters that would end it in text. */
+function valueAssetRefs(value: string, siteUrl?: string) {
+  if (!value.includes('/assets/')) return []
+  const ref = siteRelative(value, siteUrl)
+  return ASSET_VALUE_RE.test(ref) ? [ref.replace(/[?#].*$/, '')] : extractBuiltPublicAssetRefs(value, siteUrl)
+}
+
+function jsonAssetRefs(json: string, siteUrl?: string) {
+  if (!json.includes('/assets/')) return []
+  const refs: string[] = []
+  try {
+    JSON.parse(json, (key, value: unknown) => {
+      refs.push(...valueAssetRefs(key, siteUrl))
+      // Feed text is prose. The post's page has the same references as elements.
+      if (typeof value === 'string' && key !== 'content_text') refs.push(...valueAssetRefs(value, siteUrl))
+      return value
+    })
+    return refs
+  } catch {
+    return extractBuiltPublicAssetRefs(json, siteUrl)
+  }
+}
+
+/** References in attributes, scripts, and styles. Comments and visible text hold none. */
+function pageAssetRefs(tokens: HtmlToken[], siteUrl?: string) {
+  const refs = new Set<string>()
+  const add = (found: string[]) => {
+    for (const ref of found) refs.add(ref)
+  }
+  for (const { attrs, body } of tokens) {
+    // Most tags cannot hold a reference. An entity may hide one.
+    if (/\/assets\/|&/.test(attrs))
+      for (const [, value] of readAttrs(attrs)) add(valueAssetRefs(decodeEntities(value.trim()), siteUrl))
+    if (!body.includes('/assets/')) continue
+    const isJson = readAttr(attrs, 'type') === 'application/ld+json'
+    add(isJson ? jsonAssetRefs(body, siteUrl) : extractBuiltPublicAssetRefs(body, siteUrl))
+  }
+  return [...refs].sort()
+}
+
+async function builtAssetExists(distDir: string, ref: string) {
+  return stat(distPath(distDir, ref))
     .then(() => true)
     .catch(() => false)
 }
@@ -281,10 +351,11 @@ function missingPublicAssetHint(ref: string) {
 
 async function checkSiteJson(srcDir: string, fail: (m: string) => void) {
   try {
-    await loadSiteConfig(join(srcDir, 'site.json'))
+    return await loadSiteConfig(join(srcDir, 'site.json'))
   } catch (error) {
     if (error instanceof BuildError) fail(error.toPretty())
     else fail(error instanceof Error ? error.message : String(error))
+    return undefined
   }
 }
 
@@ -459,17 +530,7 @@ function hasCacheHeader(rule: VercelHeaderRule, valueIncludes: string) {
   )
 }
 
-const STYLESHEET_TAG_RE = /<link\b[^>]*rel=["']stylesheet["'][^>]*>/gi
-const SCRIPT_TAG_RE = /<script\b([^>]*)>/gi
-const HREF_RE = /\bhref=("([^"]*)"|'([^']*)'|([^\s>]+))/i
-const SRC_RE = /\bsrc=("([^"]*)"|'([^']*)'|([^\s>]+))/i
-
-function tagAttr(tag: string, re: RegExp) {
-  const match = tag.match(re)
-  return match ? (match[2] ?? match[3] ?? match[4] ?? '') : ''
-}
-
-function inspectEmittedPage(file: string, html: string) {
+function inspectEmittedPage({ file, html, tokens, head }: Page) {
   const messages: { kind: 'error' | 'warning'; message: string }[] = []
   const fail = (message: string) => messages.push({ kind: 'error', message })
   const warn = (message: string) => messages.push({ kind: 'warning', message })
@@ -479,32 +540,32 @@ function inspectEmittedPage(file: string, html: string) {
     )
   }
 
-  const stylesheets: string[] = []
-  for (const match of html.matchAll(STYLESHEET_TAG_RE)) {
-    const tag = match[0]
-    if (/\bdata-snz-route-css\b/i.test(tag)) continue
-    if (/\bmedia=["']print["']/i.test(tag)) continue
-    const href = tagAttr(tag, HREF_RE)
-    if (href) stylesheets.push(href)
-  }
+  const stylesheets = openTags(tokens, 'link').filter(
+    (link) =>
+      attrOf(link, 'rel')?.toLowerCase() === 'stylesheet' &&
+      attrOf(link, 'data-snz-route-css') === undefined &&
+      attrOf(link, 'media')?.toLowerCase() !== 'print' &&
+      attrOf(link, 'href'),
+  )
   if (stylesheets.length > 2) {
     warn(
       `${file}: ${stylesheets.length} render-blocking stylesheets\n  hint: Keep project CSS and component CSS as the only head stylesheets. Route CSS may use data-snz-route-css.`,
     )
   }
 
-  const head = html.match(/<head\b[^>]*>([\s\S]*?)<\/head>/i)?.[1] ?? html
-  for (const match of head.matchAll(SCRIPT_TAG_RE)) {
-    const attrs = match[1] ?? ''
-    const src = tagAttr(attrs, SRC_RE) || tagAttr(match[0], SRC_RE)
+  for (const script of openTags(head, 'script')) {
+    const src = attrOf(script, 'src')
     if (!src) continue
     if (src === '/router.js') {
       fail(`${file}: unhashed /router.js\n  hint: The build should emit /assets/js/router.[hash].js.`)
     }
-    const deferred = /\btype=["']module["']/i.test(attrs) || /\bdefer\b/i.test(attrs) || /\basync\b/i.test(attrs)
+    const deferred =
+      attrOf(script, 'type')?.toLowerCase() === 'module' ||
+      attrOf(script, 'defer') !== undefined ||
+      attrOf(script, 'async') !== undefined
     if (!deferred) {
       warn(
-        `${prettyFileLine(file, html, match.index ?? 0)}: render-blocking script ${src}\n  hint: Use type="module", defer, or async for head scripts.`,
+        `${prettyFileLine(file, html, script.index)}: render-blocking script ${src}\n  hint: Use type="module", defer, or async for head scripts.`,
       )
     }
   }
@@ -518,7 +579,7 @@ export async function checkEmitContracts(
   fail: (m: string) => void,
   warn: (m: string) => void,
 ) {
-  const pages = await scanPublicPages(distDir, (file, html) => ({ emitted: inspectEmittedPage(file, html) }))
+  const pages = await scanPublicPages(distDir, (page) => ({ emitted: inspectEmittedPage(page) }))
   await checkEmittedFiles(distDir, srcDir, fail, warn, pages)
 }
 
@@ -616,17 +677,26 @@ export async function checkVercelConfig(projectRoot: string, warn: (m: string) =
 }
 
 function htmlText(value: string) {
-  return value
-    .replace(/<[^>]+>/g, ' ')
-    .replace(/&nbsp;/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
+  return decodeEntities(value).replace(/\s+/g, ' ').trim()
 }
 
-function attrValue(attrs: string, name: string) {
-  const re = new RegExp(`\\s${name}=("([^"]*)"|'([^']*)'|([^\\s>]+))`, 'i')
-  const m = attrs.match(re)
-  return m ? (m[2] ?? m[3] ?? m[4] ?? '') : undefined
+/** Source text of a <title>. */
+function titleText({ html, tokens }: Page, title: HtmlToken) {
+  return html.slice(title.end, tokens[tokens.indexOf(title) + 1]?.index)
+}
+
+/** A link's text with the alt and aria-label of what it contains, or undefined when it never closes. */
+function linkContent({ html, tokens }: Page, index: number) {
+  let content = ''
+  let at = tokens[index]?.end ?? 0
+  for (let token = tokens[++index]; token; token = tokens[++index]) {
+    content += ` ${html.slice(at, token.index)}`
+    at = token.end
+    if (token.kind === 'close' && token.name.toLowerCase() === 'a') return htmlText(content)
+    if (token.kind === 'open')
+      content += ` ${readAttr(token.attrs, 'aria-label') || readAttr(token.attrs, 'alt') || ''}`
+  }
+  return undefined
 }
 
 function prettyFileLine(file: string, html: string, index: number) {
@@ -638,21 +708,22 @@ function weakDescription(description: string) {
   return !text || text.length < 50 || /^(\.\.\.|todo|tbd|description|home page\.?|page\.?|coming soon\.?)$/i.test(text)
 }
 
-function inspectLaunchPage(file: string, html: string) {
+function inspectLaunchPage(page: Page) {
+  const { file, html, tokens, head } = page
   const errors: string[] = []
   const warnings: string[] = []
   if (!html) return { errors, warnings, title: '', desc: '', privateUrl: undefined }
 
-  const titleMatches = [...html.matchAll(/<title[^>]*>([\s\S]*?)<\/title>/gi)]
-  const titles = titleMatches.map((m) => htmlText(m[1]))
+  const titles = openTags(head, 'title').map((title) => htmlText(titleText(page, title)))
   if (titles.length === 0 || !titles[0])
     errors.push(
       `${file}: missing page title\n  hint: Add <SEO title="Meaningful title" description="..." /> to the route head.`,
     )
   if (titles.length > 1) errors.push(`${file}: multiple page titles\n  hint: Keep one <SEO /> entry per route.`)
 
-  const descMatches = [...html.matchAll(/<meta\s+[^>]*name=["']description["'][^>]*>/gi)]
-  const descriptions = descMatches.map((m) => attrValue(m[0], 'content') ?? '')
+  const descriptions = openTags(tokens, 'meta')
+    .filter((meta) => attrOf(meta, 'name')?.toLowerCase() === 'description')
+    .map((meta) => attrOf(meta, 'content') ?? '')
   if (descriptions.length === 0)
     errors.push(
       `${file}: missing meta description\n  hint: Add <SEO description="Specific 50–160 character summary" />.`,
@@ -663,33 +734,32 @@ function inspectLaunchPage(file: string, html: string) {
       `${file}: weak meta description\n  hint: Use a specific 50–160 character summary; do not ship placeholders.`,
     )
 
-  const h1Matches = [...html.matchAll(/<h1\b[^>]*>/gi)]
-  if (h1Matches.length === 0) errors.push(`${file}: missing H1\n  hint: Add one visible <h1> that names the page.`)
-  if (h1Matches.length > 1)
+  const h1s = openTags(tokens, 'h1')
+  if (h1s.length === 0) errors.push(`${file}: missing H1\n  hint: Add one visible <h1> that names the page.`)
+  if (h1s.length > 1)
     errors.push(`${file}: multiple H1s\n  hint: Keep one primary <h1>; demote section headings to <h2>.`)
 
-  for (const m of html.matchAll(/<img\b([^>]*)>/gi)) {
-    const attrs = m[1]
-    const alt = attrValue(attrs, 'alt')
-    if (alt === undefined)
+  for (const img of openTags(tokens, 'img')) {
+    if (attrOf(img, 'alt') === undefined)
       errors.push(
-        `${prettyFileLine(file, html, m.index)}: image missing alt\n  hint: Add descriptive alt text, or alt="" for decorative images.`,
+        `${prettyFileLine(file, html, img.index)}: image missing alt\n  hint: Add descriptive alt text, or alt="" for decorative images.`,
       )
   }
 
-  for (const m of html.matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a>/gi)) {
-    const attrs = m[1]
-    const text = htmlText(m[2]).toLowerCase()
-    const aria = attrValue(attrs, 'aria-label')?.trim()
-    const title = attrValue(attrs, 'title')?.trim()
+  for (const [index, link] of tokens.entries()) {
+    if (link.kind !== 'open' || link.name.toLowerCase() !== 'a') continue
+    const text = linkContent(page, index)?.toLowerCase()
+    if (text === undefined) continue
+    const aria = attrOf(link, 'aria-label')?.trim()
+    const title = attrOf(link, 'title')?.trim()
     const accessible = aria || text || title
     if (!accessible)
       errors.push(
-        `${prettyFileLine(file, html, m.index)}: link has no accessible name\n  hint: Add visible text or aria-label for icon-only links.`,
+        `${prettyFileLine(file, html, link.index)}: link has no accessible name\n  hint: Add visible text or aria-label for icon-only links.`,
       )
     if (/^(click here|read more|learn more|more|here)$/i.test(text) && !aria)
       warnings.push(
-        `${prettyFileLine(file, html, m.index)}: vague link text "${text}"\n  hint: Make link text specific, or add aria-label with context.`,
+        `${prettyFileLine(file, html, link.index)}: vague link text "${text}"\n  hint: Make link text specific, or add aria-label with context.`,
       )
   }
   return {
@@ -710,11 +780,8 @@ async function checkLaunchSiteConfig(context: BuildContext, fail: (m: string) =>
   } catch {
     return
   }
-  const url = typeof site.url === 'string' ? site.url : ''
-  if (
-    !/^https:\/\/[^\s/$.?#].[^\s]*$/i.test(url) ||
-    /localhost|127\.0\.0\.1|0\.0\.0\.0|\.local\b|example\.com/i.test(url)
-  ) {
+  const url = URL.parse(typeof site.url === 'string' ? site.url : '')
+  if (url?.protocol !== 'https:' || isPrivateHost(url.hostname) || /(?:^|\.)example\.com\.?$/.test(url.hostname)) {
     fail(
       `${rel}: launch site.url must be a public https URL\n  hint: Set site.url to the production origin before launch.`,
     )
@@ -750,11 +817,32 @@ async function checkLaunchSiteConfig(context: BuildContext, fail: (m: string) =>
   }
 }
 
+const PRIVATE_ADDRESSES = new BlockList()
+PRIVATE_ADDRESSES.addAddress('0.0.0.0')
+PRIVATE_ADDRESSES.addSubnet('10.0.0.0', 8)
+PRIVATE_ADDRESSES.addSubnet('127.0.0.0', 8)
+PRIVATE_ADDRESSES.addSubnet('169.254.0.0', 16)
+PRIVATE_ADDRESSES.addSubnet('172.16.0.0', 12)
+PRIVATE_ADDRESSES.addSubnet('192.168.0.0', 16)
+PRIVATE_ADDRESSES.addAddress('::1', 'ipv6')
+PRIVATE_ADDRESSES.addSubnet('fc00::', 7, 'ipv6')
+PRIVATE_ADDRESSES.addSubnet('fe80::', 10, 'ipv6')
+
+/** Takes the hostname of a parsed URL, so an address is already in its standard form. */
+function isPrivateHost(hostname: string) {
+  const host = hostname.replace(/^\[|\]$|\.$/g, '')
+  if (isIP(host)) return PRIVATE_ADDRESSES.check(host, isIP(host) === 6 ? 'ipv6' : 'ipv4')
+  return /(?:^|\.)localhost$|\.local$/.test(host)
+}
+
+const URL_HOST_RE = /https?:\/\/(?:[^\s"'<>/@]*@)?(\[[\da-f:.]+\]|[\p{L}\p{M}\p{N}._-]+)/giu
+
 function privateOutputUrl(file: string, text: string) {
-  const privateUrl = /https?:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0|[^\s"'<>]+\.local\b)/i
-  const match = text.match(privateUrl)
-  if (match?.index !== undefined)
+  for (const match of text.matchAll(URL_HOST_RE)) {
+    const url = URL.parse(`http://${match[1]}`)
+    if (!url || !isPrivateHost(url.hostname)) continue
     return `${prettyFileLine(file, text, match.index)}: private URL in output\n  hint: Replace localhost/private URLs with production URLs before launch.`
+  }
 }
 
 // Production builds skip drafts, so a draft's output in dist means it leaked, unless a source page
@@ -890,50 +978,44 @@ function discoveryRoute(value: unknown, file: string, fail: (m: string) => void)
   return undefined
 }
 
-function readDiscoveryHead(html: string) {
+function readDiscoveryHead(page: Page) {
+  const { tokens, head } = page
   const links = new Map<string, string[]>()
   let unlisted = false
-  let markedSlug = ''
   let modified: string | undefined
-  let title = ''
   let description = ''
-  new HTMLRewriter()
-    .on('html', {
-      element(el) {
-        markedSlug = decodeEntities(el.getAttribute('data-snz-route') ?? '')
-      },
-    })
-    .on('head title', {
-      text(chunk) {
-        title += chunk.text
-      },
-    })
-    .on('head meta', {
-      element(el) {
-        const content = decodeEntities(el.getAttribute('content') ?? '')
-        if (el.getAttribute('name') === 'description' && !description) description = content
-        if (el.getAttribute('name') === 'robots' && content.split(/[\s,]+/).includes('noindex')) unlisted = true
-        if (el.getAttribute('property') === 'article:modified_time') modified = content
-      },
-    })
-    .on('head link', {
-      element(el) {
-        const key = `${el.getAttribute('rel')}:${el.getAttribute('type') ?? ''}`
-        links.set(key, [...(links.get(key) ?? []), decodeEntities(el.getAttribute('href') ?? '')])
-      },
-    })
-    .transform(html)
-  return { links, unlisted, markedSlug, modified, title, description }
+  for (const meta of openTags(head, 'meta')) {
+    const name = attrOf(meta, 'name')
+    const content = attrOf(meta, 'content') ?? ''
+    if (name === 'description' && !description) description = content
+    if (name === 'robots' && content.split(/[\s,]+/).includes('noindex')) unlisted = true
+    if (attrOf(meta, 'property') === 'article:modified_time') modified = content
+  }
+  for (const link of openTags(head, 'link')) {
+    const key = `${attrOf(link, 'rel')}:${attrOf(link, 'type') ?? ''}`
+    links.set(key, [...(links.get(key) ?? []), attrOf(link, 'href') ?? ''])
+  }
+  const [root] = openTags(tokens, 'html')
+  const [title] = openTags(head, 'title')
+  return {
+    links,
+    unlisted,
+    markedSlug: (root && attrOf(root, 'data-snz-route')) ?? '',
+    modified,
+    title: title ? decodeEntities(titleText(page, title)) : '',
+    description,
+  }
 }
 
 async function checkDiscoveryArtifacts(
   context: BuildContext,
+  site: SiteConfig | undefined,
   fail: (m: string) => void,
   pages: { file: string; discovery: ReturnType<typeof readDiscoveryHead>; readFailure?: PageReadFailure }[],
 ) {
-  const { distDir, srcDir } = context
+  const { distDir } = context
   for (const rel of ['llms.txt', 'llms-full.txt', 'site.manifest.json', 'site.jsonld']) {
-    if (!(await assetExists(distDir, `/${rel}`))) fail(`missing dist/${rel}`)
+    if (!(await linkExists(distDir, `/${rel}`))) fail(`missing dist/${rel}`)
   }
   const manifest = await discoveryJson(distDir, 'site.manifest.json', fail)
   if (!manifest) return
@@ -946,9 +1028,9 @@ async function checkDiscoveryArtifacts(
   const routes = manifest.routes
     .map((value: unknown) => discoveryRoute(value, 'site.manifest.json', fail))
     .filter((route) => route !== undefined)
-  const site = await loadSiteConfig(join(srcDir, 'site.json')).catch(() => undefined)
   if (!site) return // checkSiteJson already reports the source error.
   const publicSlugs = new Set<string>()
+  const noindexSlugs = new Set<string>()
   const sitemap = await readFile(join(distDir, 'sitemap.xml'), 'utf8').catch(() => '')
   const sitemapEntries = [...sitemap.matchAll(/<url\b[^>]*>([\s\S]*?)<\/url>/g)].map((match) => ({
     canonical: decodeEntities(match[1].match(/<loc\b[^>]*>([\s\S]*?)<\/loc>/)?.[1]?.trim() ?? ''),
@@ -972,6 +1054,7 @@ async function checkDiscoveryArtifacts(
     if (markedSlug !== slug) problem('HTML route identity disagrees with output path')
     if (links.get('canonical:')?.length !== 1 || links.get('canonical:')?.[0] !== canonical)
       problem(`canonical must be ${canonical}`)
+    if (slug !== '404' && unlisted) noindexSlugs.add(slug)
     if (slug === '404' || unlisted) return errors
     publicSlugs.add(slug)
     const entries = routesBySlug.get(slug) ?? []
@@ -989,7 +1072,7 @@ async function checkDiscoveryArtifacts(
     const metadataJson = await discoveryJson(distDir, metadataFile, fail)
     const metadata = metadataJson && discoveryRoute(metadataJson, metadataFile, fail)
     if (metadataJson && metadataJson.schemaVersion !== 2) problem(`${metadataFile}: unsupported schemaVersion`)
-    const htmlMetadata = { title: decodeEntities(title), description }
+    const htmlMetadata = { title, description }
     for (const [label, route] of [
       ['manifest', entries[0]],
       ['metadata', metadata],
@@ -1008,7 +1091,7 @@ async function checkDiscoveryArtifacts(
       for (const key of ['html', 'markdown', 'metadata'] as const) {
         if (route.representations[key] !== expectedRepresentations[key])
           problem(`${label} ${key} representation targets another route`)
-        if (!(await assetExists(distDir, expectedRepresentations[key])))
+        if (!(await linkExists(distDir, expectedRepresentations[key])))
           problem(`missing route representation ${expectedRepresentations[key]}`)
       }
     }
@@ -1029,7 +1112,11 @@ async function checkDiscoveryArtifacts(
   })
   for (const errors of pageErrors) for (const error of errors) fail(error)
   for (const route of routes) {
-    if (!publicSlugs.has(route.slug)) fail(`site.manifest.json: route ${route.path} is not a public built page`)
+    if (publicSlugs.has(route.slug)) continue
+    const hint = noindexSlugs.has(route.slug)
+      ? '\n  hint: The page has a noindex robots meta tag. Use <SEO ... unlisted /> in its head instead, or remove the tag.'
+      : ''
+    fail(`site.manifest.json: route ${route.path} is not a public built page${hint}`)
   }
   const publicCanonicals = new Set([...publicSlugs].map((slug) => absoluteUrl(site.url, publicPathFromSlug(slug))))
   for (const entry of sitemapEntries) {

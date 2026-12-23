@@ -179,14 +179,19 @@ function schemaTypeName(value: string | null) {
 
 export function extractHtmlMetadata(html: string) {
   let title = ''
+  let titles = 0
   let description = ''
   const links = new Set<string>()
   const schemas = new Set<string>()
 
   new HTMLRewriter()
     .on('title', {
+      // The head title comes first. A later one names an inline SVG.
+      element() {
+        titles++
+      },
       text(chunk) {
-        title += chunk.text
+        if (titles === 1) title += chunk.text
       },
     })
     .on('meta[name="description"]', {
@@ -202,7 +207,7 @@ export function extractHtmlMetadata(html: string) {
     })
     .on('a[href]', {
       element(el) {
-        const href = el.getAttribute('href')
+        const href = decodeEntities(el.getAttribute('href') ?? '')
         if (!href || !href.startsWith('/') || href.startsWith('//')) return
         const [path] = href.split(/["#?]/)
         if (path) links.add(path)
