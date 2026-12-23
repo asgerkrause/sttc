@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test'
+import { render } from '../build/markdown'
 import { htmlToMarkdown } from '../build/markdown-output'
 
 describe('agent-readable Markdown output', () => {
@@ -64,6 +65,12 @@ describe('agent-readable Markdown output', () => {
   <li>Bread</li>
 </ul>`
     expect(htmlToMarkdown(html)).toBe('- Fruit\n  1. Apple\n     - Red\n     - Green\n  2. Pear\n- Bread')
+  })
+
+  test('keeps the number an ordered list starts at', () => {
+    const html = render('9. nine\n10. ten\n    - nested\n')
+    expect(htmlToMarkdown(html)).toBe('9. nine\n10. ten\n    - nested')
+    expect(htmlToMarkdown('<ol start="0"><li>a</li></ol><ol start="x"><li>b</li></ol>')).toBe('0. a\n\n1. b')
   })
 
   test('reads attributes by name and to their own closing quote', () => {

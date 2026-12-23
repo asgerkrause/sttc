@@ -185,8 +185,10 @@ function tableCell(value: string) {
 }
 
 function list(element: Element, rank: number, nested: boolean) {
+  const start = readAttr(element.attrs, 'start') ?? ''
+  const first = /^\d+$/.test(start) ? Number(start) : 1
   const items = find(element, ['li']).map((item, index) => {
-    const marker = element.name === 'ol' ? `${index + 1}. ` : '- '
+    const marker = element.name === 'ol' ? `${first + index}. ` : '- '
     // Every line of a nested list starts with a kept space; it lines up with this item's text.
     const body = text(renderAll(item, rank + 1, true))
     return marker + (body.includes('\n\0') ? body.replace(/\s*\n\0/g, `\n${'\0'.repeat(marker.length)}`) : body)
