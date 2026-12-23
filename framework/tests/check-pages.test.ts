@@ -113,6 +113,11 @@ describe('public asset references', () => {
     ).toBe('')
   })
 
+  test('only the image, video, and file folders of the own host are checked', async () => {
+    const urls = ['/assets/js/x.js', 'https://fixture.test/assets/js/x.js', '//fixture.test/assets/files']
+    expect(await buildError(page(urls.map((url) => `<img src="${url}" alt="">`).join('')))).toBe('')
+  })
+
   test('comments and visible text are not references', async () => {
     expect(
       await buildError({
@@ -137,6 +142,48 @@ describe('public asset references', () => {
         'src/files/a)b.pdf': 'pdf',
       }),
     ).toBe('')
+  })
+
+  test('punctuation after a path does not make it missing, unless no such file exists either way', async () => {
+    const files = { 'src/files/a.pdf': 'pdf', 'src/files/b.pdf.': 'pdf', "src/files/o'n(1).pdf": 'pdf' }
+    const values = [
+      ':',
+      "'s",
+      "o'n(1).pdf).",
+      'a.pdf.',
+      'a.pdf;',
+      'a.pdf, ',
+      'a.pdf)',
+      "a.pdf'",
+      "a.pdf's",
+      "a.pdf.')",
+      'b.pdf.',
+    ]
+    const html = values.map((value) => `<p title="/assets/files/${value}">x</p>`).join('')
+    const json = JSON.stringify(values.map((value) => `/assets/files/${value}`))
+    expect(await buildError({ ...page(html), ...files, 'src/files/list.json': json })).toBe('')
+    const missing = `<p title="/assets/files/gone.pdf.">x</p><p title="/assets/files/'a'.pdf">x</p>`
+    const error = await buildError({ ...page(missing), ...files })
+    expect(error).toContain('missing public asset /assets/files/gone.pdf.')
+    expect(error).toContain("missing public asset /assets/files/'a'.pdf")
+  })
+
+  test('a srcset is split as in a browser', async () => {
+    const files = { 'src/files/a.pdf': 'pdf', "src/files/o'n.pdf": 'pdf', 'src/files/a,b.pdf': 'pdf' }
+    const srcset = (...values: string[]) =>
+      page(values.map((value) => `<img alt="" src="/assets/files/a.pdf" srcset="${value}">`).join(''))
+    const good = [
+      "/assets/files/a.pdf 1x,/assets/files/o'n.pdf 2x",
+      "/assets/files/a.pdf, /assets/files/o'n.pdf 2x",
+      "/assets/files/a,b.pdf 1x,,/assets/files/o'n.pdf 2x,",
+      "data:image/png;base64,AA== 1x,/assets/files/o'n.pdf (a, b) 2x",
+    ]
+    expect(await buildError({ ...srcset(...good), ...files })).toBe('')
+    const error = await buildError({
+      ...srcset("/assets/files/x'1.pdf 1x,/assets/files/x'2.pdf 2x", "/assets/files/x'3.pdf,\n/assets/files/x'4.pdf"),
+      ...files,
+    })
+    for (const n of [1, 2, 3, 4]) expect(error).toContain(`missing public asset /assets/files/x'${n}.pdf\n`)
   })
 
   test('every place that can hold a reference still fails on a missing file', async () => {

@@ -49,13 +49,17 @@ export async function runChecks(opts: CheckOptions = {}): Promise<CheckReport> {
   await checkSourceContracts(context, fail, warn, !!opts.validatedBuildInputs)
   await checkSeoFiles(context.distDir, fail)
   // Keep the emitted page facts and diagnostics, then release the HTML before reading another page.
-  const pages = await scanPublicPages(context.distDir, (page, readFailure) => ({
-    readFailure,
-    ...inspectBuiltPage(page, !!opts.allowBrokenLinks, site?.url),
-    emitted: inspectEmittedPage(page),
-    discovery: readDiscoveryHead(page),
-    launch: opts.launch ? inspectLaunchPage(page) : undefined,
-  }))
+  const pages = await scanPublicPages(
+    context.distDir,
+    (page, readFailure) => ({
+      readFailure,
+      ...inspectBuiltPage(page, !!opts.allowBrokenLinks, site?.url),
+      emitted: inspectEmittedPage(page),
+      discovery: readDiscoveryHead(page),
+      launch: opts.launch ? inspectLaunchPage(page) : undefined,
+    }),
+    opts.launch,
+  )
   await checkBuiltFiles(context.distDir, fail, pages, site?.url)
   await checkEmittedFiles(context.distDir, context.srcDir, fail, opts.launch ? warn : () => {}, pages)
   await checkDiscoveryArtifacts(context, site, fail, pages)
@@ -98,20 +102,36 @@ async function collectPublicPages(distDir: string) {
 
 type PageReadFailure = { cause: unknown }
 
-/** One built page. Its tokens are read once and shared by every inspection. */
-type Page = { file: string; html: string; tokens: HtmlToken[]; head: HtmlToken[] }
-
-function readPage(file: string, html: string): Page {
-  const tokens = [...htmlTokens(html)]
-  const headEnd = tokens.findIndex((token) => token.kind === 'close' && token.name.toLowerCase() === 'head')
-  return { file, html, tokens, head: headEnd === -1 ? tokens : tokens.slice(0, headEnd) }
+/** One built page. Its tokens are read once and shared by every inspection. Only the launch check needs every plain tag. */
+type Page = {
+  file: string
+  html: string
+  tokens: HtmlToken[]
+  /** Opening tags by lowercase name, `<script>` and `<style>` included. */
+  tags: Map<string, HtmlToken[]>
+  /** The opening tags before `</head>`. */
+  head: Map<string, HtmlToken[]>
 }
 
-/** Opening tags by lowercase name, `<script>` and `<style>` included. */
-function openTags(tokens: HtmlToken[], ...names: string[]) {
-  return tokens.filter(
-    (token) => (token.kind === 'open' || token.kind === 'raw') && names.includes(token.name.toLowerCase()),
-  )
+function readPage(file: string, html: string, launch: boolean): Page {
+  const tokens: HtmlToken[] = []
+  const tags: Page['tags'] = new Map()
+  let head = tags
+  for (const token of htmlTokens(html, 0, launch ? undefined : /^(?:head|title)$/)) {
+    tokens.push(token)
+    if (token.kind === 'open' || token.kind === 'raw') {
+      const name = token.name.toLowerCase()
+      const named = tags.get(name)
+      if (named) named.push(token)
+      else tags.set(name, [token])
+    } else if (head === tags && token.kind === 'close' && token.name.toLowerCase() === 'head')
+      head = new Map([...tags].map(([name, named]) => [name, [...named]]))
+  }
+  return { file, html, tokens, tags, head }
+}
+
+function openTags(tags: Page['tags'], ...names: string[]) {
+  return names.flatMap((name) => tags.get(name) ?? [])
 }
 
 /** An attribute value with its entities decoded. */
@@ -120,12 +140,16 @@ function attrOf(token: HtmlToken, name: string) {
   return value === undefined ? undefined : decodeEntities(value)
 }
 
-async function scanPublicPages<T>(distDir: string, inspect: (page: Page, readFailure?: PageReadFailure) => T) {
+async function scanPublicPages<T>(
+  distDir: string,
+  inspect: (page: Page, readFailure?: PageReadFailure) => T,
+  launch = false,
+) {
   return mapConcurrent(await collectPublicPages(distDir), IO_CONCURRENCY, (file) =>
     readFile(file, 'utf8').then(
       // Bun regex captures can share the entire input's backing store. Detach the compact facts.
-      (html) => structuredClone(inspect(readPage(file, html))),
-      (cause: unknown) => inspect(readPage(file, ''), { cause }),
+      (html) => structuredClone(inspect(readPage(file, html, launch))),
+      (cause: unknown) => inspect(readPage(file, '', launch), { cause }),
     ),
   )
 }
@@ -183,7 +207,10 @@ const ASSET_FOLDER = '/assets/(?:images|videos|files)/'
 const URL_TEXT = '(?:[^"\'`\\s<>()\\\\]+|\\([^"\'`\\s<>()\\\\]*\\))+'
 // An absolute URL is one match, so its path is never mistaken for a path on this site.
 const ASSET_REF_RE = new RegExp(`(?:https?:)?//${URL_TEXT}|${ASSET_FOLDER}${URL_TEXT}`, 'g')
+const ASSET_PATH_RE = new RegExp(`^${ASSET_FOLDER}[^{}]+$`)
 const CSS_QUOTED_URL_RE = /url\(\s*(["'])(.*?)\1\s*\)/gis
+// As in a browser: white space ends a URL, a comma at its end too, and a comma outside parentheses ends its descriptors.
+const SRCSET_URL_RE = /([^\s,]\S*)(?:(?<=,)|(?:[^,(]|\([^)]*(?:\)|$))*)/g
 const ASSET_VALUE_RE = new RegExp(`^${ASSET_FOLDER}[^"\`\\s<>{}\\\\]+$`)
 
 function placeholderErrors(file: string, html: string) {
@@ -201,10 +228,10 @@ function placeholderErrors(file: string, html: string) {
   return errors
 }
 
-function inspectBuiltPage({ file, html, tokens }: Page, allowBrokenLinks: boolean, siteUrl?: string) {
+function inspectBuiltPage({ file, html, tokens, tags }: Page, allowBrokenLinks: boolean, siteUrl?: string) {
   const errors: string[] = []
   if (!html) return { file, errors: [`missing ${file}`], assets: [], links: [] }
-  const blocks = openTags(tokens, 'script').filter((token) => attrOf(token, 'type') === 'application/ld+json')
+  const blocks = openTags(tags, 'script').filter((token) => attrOf(token, 'type') === 'application/ld+json')
   if (blocks.length === 0) errors.push(`${file}: no application/ld+json`)
   for (const { body } of blocks) {
     try {
@@ -215,7 +242,7 @@ function inspectBuiltPage({ file, html, tokens }: Page, allowBrokenLinks: boolea
     }
   }
   errors.push(...placeholderErrors(file, html))
-  const links = allowBrokenLinks ? [] : openTags(tokens, 'a', 'area', 'link').flatMap(rootLinks)
+  const links = allowBrokenLinks ? [] : [...new Set(openTags(tags, 'a', 'area', 'link').flatMap(rootLinks))]
   return { file, errors, assets: pageAssetRefs(tokens, siteUrl), links }
 }
 
@@ -268,7 +295,9 @@ async function checkBuiltFiles(
   }
 
   const assetErrors = await mapConcurrent([...assetOwners], IO_CONCURRENCY, async ([ref, file]) => {
-    if (await builtAssetExists(distDir, ref)) return null
+    // A value that starts with a path may go on after it, as `a.pdf.` and `a.pdf's` do.
+    const shorter = [/(?:[.,;:)']|'s)+$/, /(?<!\/)[.,;:]*[)'].*$/].map((rest) => ref.replace(rest, ''))
+    for (const path of new Set([ref, ...shorter])) if (await builtAssetExists(distDir, path)) return null
     return `${file}: missing public asset ${ref}\n  hint: ${missingPublicAssetHint(ref)}`
   })
   for (const error of assetErrors.filter((value): value is string => !!value).sort()) fail(error)
@@ -288,7 +317,7 @@ export function extractBuiltPublicAssetRefs(text: string, siteUrl?: string) {
     const ref = siteRelative(match, siteUrl)
       .replace(/[.,;:]+$/, '')
       .replace(/[?#].*$/, '')
-    if (!ref.startsWith('/assets/') || /[{}]/.test(ref)) continue
+    if (!ASSET_PATH_RE.test(ref)) continue
     refs.add(ref)
   }
   return [...refs].sort()
@@ -323,13 +352,13 @@ function jsonAssetRefs(json: string, siteUrl?: string) {
   }
 }
 
-/** References in one attribute. White space ends a URL in a `srcset`. */
+/** References in one attribute. */
 function attrAssetRefs(name: string, source: string, siteUrl?: string) {
   const value = decodeEntities(source.trim())
   if (!value.includes('/assets/')) return []
   if (name === 'style') return cssAssetRefs(value, siteUrl)
   if (!name.endsWith('srcset')) return valueAssetRefs(value, siteUrl)
-  return value.split(/,?\s+/).flatMap((part) => valueAssetRefs(part, siteUrl))
+  return [...value.matchAll(SRCSET_URL_RE)].flatMap(([, url = '']) => valueAssetRefs(url.replace(/,+$/, ''), siteUrl))
 }
 
 /** References in attributes, scripts, and styles. Comments and visible text hold none. */
@@ -340,7 +369,7 @@ function pageAssetRefs(tokens: HtmlToken[], siteUrl?: string) {
   }
   for (const { name, attrs, body } of tokens) {
     // Most tags cannot hold a reference. An entity may hide one.
-    if (/\/assets\/|&/.test(attrs))
+    if (attrs && /\/assets\/|&/.test(attrs))
       for (const [name, value] of readAttrs(attrs)) add(attrAssetRefs(name, value, siteUrl))
     if (!body.includes('/assets/')) continue
     if (name.toLowerCase() === 'style') add(cssAssetRefs(body, siteUrl))
@@ -547,7 +576,7 @@ function hasCacheHeader(rule: VercelHeaderRule, valueIncludes: string) {
   )
 }
 
-function inspectEmittedPage({ file, html, tokens, head }: Page) {
+function inspectEmittedPage({ file, html, tags, head }: Page) {
   const messages: { kind: 'error' | 'warning'; message: string }[] = []
   const fail = (message: string) => messages.push({ kind: 'error', message })
   const warn = (message: string) => messages.push({ kind: 'warning', message })
@@ -557,7 +586,7 @@ function inspectEmittedPage({ file, html, tokens, head }: Page) {
     )
   }
 
-  const stylesheets = openTags(tokens, 'link').filter(
+  const stylesheets = openTags(tags, 'link').filter(
     (link) =>
       attrOf(link, 'rel')?.toLowerCase() === 'stylesheet' &&
       attrOf(link, 'data-snz-route-css') === undefined &&
@@ -726,7 +755,7 @@ function weakDescription(description: string) {
 }
 
 function inspectLaunchPage(page: Page) {
-  const { file, html, tokens, head } = page
+  const { file, html, tokens, tags, head } = page
   const errors: string[] = []
   const warnings: string[] = []
   if (!html) return { errors, warnings, title: '', desc: '', privateUrl: undefined }
@@ -738,7 +767,7 @@ function inspectLaunchPage(page: Page) {
     )
   if (titles.length > 1) errors.push(`${file}: multiple page titles\n  hint: Keep one <SEO /> entry per route.`)
 
-  const descriptions = openTags(tokens, 'meta')
+  const descriptions = openTags(tags, 'meta')
     .filter((meta) => attrOf(meta, 'name')?.toLowerCase() === 'description')
     .map((meta) => attrOf(meta, 'content') ?? '')
   if (descriptions.length === 0)
@@ -751,12 +780,12 @@ function inspectLaunchPage(page: Page) {
       `${file}: weak meta description\n  hint: Use a specific 50–160 character summary; do not ship placeholders.`,
     )
 
-  const h1s = openTags(tokens, 'h1')
+  const h1s = openTags(tags, 'h1')
   if (h1s.length === 0) errors.push(`${file}: missing H1\n  hint: Add one visible <h1> that names the page.`)
   if (h1s.length > 1)
     errors.push(`${file}: multiple H1s\n  hint: Keep one primary <h1>; demote section headings to <h2>.`)
 
-  for (const img of openTags(tokens, 'img')) {
+  for (const img of openTags(tags, 'img')) {
     if (attrOf(img, 'alt') === undefined)
       errors.push(
         `${prettyFileLine(file, html, img.index)}: image missing alt\n  hint: Add descriptive alt text, or alt="" for decorative images.`,
@@ -1003,10 +1032,10 @@ function readDiscoveryHead(page: Page) {
   let description = ''
   for (const meta of openTags(head, 'meta')) {
     const name = attrOf(meta, 'name')
-    const content = attrOf(meta, 'content') ?? ''
-    if (name === 'description' && !description) description = content
-    if (name === 'robots' && content.split(/[\s,]+/).includes('noindex')) unlisted = true
-    if (attrOf(meta, 'property') === 'article:modified_time') modified = content
+    const content = () => attrOf(meta, 'content') ?? ''
+    if (name === 'description' && !description) description = content()
+    if (name === 'robots' && /(?:^|[\s,])noindex(?:[\s,]|$)/.test(content())) unlisted = true
+    if (attrOf(meta, 'property') === 'article:modified_time') modified = content()
   }
   for (const link of openTags(head, 'link')) {
     const key = `${attrOf(link, 'rel')}:${attrOf(link, 'type') ?? ''}`
@@ -1089,9 +1118,9 @@ async function checkDiscoveryArtifacts(
     const metadataJson = await discoveryJson(distDir, metadataFile, fail)
     const metadata = metadataJson && discoveryRoute(metadataJson, metadataFile, fail)
     if (metadataJson && metadataJson.schemaVersion !== 2) problem(`${metadataFile}: unsupported schemaVersion`)
-    for (const target of Object.values(expectedRepresentations)) {
-      if (!(await linkExists(distDir, target))) problem(`missing route representation ${target}`)
-    }
+    // The HTML is this page, and the Markdown is read below.
+    if (!metadataJson && !(await linkExists(distDir, expectedRepresentations.metadata)))
+      problem(`missing route representation ${expectedRepresentations.metadata}`)
     const htmlMetadata = { title, description }
     for (const [label, route] of [
       ['manifest', entries[0]],
@@ -1124,6 +1153,7 @@ async function checkDiscoveryArtifacts(
       problem('HTML modified date disagrees with manifest lastModified')
     const markdown = await readFile(join(distDir, routeMarkdownPathFromSlug(slug).slice(1)), 'utf8').catch(() => null)
     const alias = await readFile(join(distDir, expectedRepresentations.markdown.slice(1)), 'utf8').catch(() => null)
+    if (alias === null) problem(`missing route representation ${expectedRepresentations.markdown}`)
     if (markdown === null || alias === null || markdown !== alias)
       problem('same-path Markdown alias differs from routes Markdown')
     return errors
