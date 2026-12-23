@@ -394,11 +394,20 @@ describe('page names', () => {
 })
 
 test('the launch check finds a private host without a scheme', async () => {
-  for (const url of ['//localhost:3000/', '//%6cocalhost:4000', '//127%2E0%2E0%2E1/', 'http://localhost%2Fx'])
+  for (const url of [
+    '//localhost:3000/',
+    ' //localhost:4000',
+    '//%6cocalhost:4000',
+    '//127%2E0%2E0%2E1/',
+    'http://localhost%2Fx',
+  ])
     expect(await launch(`<a href="${url}">Demo</a>`), url).toContain('private URL')
   expect(await launch('<a href=//localhost:3000/>Demo</a>')).toContain('private URL')
+  const srcset = '//a.example.org/a.png 1x, //localhost/b.png 2x'
+  expect(await launch(`<img src="https://a.example.org/a.png" alt="A" srcset="${srcset}">`)).toContain('private URL')
   for (const url of [
     'https://a.example.org/x(//localhost)/y',
+    'https://a.example.org/url(//localhost)/b',
     'https://a.example.org/?host=//10.1.2.3',
     '//a.example.org',
   ])

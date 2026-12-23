@@ -892,7 +892,7 @@ function isPrivateHost(hostname: string) {
 
 // Without a scheme only at the start of a value, so `?host=//localhost` and `a//localhost` are not URLs of their own.
 const URL_HOST_RE =
-  /(?:https?:|(?<=["']|\s[\w:-]+\s*=\s*|url\(\s*))\/\/(?:[^\s"'<>/@]*@)?(\[[\da-f:.]+\]|[\p{L}\p{M}\p{N}._%-]+)/giu
+  /(?:https?:|(?<=["']|\s[\w:-]+\s*=\s*["']?\s*|srcset\s*=\s*["'][^"']*,\s*|(?<![\w/-])url\(\s*))\/\/(?:[^\s"'<>/@]*@)?(\[[\da-f:.]+\]|[\p{L}\p{M}\p{N}._%-]+)/giu
 
 function privateOutputUrl(file: string, text: string) {
   for (const match of text.matchAll(URL_HOST_RE)) {
