@@ -10,6 +10,93 @@
 - Read a heading's id only from its `id` attribute, not from similar text in another attribute.
 - Markdown: escape code, URLs, alt text, and titles once, render link and image titles and `<...>` targets, allow images and code inside links, keep emphasis out of code and URLs, and start a link at its own `[`.
 - Keep `style` attributes whole when a string, `url(...)`, brackets, or an entity in a value holds a semicolon.
+- These can make a site fail that built before:
+  - broken links with a fragment, a query, or single quotes, and links to an asset folder without a page;
+  - page names with `#`, `?`, or `%`, and public pages under `/assets/` or named after a file the build writes, such as `robots.txt`;
+  - a component in a page's leading `<head>`, and a misspelled `{:else...}`;
+  - in markdown, unsafe HTML inside a component, and a component attribute that starts with `javascript:`, unless it is plain text such as `title` or `alt`;
+  - in the launch check, private IP addresses.
+- Heading ids change where the old text was wrong: `## DATABASE_URL` is now `database-url`, not `databaseurl`, and code or attribute text in a heading no longer counts. Update links to the old ids.
+- Keep named slots with the component they are written in; a parent no longer takes the slots of nested components.
+- Run a component's script, and apply its class attributes and `track`, whatever attribute syntax its root element uses, and also when that root is another component.
+- Stop component cycles with an error that names the components, instead of running out of memory, also when each level doubles its slot or an attribute.
+- Allow more than 1024 components on one page.
+- Keep slot text and code samples exactly as written when they pass through a component.
+- Report the right file and line for errors after multi-line components, inside component files, and in slot content.
+- Accept `{:else }` with spaces, and fail the build for any other malformed `{:else...}`.
+- Treat `{{ name }}` like `{{name}}` in component files.
+- Allow hyphenated attributes such as `aria-label` in placeholders, conditions, and filters.
+- Escape JSON data that looks like `{ "kind": "html", "value": ... }` instead of inserting it as HTML.
+- Drop an optional attribute with no value however it is written: with single quotes, no quotes, spaces around the `=`, or a filter such as `{{color | lower}}`.
+- Fail the build on a component in a page's leading `<head>`, instead of publishing the raw tag.
+- Keep text in an attribute value that looks like another attribute when an optional attribute has no value.
+- Give every page the structured data its own components declare. Pages that were built at the same time lost it, most often markdown posts, and `uses` in `site.manifest.json` could be wrong.
+- Security: check HTML inside components in markdown. Unsafe tags, `on*` attributes, `srcdoc`, `javascript:` URLs, malformed tags, and components inside HTML attributes there now fail the build. They were published unchanged, and some handlers appeared only after an unset attribute was dropped.
+- Accept any info string on a code fence, such as `c++` or `ts title="a.ts"`. These broke the rest of the post.
+- Keep `snake_case` words and spaced `*` as written in markdown, and support backslash escapes.
+- Keep ordered list numbers, and support nested lists, wrapped items, and code inside items.
+- Start a new list when the bullet marker changes.
+- Pass components through when they sit on adjacent lines, come before text, or have `>` in an attribute, and render complete components inside list items.
+- Render `<hr>` on its own line as a rule when text or a list follows it directly.
+- Print a closing component tag with no open tag as text instead of publishing a stray tag.
+- Keep parentheses in markdown URLs, accept image paths in `<...>`, and render bare `<sup>`, `<sub>`, `<kbd>`, `<mark>`, and `<br>` inside text.
+- Stop rejecting code samples and comparisons such as `x < input` as unsafe HTML.
+- Name the right line in unsafe markdown errors, and show image paths there as written.
+- Leave out the `id` on headings that have no Latin letters or digits. Two of them failed the build.
+- Suggest rewording a heading when two headings in a markdown file collide.
+- Read content files with Windows line endings or a byte order mark.
+- Accept dates with a UTC offset, and treat dates without a time zone as UTC on every build machine.
+- Use `dateModified`, `modified`, or `updated` as the modified date in every output. The last two failed the build.
+- Publish optimized image paths in `feed.json`, and leave image URLs on other hosts and in markdown code unchanged.
+- Accept lists and objects for required front-matter fields.
+- Show a tag as plain text when it has no tag page, instead of a broken link that fails the build.
+- Sort the posts index by date for every accepted date format, and emit a valid `datetime`.
+- Drop control characters that made `feed.xml` invalid.
+- Name the line of the post in component errors.
+- Optimize images on the site's own host when the URL spells the host in non-ASCII letters or with the default port.
+- Report broken internal links that carry a fragment or query, or that use single quotes or an area element.
+- Report links to an asset folder that has no page, such as /assets/files.
+- Stop reporting links, assets, slots, and placeholders in HTML comments, and links in code samples and in data attributes that are not links. A commented-out `<SEO />` no longer counts.
+- Stop treating files on other hosts as missing local assets.
+- Accept links to every file the build writes, such as /feed.xml, /sitemap.xml, and /site.jsonld.
+- Decode entities in links, and keep parentheses and apostrophes in asset names, also in srcset and in quoted CSS url() values.
+- Split srcset as a browser does, also without a space after the comma.
+- Ignore the title of an SVG when reading the page title.
+- Build heading ids from the heading text only, also when an attribute or a comment in the heading contains >.
+- Accept an image alt as the name of a link, and accept a bare alt as an empty alt, in the launch check.
+- Judge private and local hosts by their real hostname in the launch check, and reject private IP addresses.
+- Give authors with non-Latin names their own identity in structured data.
+- Accept a full schema.org URL for product availability.
+- Keep indentation in code blocks in the Markdown files.
+- Keep words apart at line breaks, indent nested lists, and keep headings and table rows on one line in the Markdown files.
+- Read image and link attributes correctly in the Markdown files when they contain an apostrophe or sit beside a data attribute.
+- Keep list items, table cells, and definitions without end tags in the Markdown files.
+- Build a page named home.html at /home/.
+- Fail with a clear message when a page name contains #, ?, or %, or when a page would write over the build's own files, including feed.xml and feed.json on a site with posts.
+- Escape & in sitemap addresses.
+- Point to <SEO unlisted /> when a page has its own noindex tag.
+- Report the correct line for errors in nested site.json settings.
+- Write Allow: / for a robots group without rules.
+- Keep the first number of an ordered list, and keep markup out that a component prints inside an attribute, in the Markdown files.
+- Accept `max` and `quality` on `<Image>` in pages, content templates, and components. Each image is encoded with the largest values it renders with anywhere on the site. A render without them counts as 1200 and 82, also through a forwarded `src`, an `{#each}` loop, or Markdown.
+- Ignore `<Image>` tags inside HTML comments. They no longer fail the build or change an image's size.
+- Re-encode an image that was replaced during a failed build instead of publishing the old one. The first build after the upgrade encodes every image once.
+- Give a responsive variant its own file name when another image already owns it, such as `hero-640`.
+- Copy SVG files from subfolders of `src/images/`.
+- Keep external `@import` rules working after local imports, with their conditions and layer order.
+- Point relative `url()` paths in imported stylesheets at the copied files.
+- Copy a font that is a symlink under `src/styles/`, or sits in a symlinked folder there, when the CSS names it.
+- Read CSS strings, comments, and unquoted `url()` values correctly.
+- Apply the `media` attribute of component and route `<style>` blocks.
+- Ignore scripts, styles, and data blocks inside HTML comments.
+- Leave data scripts such as `speculationrules`, `importmap`, `application/json`, and `text/plain` for consent tools in the page instead of compiling them. In a route they may also stand before its own scripts and its `<head>`.
+- Keep blank lines in `<pre>` and line breaks in script template literals as written.
+- Keep names in `src/app.ts` separate from shell, component, and route scripts.
+- Run every function registered for a component once per root, next to its lifecycle script.
+- Give late `onVisible` and `onActive` subscribers their first state.
+- Run an `onPage` handler registered inside another handler once.
+- Serve the site's 404 page for malformed, over-long, and unknown dotted paths in dev and preview.
+- Rebuild in dev when `.pages.yml` changes.
 
 ## 0.3.3
 
