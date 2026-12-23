@@ -80,6 +80,7 @@ if (process.env.SWAP) {
   const readdir = fsp.readdir
   fsp.readdir = async (dir, options) => {
     if (fs.realpathSync(dir).startsWith(outside)) console.log('[listed outside]')
+    if (dir === process.cwd() + '/dist') console.log('[listed output]')
     const entries = await readdir(dir, options)
     if (dir === process.cwd() + '/src') console.log('[scan]')
     if (dir === after && fs.existsSync(outside + '/go')) {
@@ -231,6 +232,31 @@ async function makeBuiltSite() {
   tempDirs.push(root)
   await writeFile(join(root, 'package.json'), '{"private":"outside dist"}')
   return { root, repo }
+}
+
+// Hide a directory for the entire first child build, then restore it before dev observes the exit.
+async function swapDuringBuild(dir: string, path: string) {
+  const gate = await tempDir('snz-dev-swap-')
+  await mkdir(join(gate, 'photos'))
+  await writeFile(
+    join(gate, 'bun'),
+    `#!/bin/sh
+if [ -e "${gate}/once" ]; then exec "${process.execPath}" "$@"; fi
+touch "${gate}/once"
+if [ -d "${path}" ]; then mv "${path}" "${path}-saved"; fi
+ln -s "${gate}" "${path}"
+"${process.execPath}" "$@"
+code=$?
+unlink "${path}"
+if [ -d "${path}-saved" ]; then mv "${path}-saved" "${path}"; fi
+exit $code
+`,
+    { mode: 0o755 },
+  )
+  return spawnDev(dir, {
+    preload: await watchProbe(),
+    env: { DROP_EVENTS: '1', PATH: `${gate}${delimiter}${process.env.PATH}` },
+  })
 }
 
 describe.concurrent('dev server smoke', () => {
@@ -394,6 +420,7 @@ exit $code
       { name: 'src/images/nested', after: 'src/images' },
       { name: 'src/uploads', input: 'src/uploads' },
       { name: 'src/uploads', input: 'src/uploads/photos' },
+      { name: 'src/uploads', input: 'src/uploads/photos', redirect: true },
       { name: 'assets', input: 'assets/photos', alias: 'src/assets' },
       { name: 'library', input: 'library/photos', alias: 'src/library', missing: true },
       { name: 'pictures', input: 'pictures', alias: 'src/portfolio', child: 'work' },
@@ -401,7 +428,7 @@ exit $code
       { name: 'media' },
     ]
     await Promise.all(
-      cases.map(async ({ name, linked, alias, missing, child = '', input = 'src/images', after = 'src' }) => {
+      cases.map(async ({ name, linked, alias, missing, redirect, child = '', input = 'src/images', after = 'src' }) => {
         const dir = await makeDevProject()
         const target = join(dir, name)
         const outside = await tempDir('snz-dev-outside-')
@@ -415,7 +442,10 @@ exit $code
           if (child) await Promise.all([mkdir(join(target, child)), mkdir(join(outside, child))])
           await symlink(join(target, child), join(dir, alias), 'dir')
         }
-        if (subdir && !missing) await mkdir(join(outside, subdir))
+        // A second link can put the media input outside its already external parent.
+        if (redirect) await symlink(await tempDir('snz-dev-media-'), join(outside, subdir), 'dir')
+        else if (subdir && !missing) await mkdir(join(outside, subdir))
+        await symlink(dir, join(dir, 'src/project'), 'dir')
         await writeFile(join(dir, '.pages.yml'), `media:\n  input: ${input}\n`)
         const dev = spawnDev(dir, {
           preload: await watchProbe(),
@@ -426,6 +456,7 @@ exit $code
         await waitFor(async () => (dev.output().split('[swapped]')[1] ?? '').split('[scan]').length > 2)
         expect(dev.output()).not.toContain(`[opened] ${outside};`)
         expect(dev.output()).not.toContain('[listed outside]')
+        expect(dev.output()).not.toContain('[listed output]')
 
         await rm(target)
         await mkdir(join(target, subdir), { recursive: true })
@@ -518,13 +549,18 @@ exit $code
     await symlink(join(dir, 'dist'), join(dir, 'src/latest'), 'dir')
     await symlink(dir, join(dir, 'src/project'), 'dir')
     const cache = join(dir, 'node_modules/.cache/sttc')
-    await mkdir(cache, { recursive: true })
+    // The first build creates the cache alongside an existing dependency.
+    await mkdir(join(dir, 'node_modules/pkg/photos'), { recursive: true })
+    await writeFile(join(dir, '.pages.yml'), 'media:\n  input: node_modules/pkg/photos\n')
     await symlink(cache, join(dir, 'src/cache'), 'dir')
     const dev = spawnDev(dir)
     const base = await dev.ready
     // Redirected dev output in the project root must not count as a change.
     await writeFile(join(dir, 'dev.log'), dev.output())
+    await mkdir(cache, { recursive: true })
     await writeFile(join(cache, 'image.json'), '{}')
+    await writeFile(join(dir, 'src/.draft'), '')
+    await symlink(join(dir, 'dist'), join(dir, 'src/current'), 'dir')
     await untilQuiet(dev)
     expect(dev.count('built ')).toBe(1)
 
@@ -559,6 +595,56 @@ exit $code
     expect(dev.count(`watch failed for ${files}: fixture watch limit`)).toBe(1)
     expect(dev.count('Edits there rebuild on the next scan.')).toBe(1)
   }, 40_000)
+
+  test('restores a linked page directory after an intermediate link moves', async () => {
+    const dir = await makeDevProject()
+    const pages = join(dir, 'src/pages')
+    const alias = join(dir, 'links', 'alias')
+    await rename(pages, join(dir, 'library'))
+    await mkdir(join(dir, 'links'))
+    await symlink('../library', alias, 'dir')
+    await symlink(alias, pages, 'dir')
+    const dev = await swapDuringBuild(dir, alias)
+    const home = await dev.ready
+    await waitFor(async () => (await text(home)).body.includes('Before rebuild'))
+    expect((await text(home)).response.status).toBe(200)
+  }, 40_000)
+
+  test('restores a nested route hidden for one successful build', async () => {
+    const dir = await makeDevProject()
+    const docs = join(dir, 'src/pages/guide/docs')
+    await mkdir(docs, { recursive: true })
+    await writeFile(join(docs, 'article.html'), '<h1>Restored route</h1>')
+    const dev = await swapDuringBuild(dir, docs)
+    const home = await dev.ready
+    await waitFor(async () => dev.count('built ') === 2)
+    expect((await text(`${home}/guide/docs/article/`)).body).toContain('Restored route')
+  }, 40_000)
+
+  test.each(['present', 'linked', 'indirect', 'missing'])(
+    'restores a media folder that was %s before the failed build',
+    async (state) => {
+      const dir = await makeDevProject()
+      const uploads = join(dir, 'assets', 'uploads')
+      const photos = join(uploads, 'photos')
+      const missing = state === 'missing'
+      await mkdir(missing ? join(dir, 'assets') : photos, { recursive: true })
+      if (!missing) await writeFile(join(photos, 'two.png'), PNG)
+      const alias = join(dir, 'links', 'alias')
+      if (state === 'indirect') {
+        await mkdir(join(dir, 'links'))
+        await symlink('../assets/uploads/photos', alias, 'dir')
+        await symlink(alias, join(dir, 'src/images'), 'dir')
+      } else if (state === 'linked') await symlink(photos, join(dir, 'src/images'), 'dir')
+      else await writeFile(join(dir, '.pages.yml'), 'media:\n  input: assets/uploads/photos\n')
+      const dev = await swapDuringBuild(dir, state === 'indirect' ? alias : uploads)
+      const home = await dev.ready
+      await waitFor(async () => dev.output().includes('Image source root escapes the project'))
+      await waitFor(async () => (await text(home)).response.status === 200)
+      expect((await fetch(`${home}/assets/images/two.webp`)).status).toBe(missing ? 404 : 200)
+    },
+    40_000,
+  )
 
   test('follows replaced directories and nested PagesCMS media through config errors', async () => {
     const dir = await makeDevProject()

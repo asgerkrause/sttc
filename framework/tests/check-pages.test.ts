@@ -313,13 +313,14 @@ describe('launch rules', () => {
       expect(await launch('<a href="https://www.local.ch/en">Swiss</a> http://localhost.example.org', url)).toBe('')
   })
 
-  test('private hosts fail as site.url', async () => {
-    const hosts =
-      'localhost app.localhost my-mac.local example.com www.example.com 0.0.0.0 127.0.0.1 127.1 10.0.0.8 172.16.0.1 192.168.1.10 169.254.1.1 [::1] [fd00::1] [fe80::1] localhost.'
-    for (const host of hosts.split(' '))
-      expect(await launch('', `https://${host}`)).toContain('launch site.url must be a public https URL')
-    expect(await launch('', 'http://fixture.test')).toContain('launch site.url must be a public https URL')
-  })
+  const hosts =
+    'localhost app.localhost my-mac.local example.com www.example.com 0.0.0.0 127.0.0.1 127.1 10.0.0.8 172.16.0.1 192.168.1.10 169.254.1.1 [::1] [fd00::1] [fe80::1] localhost.'
+  test.each([...hosts.split(' ').map((host) => `https://${host}`), 'http://fixture.test'])(
+    '%s fails as site.url',
+    async (url) => {
+      expect(await launch('', url)).toContain('launch site.url must be a public https URL')
+    },
+  )
 
   test('private hosts fail in output', async () => {
     for (const url of [
@@ -403,6 +404,9 @@ test('the launch check finds a private host without a scheme', async () => {
   ])
     expect(await launch(`<a href="${url}">Demo</a>`), url).toContain('private URL')
   expect(await launch('<a href=//localhost:3000/>Demo</a>')).toContain('private URL')
+})
+
+test('the launch check finds a private host in a srcset candidate', async () => {
   for (const srcset of [
     '//a.example.org/a.png 1x, //localhost/b.png 2x',
     "//a.example.org/o'neil.png 1x, //localhost/b 2x",
@@ -410,6 +414,9 @@ test('the launch check finds a private host without a scheme', async () => {
     '//a.example.org/foo&nbsp;(img 1x, //localhost/b 2x',
   ])
     expect(await launch(`<img alt="A" srcset="${srcset}">`), srcset).toContain('private URL')
+})
+
+test('the launch check finds a private host in other URL attributes', async () => {
   for (const tag of [
     '<a href="/" ping="/x //localhost/y">Demo</a>',
     '<q cite="//localhost/doc">Demo</q>',
@@ -417,14 +424,23 @@ test('the launch check finds a private host without a scheme', async () => {
     '<object data=" //localhost/"></object>',
   ])
     expect(await launch(tag), tag).toContain('private URL')
+})
+
+test('the launch check keeps commas inside srcset URLs', async () => {
   for (const srcset of [
     'https://a.example.org/crop,//localhost/b 2x',
     'https://a.example.org/b,&nbsp;//localhost/b 2x',
   ])
     expect(await launch(`<img alt="A" srcset="${srcset}">`), srcset).toBe('')
+})
+
+test('the launch check accepts private hosts in code samples and prose', async () => {
   for (const attr of ['data-example-srcset', 'data', 'src', 'cite', 'action'])
     expect(await launch(`<code-sample ${attr}=" //localhost/ is the local server.">Demo</code-sample>`), attr).toBe('')
   expect(await launch('<p>Set host = " //localhost" in development.</p>')).toBe('')
+})
+
+test('the launch check accepts public hosts with a private host in the path or query', async () => {
   for (const url of [
     'https://a.example.org/x(//localhost)/y',
     'https://a.example.org/p.url(//localhost)/b',

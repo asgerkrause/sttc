@@ -1,10 +1,10 @@
-import { realpathSync, watch } from 'fs'
+import { lstatSync, readlinkSync, realpathSync, watch } from 'fs'
 import { lstat, readdir, stat } from 'fs/promises'
-import { basename, dirname, join, relative, sep } from 'path'
+import { basename, dirname, join, relative, resolve, sep } from 'path'
 import { spawn } from 'bun'
 import { loadContentCollections } from './build/content'
 import { findDistFile, requestPath } from './build/dist-file'
-import { configuredImageRoots } from './build/images'
+import { configuredImageRoots, type ImageSourceRoot } from './build/images'
 import { isAssetPath } from './runtime/lib/paths.js'
 
 const packageRoot = import.meta.dir
@@ -62,12 +62,14 @@ async function check() {
   checking = true
   changedWhileChecking = false
   const started = performance.now()
-  const files = await scanSources()
+  const { files, roots } = await scanSources()
   const scanMs = performance.now() - started
   const changed = !Bun.deepEquals(files, builtFrom)
   if (changed) {
     builtFrom = files
+    const folders = folderStamps(files, roots)
     await runBuild()
+    if (!Bun.deepEquals(folders, folderStamps(files, roots))) builtFrom.clear()
   }
   checking = false
   // Target 1% idle work on large sites without letting one slow scan hide an edit for minutes.
@@ -338,6 +340,33 @@ function mediaTarget(path: string) {
   return path
 }
 
+// A directory can disappear and return while a child builds, leaving every file stamp unchanged.
+function folderStamps(files: Map<string, string>, roots: ImageSourceRoot[]) {
+  const folders = new Set<string>()
+  function add(path: string) {
+    for (; !folders.has(path) && isSourceFolder(path); path = dirname(path)) folders.add(path)
+  }
+  // Directory links carry their target path instead of a numeric file stamp.
+  for (const [file, stamp] of files) add(stamp.startsWith(root + sep) ? file : dirname(file))
+  for (const { dir } of roots) {
+    const target = mediaTarget(dir)
+    if (!isSourceFolder(target)) continue
+    add(dir)
+    add(target)
+  }
+
+  const stamps = new Map<string, string>()
+  for (const path of folders) {
+    try {
+      const entry = lstatSync(path)
+      stamps.set(path, `${entry.ino}:${entry.ctimeMs}`)
+      // Include intermediate links, even when their final target is unchanged.
+      if (entry.isSymbolicLink() && isSourceFolder(resolveNow(path))) add(resolve(dirname(path), readlinkSync(path)))
+    } catch {}
+  }
+  return stamps
+}
+
 /** Only ordinary sources can point outside the project. */
 async function sourceFolders(files: Map<string, string>) {
   const roots = await configuredImageRoots(root).catch((error: unknown) => {
@@ -387,12 +416,12 @@ async function sourceFolders(files: Map<string, string>) {
     const real = sourceTarget(dir)
     if (real && real !== dir) for (const [file, stamp] of await fileStamps(real, false)) files.set(file, stamp)
   }
-  return dirs
+  return { dirs, roots }
 }
 
 async function scanSources() {
   const files = new Map<string, string>()
-  const optional = await sourceFolders(files)
+  const { dirs: optional, roots } = await sourceFolders(files)
   for (const [path, { required }] of watchers) if (!required && !optional.has(path)) closeWatcher(path)
   const trees = await Promise.all([
     watchTree(src, false), // root files plus creation/removal of managed source subdirectories
@@ -402,7 +431,7 @@ async function scanSources() {
     ...[...optional].map((path) => watchTree(path, true, false)),
   ])
   for (const [path, stamp] of trees.flat()) files.set(path, stamp)
-  return files
+  return { files, roots }
 }
 
 await check()
