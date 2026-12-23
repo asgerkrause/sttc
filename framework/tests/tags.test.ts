@@ -81,6 +81,8 @@ describe('component tag parser', () => {
 
   test('closes a script in any letter case and stays fast on unfinished tags', () => {
     expect(nextComponent('<script src="/a.js"></SCRIPT ><Card />')?.name).toBe('Card')
+    expect(nextComponent('<sCript>"<Gone />"</sCript><Card />')?.name).toBe('Card')
+    expect(nextComponent('<Script src="/a.js" />')?.name).toBe('Script')
     const started = performance.now()
     for (const tail of ['x'.repeat(50_000), ' a'.repeat(25_000), ' a="b"'.repeat(8_000), '<a'.repeat(5_000)])
       expect(nextComponent(`<a${tail}`)).toBeNull()

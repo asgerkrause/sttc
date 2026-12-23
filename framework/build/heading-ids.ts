@@ -23,7 +23,7 @@ export function ensureHeadingIds(html: string, fileHint: string): string {
       let at = token.end
       let next = tokens[i + 1]
       for (let j = i + 1; next && !(next.kind === 'close' && next.name.toLowerCase() === name); next = tokens[++j]) {
-        if (next.kind !== 'comment') continue
+        if (next.kind !== 'comment' && next.kind !== 'raw') continue
         text += html.slice(at, next.index)
         at = next.end
       }

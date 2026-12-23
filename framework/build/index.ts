@@ -205,23 +205,38 @@ function enrichRouteHead(
   return applyArticleMeta(graph, extraJsonLd)
 }
 
+// Markup inside these never becomes page elements, so a <main> there is not the route's.
+const INERT_TAG_RE = /^(?:template|textarea|title|noscript|iframe|xmp|noembed|noframes)$/
+
 /** Splits the shell inside its empty <main>, where every route body goes. */
 function splitShell(shellHtml: string) {
   let open: HtmlToken | undefined
-  let templates = 0
+  let inert = ''
+  let depth = 0
   for (const token of htmlTokens(shellHtml)) {
     if (token.kind === 'comment') continue
-    // Template content is inert, so a <main> there never shows.
-    if (token.name.toLowerCase() === 'template') templates += token.kind === 'open' ? 1 : -1
-    if (templates > 0) continue
-    if (open && token.kind === 'close' && token.name.toLowerCase() === 'main') {
+    const name = token.name.toLowerCase()
+    const opens = token.kind === 'open' && !token.attrs.endsWith('/')
+    if (inert) {
+      // Only templates nest; the others hold plain text.
+      if (name === inert && token.kind === 'close') depth--
+      else if (name === 'template' && inert === name && opens) depth++
+      if (depth === 0) inert = ''
+      continue
+    }
+    if (opens && INERT_TAG_RE.test(name)) {
+      inert = name
+      depth = 1
+      continue
+    }
+    if (open && token.kind === 'close' && name === 'main') {
       const inner = shellHtml.slice(open.end, token.index)
       if (!inner.replace(/<!--[\s\S]*?-->/g, '').trim()) {
         const attrs = open.attrs.trim() === 'data-route-root' ? '' : open.attrs
         return { before: `${shellHtml.slice(0, open.index)}<main${attrs}>`, after: shellHtml.slice(token.index) }
       }
     }
-    open = token.kind === 'open' && token.name.toLowerCase() === 'main' ? token : undefined
+    open = token.kind === 'open' && name === 'main' ? token : undefined
   }
   throw new BuildError('The shell has no empty <main> for the route body', {
     file: 'src/shell.html',

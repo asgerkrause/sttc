@@ -7,7 +7,8 @@ import { buildErrorAt, BuildError, lineOf } from './errors'
 const COMMENT = '<!--(?:-?>|[\\s\\S]*?(?:--!?>|$))'
 // A quote opens a value only after `=`; a quote that never closes leaves the tag unmatched.
 const ATTRS = `(?:[^>=]|=(?!\\s*["'])|=\\s*"[^"]*"|=\\s*'[^']*')*`
-const RAW = `<(script|style|SCRIPT|STYLE)(?=[\\s/>])(${ATTRS})>([\\s\\S]*?)(?:</(?i:\\1)(?=[\\s/>])[^>]*>|$)`
+// <Script> and <Style> are component names; every other letter case is the HTML element.
+const RAW = `<(?!Script[\\s/>]|Style[\\s/>])((?i:script|style))(?=[\\s/>])(${ATTRS})>([\\s\\S]*?)(?:</(?i:\\1)(?=[\\s/>])[^>]*>|$)`
 const TAG = `<(/?)([A-Za-z][^\\s/<>]*)(?=[\\s/>])(${ATTRS})>`
 const HTML_TOKEN_RE = new RegExp(`${COMMENT}|${RAW}|${TAG}|<([A-Z][A-Za-z0-9]*)`, 'g')
 const ATTR_RE = /([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>][^\s>]*)))?/g

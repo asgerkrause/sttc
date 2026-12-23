@@ -41,6 +41,11 @@ describe('route body in the shell', () => {
       ['<main id="content"><!-- route --></main>', '<main id="content">'],
       ['<main class="a data-route-root b"></main>', '<main class="a data-route-root b">'],
       ['<template><main class="t"></main></template><main></main>', '</template><main>'],
+      ['<template><template></template><main></main></template><main></main>', '</template><main>'],
+      ['<textarea><main id="t"></main><template></textarea><main></main>', '</textarea><main>'],
+      ['<noscript><main></main></noscript><main></main>', '</noscript><main>'],
+      ['<sCript type="text/plain"><main></main></sCript><main></main>', '</sCript><main>'],
+      ['<!-- <Image /> --><main></main>', '<main>'],
       ['<script src="https://x.test/a.js"></SCRIPT><main></main>', '</SCRIPT><main>'],
     ] as const) {
       await withSite({ 'src/shell.html': shell(main) }, async (site) => {
@@ -57,6 +62,7 @@ describe('route body in the shell', () => {
       '<div id="app"></div>',
       '<main><p>Own content</p></main>',
       '<template><main></main></template>',
+      '<textarea><main></main></textarea>',
     ]) {
       await withSite({ 'src/shell.html': shell(main) }, async (site) => {
         await expect(site.build()).rejects.toMatchObject({

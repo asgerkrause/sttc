@@ -52,6 +52,12 @@ describe('ensureHeadingIds', () => {
     expect(ensureHeadingIds(html, 'src/pages/index.html')).toBe(html.replace('--><h2>', '--><h2 id="team">'))
   })
 
+  test('leaves script and style text out of a heading id', () => {
+    expect(
+      ensureHeadingIds('<h2>Hi<script>track()</script><style>h2{top:0}</style> there</h2>', 'test.html'),
+    ).toContain('<h2 id="hi-there">')
+  })
+
   test('reads an id only from the id attribute', () => {
     const page = 'src/pages/index.html'
     expect(ensureHeadingIds('<h2 title="Your id=42">Team</h2>', page)).toBe(

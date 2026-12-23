@@ -1,10 +1,10 @@
 import { readFile } from 'fs/promises'
 import { join } from 'path'
-import { parseAttrs } from './tags'
+import { htmlTokens, parseAttrs } from './tags'
 import { BuildError } from './errors'
 
 const ATTRS_GROUP = '(?:\\s+(?:[\\w-]+(?:="[^"]*")?))*'
-const IMAGE_TAG_RE = new RegExp(`<Image(${ATTRS_GROUP})\\s*\\/?>`, 'g')
+const IMAGE_TAG_RE = new RegExp(`^<Image(${ATTRS_GROUP})\\s*\\/?>$`)
 export const DEFAULT_IMAGE_MAX = 1200
 export const DEFAULT_IMAGE_QUALITY = 82
 
@@ -68,7 +68,9 @@ function mergeOptions(map: Map<string, ImageEncodeOptions>, name: string, max: n
 }
 
 function scanHtml(html: string, file: string, map: Map<string, ImageEncodeOptions>) {
-  for (const m of html.matchAll(IMAGE_TAG_RE)) {
+  for (const token of htmlTokens(html)) {
+    const m = token.kind === 'open' && html.slice(token.index, token.end).match(IMAGE_TAG_RE)
+    if (!m) continue
     const attrs = parseAttrs(m[1] ?? '')
     const rawSrc = attrs.src ?? ''
     // Component templates can forward attrs into Image. Their concrete values are
