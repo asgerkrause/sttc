@@ -394,10 +394,13 @@ exit $code
       { name: 'src/images/nested', after: 'src/images' },
       { name: 'src/uploads', input: 'src/uploads' },
       { name: 'src/uploads', input: 'src/uploads/photos' },
+      { name: 'assets', input: 'assets/photos', alias: 'src/assets' },
+      { name: 'pictures', input: 'pictures', alias: 'src/portfolio', child: 'work' },
+      { name: 'posts', input: 'posts', alias: 'content/posts' },
       { name: 'media' },
     ]
     await Promise.all(
-      cases.map(async ({ name, linked, input = 'src/images', after = 'src' }) => {
+      cases.map(async ({ name, linked, alias, child = '', input = 'src/images', after = 'src' }) => {
         const dir = await makeDevProject()
         const target = join(dir, name)
         const outside = await tempDir('snz-dev-outside-')
@@ -406,6 +409,11 @@ exit $code
           await mkdir(join(dir, 'shared'))
           await symlink(join(dir, 'shared'), target, 'dir')
         } else await mkdir(join(target, subdir), { recursive: true })
+        if (alias) {
+          if (alias.startsWith('content/')) await mkdir(join(dir, 'content'))
+          if (child) await Promise.all([mkdir(join(target, child)), mkdir(join(outside, child))])
+          await symlink(join(target, child), join(dir, alias), 'dir')
+        }
         if (subdir) await mkdir(join(outside, subdir))
         await writeFile(join(dir, '.pages.yml'), `media:\n  input: ${input}\n`)
         const dev = spawnDev(dir, {
@@ -444,43 +452,48 @@ exit $code
     await waitFor(async () => (await text(`${base}/insights/hello/index.md`)).body.includes('Next version'))
   }, 40_000)
 
-  test('rebuilds imported modules outside public asset folders after a same-size replacement', async () => {
-    const dir = await makeDevProject()
-    const lib = join(dir, 'src/lib')
-    await mkdir(lib)
-    const shared = join(dir, 'shared')
-    await mkdir(shared)
-    const more = join(lib, 'more')
-    await symlink(shared, more, 'dir')
-    await symlink(lib, join(lib, 'loop'), 'dir')
-    const linked = join(shared, 'option.ts')
-    await writeFile(linked, 'window.option = "before"')
-    for (const option of ['ink', 'blue']) {
-      await mkdir(join(lib, option))
-      await writeFile(join(lib, option, 'option.ts'), `window.option = "${option}"`)
-    }
-    await writeFile(join(dir, 'src/app.ts'), 'import "./lib/value"; import "./lib/more/option"')
-    const module = join(lib, 'value.ts')
-    await writeFile(module, 'window.value = "first"')
-    const base = await spawnDev(dir).ready
-    const script = async () => {
-      const match = (await text(base)).body.match(/src="(\/assets\/js\/app\.[a-f0-9]+\.js)"/)
-      return match && (await text(base + match[1])).body
-    }
-    expect(await script()).toContain('first')
-    await writeFile(module + '.next', 'window.value = "later"')
-    await rename(module + '.next', module)
-    await waitFor(async () => !!(await script())?.includes('later'))
-    expect((await text(base + '/assets/js/lib/value.ts')).response.status).toBe(404)
-    await writeFile(linked, 'window.option = "edited"')
-    await waitFor(async () => !!(await script())?.includes('edited'))
-    expect((await text(base + '/assets/js/lib/more/option.ts')).response.status).toBe(404)
-    for (const option of ['ink', 'blue']) {
-      await symlink(join(lib, option), more + '.next', 'dir')
-      await rename(more + '.next', more)
-      await waitFor(async () => !!(await script())?.includes(option))
-    }
-  }, 40_000)
+  test.each(['src/lib', 'vendor/dist', 'node_modules/pkg/lib', 'packages/lib'])(
+    'rebuilds imported modules through %s after a same-size replacement',
+    async (folder) => {
+      const dir = await makeDevProject()
+      const lib = join(dir, folder)
+      await mkdir(lib, { recursive: true })
+      if (folder !== 'src/lib') await symlink(lib, join(dir, 'src/lib'), 'dir')
+      const shared = join(dir, 'shared')
+      await mkdir(shared)
+      const more = join(lib, 'more')
+      await symlink(shared, more, 'dir')
+      await symlink(lib, join(lib, 'loop'), 'dir')
+      const linked = join(shared, 'option.ts')
+      await writeFile(linked, 'window.option = "before"')
+      for (const option of ['ink', 'blue']) {
+        await mkdir(join(lib, option))
+        await writeFile(join(lib, option, 'option.ts'), `window.option = "${option}"`)
+      }
+      await writeFile(join(dir, 'src/app.ts'), 'import "./lib/value"; import "./lib/more/option"')
+      const module = join(lib, 'value.ts')
+      await writeFile(module, 'window.value = "first"')
+      const base = await spawnDev(dir).ready
+      const script = async () => {
+        const match = (await text(base)).body.match(/src="(\/assets\/js\/app\.[a-f0-9]+\.js)"/)
+        return match && (await text(base + match[1])).body
+      }
+      expect(await script()).toContain('first')
+      await writeFile(module + '.next', 'window.value = "later"')
+      await rename(module + '.next', module)
+      await waitFor(async () => !!(await script())?.includes('later'))
+      expect((await text(base + '/assets/js/lib/value.ts')).response.status).toBe(404)
+      await writeFile(linked, 'window.option = "edited"')
+      await waitFor(async () => !!(await script())?.includes('edited'))
+      expect((await text(base + '/assets/js/lib/more/option.ts')).response.status).toBe(404)
+      for (const option of ['ink', 'blue']) {
+        await symlink(join(lib, option), more + '.next', 'dir')
+        await rename(more + '.next', more)
+        await waitFor(async () => !!(await script())?.includes(option))
+      }
+    },
+    40_000,
+  )
 
   test('a steady stream of log events cannot postpone a real edit indefinitely', async () => {
     const dir = await makeDevProject()

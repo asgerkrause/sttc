@@ -293,7 +293,13 @@ async function watchTree(path: string, recursive: boolean, required = true) {
   return moved ? [] : fileStamps(real, recursive)
 }
 
-function isProjectFolder(path: string) {
+// A linked package can live in node_modules or ship its own dist. Only our own output would loop.
+function isSourceFolder(path: string) {
+  const first = relative(root, path).split(sep, 1)[0]
+  return path.startsWith(root + sep) && first !== '.git' && !isBuildOutput(first)
+}
+
+function isMediaFolder(path: string) {
   if (!path.startsWith(root + sep)) return false
   return !relative(root, path)
     .split(sep)
@@ -317,9 +323,9 @@ async function fileStamps(dir: string, recursive: boolean, seen = new Set<string
       const file = await stat(path).catch(() => null)
       if (entry.isSymbolicLink() && file?.isDirectory()) {
         const target = resolveNow(path)
-        if (!isProjectFolder(target)) return []
+        if (!isSourceFolder(target)) return []
         // A module link can switch between two directories whose files are already tracked.
-        const linked = recursive && dir.startsWith(src + sep) ? await fileStamps(target, true, seen) : []
+        const linked = recursive ? await fileStamps(target, true, seen) : []
         return [[path, target], ...linked]
       }
       return file?.isFile() ? [[path, `${file.ino}:${file.ctimeMs}:${file.mtimeMs}:${file.size}`]] : []
@@ -328,7 +334,7 @@ async function fileStamps(dir: string, recursive: boolean, seen = new Set<string
   return stamps.flat()
 }
 
-/** Resolve each optional directory once. Only ordinary sources can point outside the project. */
+/** Only ordinary sources can point outside the project. */
 async function sourceFolders(files: Map<string, string>) {
   const roots = await configuredImageRoots(root).catch((error: unknown) => {
     // The build reports invalid media.input. Keep tracking the default directory while the config is broken.
@@ -343,25 +349,41 @@ async function sourceFolders(files: Map<string, string>) {
     const real = resolveNow(dir)
     // Moving an empty directory back inside the project must clear the build error.
     files.set(label, real)
-    if (!isProjectFolder(real)) continue
+    if (!isMediaFolder(real)) continue
     if (label.split('/').some((part) => part.startsWith('.'))) {
       for (const [file, stamp] of await fileStamps(real, true)) files.set(file, stamp)
     } else dirs.add(real)
   }
 
-  function addSource(path: string) {
+  function sourceTarget(path: string) {
     if (roots.some(({ dir }) => dir === path)) return
     const real = resolveNow(path)
     // Following the project root or an ancestor would pick up every build.
     if (!real || real === root || root.startsWith(join(real, sep))) return
-    const containsMedia = roots.some(({ dir }) => dir.startsWith(path + sep))
-    if ((containsMedia || real.startsWith(root + sep)) && !isProjectFolder(real)) return
-    dirs.add(real)
+    if (real.startsWith(root + sep) && !isSourceFolder(real)) return
+    if (!isMediaFolder(real)) {
+      // A linked source can overlap a moved media folder through a different path.
+      for (const { dir } of roots) {
+        if (dir.startsWith(path + sep)) return
+        const media = resolveNow(dir)
+        if (media && (media === real || media.startsWith(real + sep) || real.startsWith(media + sep))) return
+      }
+    }
+    return real
   }
-  addSource(join(root, 'content'))
+  const content = sourceTarget(join(root, 'content'))
+  if (content) dirs.add(content)
   for (const entry of await readdir(src, { withFileTypes: true }).catch(() => [])) {
     if (entry.name === 'node_modules' || shouldIgnoreWatch(entry.name)) continue
-    if (entry.isDirectory() || entry.isSymbolicLink()) addSource(join(src, entry.name))
+    if (!entry.isDirectory() && !entry.isSymbolicLink()) continue
+    const real = sourceTarget(join(src, entry.name))
+    if (real) dirs.add(real)
+  }
+  // The content compiler also reads files directly in linked collections outside the project.
+  for (const { path } of await loadContentCollections(root).catch(() => [])) {
+    const dir = join(root, path)
+    const real = sourceTarget(dir)
+    if (real && real !== dir) for (const [file, stamp] of await fileStamps(real, false)) files.set(file, stamp)
   }
   return dirs
 }
@@ -369,12 +391,6 @@ async function sourceFolders(files: Map<string, string>) {
 async function scanSources() {
   const files = new Map<string, string>()
   const optional = await sourceFolders(files)
-  // Recursive scans skip symlinks. The content compiler reads just the files directly in each named collection.
-  for (const { path } of await loadContentCollections(root).catch(() => [])) {
-    const dir = join(root, path)
-    const real = resolveNow(dir)
-    if (real && real !== dir) for (const [file, stamp] of await fileStamps(real, false)) files.set(file, stamp)
-  }
   for (const [path, { required }] of watchers) if (!required && !optional.has(path)) closeWatcher(path)
   const trees = await Promise.all([
     watchTree(src, false), // root files plus creation/removal of managed source subdirectories
