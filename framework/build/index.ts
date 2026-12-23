@@ -280,8 +280,7 @@ async function writeStaticRoutes(
     const top = markStaticRoute(moveRouteCssLinksLast(applyRouteHead(shell.before, routeHead)), record.slug)
     const html = `${top}\n${body}\n  ${shell.after}`
     const path = publicRoutePath(distDir, record.slug)
-    await mkdir(join(path, '..'), { recursive: true })
-    await writeFile(path, html)
+    await Bun.write(path, html)
     // Hosts serve a root 404.html for unmatched paths (Vercel, Netlify, static file servers).
     if (record.slug === '404') await writeFile(join(distDir, '404.html'), html)
   })
