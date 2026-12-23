@@ -1,0 +1,125 @@
+import { describe, expect, test } from 'bun:test'
+import { readdir } from 'fs/promises'
+import { join } from 'path'
+import { withSite, type Site } from './site'
+
+async function appJs(site: Site) {
+  const dir = join(site.dir, 'dist', 'assets', 'js')
+  const file = (await readdir(dir)).find((entry) => entry.startsWith('app.'))
+  return site.dist(`assets/js/${file}`)
+}
+
+function shell(head: string) {
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <script src="/router.js" type="module"></script>
+  <script src="/assets/js/app.js" type="module"></script>
+  ${head}
+</head>
+<body><main></main></body>
+</html>`
+}
+
+describe('script and style extraction', () => {
+  test('leaves commented-out scripts, styles, and data blocks alone', async () => {
+    const dead = '<!-- <style>b{display:none}</style> <script>window.dead = 1</script> -->'
+    await withSite(
+      {
+        'src/shell.html': shell('<!-- <script>window.dead = 2</script> -->'),
+        'src/pages/index.html': `<h1>Home</h1><Tile />\n${dead}`,
+        'src/components/Tile.html': `<!-- <script type="application/json" data-snz>{"title":"Dead"}</script> -->
+<script type="application/json" data-snz>{"title":"Live"}</script>
+<b>{{title}}</b>
+${dead}`,
+      },
+      async (site) => {
+        await site.build()
+        expect(await site.dist('index.html')).toContain(`<b>Live</b>\n${dead}`)
+        expect(await appJs(site)).not.toContain('dead')
+        expect((await readdir(join(site.dir, 'dist', 'assets', 'css'))).join()).toMatch(/^styles\.[a-f0-9]+\.css$/)
+      },
+    )
+  })
+
+  test('compiles only JavaScript types and keeps data scripts in place', async () => {
+    const rules = '<script type="speculationrules">{"prefetch":[{"source":"document"}]}</script>'
+    const map = '<script type="importmap">{"imports":{}}</script>'
+    const data = '<script type="application/json" id="deck">{"deck":1}</script>'
+    await withSite(
+      {
+        'src/shell.html': shell(
+          `${rules}\n  ${map}\n  <script type="text/javascript">window.shellRan = 1</script>\n  <script type="module">window.moduleRan = 1</script>`,
+        ),
+        'src/pages/index.html': `${data}\n<h1>Home</h1><Tile />`,
+        'src/components/Tile.html': `<b>Tile</b>${data.replace('deck"', 'tile"')}`,
+      },
+      async (site) => {
+        await site.build()
+        const html = await site.dist('index.html')
+        expect(html).toContain(rules)
+        expect(html).toContain(map)
+        expect(html).toContain(data)
+        expect(html).toContain('<b>Tile</b><script type="application/json" id="tile">')
+        expect(html).not.toContain('Ran = 1')
+        const app = await appJs(site)
+        expect(app).toContain('window.shellRan=1')
+        expect(app).toContain('window.moduleRan=1')
+      },
+    )
+  })
+
+  test('keeps blank lines that are content', async () => {
+    const pre = '<pre>a = 1\n\n\ndef f():\n    pass</pre>'
+    await withSite(
+      {
+        'src/shell.html': shell('').replace('<main>', `${pre.replace('a = 1', 'shell')}<main>`),
+        'src/pages/index.html': `<script>window.a = 1</script>\n<h1>Home</h1>\n\n<style>b{}</style>\n\n${pre}<Tile />`,
+        'src/components/Tile.html': `${pre.replace('a = 1', 'tile')}\n<script>el.id = 'x'</script>`,
+      },
+      async (site) => {
+        await site.build()
+        const html = await site.dist('index.html')
+        expect(html).toContain(`</h1>\n\n${pre}`)
+        expect(html).toContain('tile\n\n\ndef')
+        expect(html).toContain('shell\n\n\ndef')
+      },
+    )
+  })
+})
+
+describe('app bundle scopes', () => {
+  const names = Array.from({ length: 54 }, (_, index) => `let local${index} = Math.random()`)
+  const app = `${names.join('\n')}\nwindow.sample = () => [${names.map((_, index) => `local${index}`).join()}]\n`
+
+  test('app names never capture the globals of authored scripts', async () => {
+    await withSite(
+      {
+        'package.json': '{"sideEffects":false}',
+        'src/app.ts': app,
+        'src/shell.html': shell(
+          '<script>const e = { ready: 1 }; window.order = [typeof window.sample, String(e.ready)]</script>\n<script>window.shared = e.ready</script>',
+        ),
+        'src/pages/index.html': '<script>window.route = L.map(`a\nb`)</script>\n<h1>Home</h1><Tile />',
+        'src/components/Tile.html': '<b>Tile</b><script>window.tile = L.map(el)</script>',
+      },
+      async (site) => {
+        await site.build()
+        const calls: unknown[] = []
+        const page = {
+          order: [''],
+          shared: 0,
+          snz: {
+            onPage: (_slug: string, run: () => void) => run(),
+            _registerComponent: (_name: string, mount: (el: string) => void) => mount('root'),
+          },
+        }
+        const leaflet = { map: (value: unknown) => calls.push(value) }
+        new Function('window', 'L', await appJs(site))(page, leaflet)
+        expect(page.order).toEqual(['function', '1'])
+        expect(page.shared).toBe(1)
+        expect(calls).toEqual(['root', 'a\nb'])
+      },
+    )
+  })
+})

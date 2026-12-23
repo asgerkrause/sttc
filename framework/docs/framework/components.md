@@ -132,7 +132,11 @@ A component can own normal CSS:
 
 STTC strips component styles from markup. It emits each used component's CSS once in one content-hashed shared stylesheet. It registers each used lifecycle script once in the shared app bundle. Components unused by the shell or any built route contribute neither asset. Selectors remain global and project-owned.
 
+A `media` attribute applies to that block only: `<style media="print">` is emitted inside `@media print { … }`. A `<style>` inside an HTML comment is ignored.
+
 An authored route may also carry a `<style>` block; it compiles into a route-owned hashed asset linked with `data-snz-route-css`. Content templates under `src/templates/` may not. Created projects import editable Craft v3 CSS from `src/styles/`; this is optional project source. The renderer remains CSS-agnostic.
+
+The build inlines local `@import` files of `src/styles.css` into one stylesheet. A relative `url()` in an imported file is rewritten to the copied asset. An external `@import` moves to the top of the stylesheet, because browsers ignore it after a rule. Its `layer()`, `supports()`, and media conditions are kept, and layers keep their order. Unlayered external rules therefore come before all local rules.
 
 ## Starter presentation contracts
 

@@ -1,15 +1,50 @@
 import { mkdir, readdir, rm, writeFile } from 'fs/promises'
-import { basename, dirname, join, resolve } from 'path'
+import { basename, dirname, join, posix, relative, resolve, sep } from 'path'
 import { buildErrorAt, BuildError } from './errors'
+import { cutRawElements } from './extract-js'
 import { emitStyleFonts, fontFormat, fontMime, fontPreloadsFromCss, isFontFile } from './fonts'
 import { assetHash } from './hash'
+import { decodeEntities } from './html'
+import { exists } from './paths'
+import { htmlTokens, readAttr } from './tags'
 
-const STYLE_RE = /<style(?:\s[^>]*)?>([\s\S]*?)<\/style>/gi
 const COMPONENTS_LINK = '<link rel="stylesheet" href="/assets/css/components.css">'
 const COMPONENTS_MARKER = '<!-- @snz-components-css -->'
 const PUBLIC_CSS_PREFIX = '/assets/css/'
-const IMPORT_RE = /@import\s+(?:url\(\s*)?(?:"([^"]+)"|'([^']+)'|([^;\s)]+))\s*\)?\s*([^;]*);/g
-const URL_RE = /url\(\s*(['"]?)([^'")]+)\1\s*\)/gi
+
+// One grammar for every pass over CSS text, so comments, strings, and url() contents are never read as CSS.
+const COMMENT = String.raw`/\*[^*]*(?:\*(?!/)[^*]*)*(?:\*/|$)`
+const ESCAPE = String.raw`\\(?:\r\n|[\s\S])`
+const STRING = String.raw`"(?:[^"\\\n\r\f]|${ESCAPE})*(?:"|(?=[\n\r\f]|$))|'(?:[^'\\\n\r\f]|${ESCAPE})*(?:'|(?=[\n\r\f]|$))`
+const URL_TOKEN = String.raw`(?<![\w-])url\((?:\s*(?:${STRING})\s*|(?:[^"'()\\]|${ESCAPE})*)\)`
+/** Up to the `;` of a statement; never into a block. */
+const STATEMENT_REST = String.raw`(?:${COMMENT}|${URL_TOKEN}|${STRING}|[^;{}"'/]|/(?!\*))*`
+const IMPORT = String.raw`@import(?![\w-])(?:\s|${COMMENT})*(${URL_TOKEN}|${STRING}|[^\s;"'(){}]+)(${STATEMENT_REST})(?:;|$)`
+/** What may come before an @import. */
+const PRELUDE = String.raw`(?:\s|${COMMENT}|@(?:charset|layer)(?![\w-])${STATEMENT_REST};)*`
+
+const COMMENTS_RE = new RegExp(`((?:${COMMENT})+)|${URL_TOKEN}|${STRING}|${ESCAPE}`, 'gi')
+const LINE_BREAKS_RE = new RegExp(String.raw`((?<!\s)\s*\n\s*)|${STRING}|${ESCAPE}`, 'g')
+const IMPORTS_AND_URLS_RE = new RegExp(`${IMPORT}|(${URL_TOKEN})|${COMMENT}|${STRING}|${ESCAPE}`, 'gi')
+const PRELUDE_START_RE = new RegExp(`^${PRELUDE}`, 'i')
+const PRELUDE_ONLY_RE = new RegExp(`^${PRELUDE}$`, 'i')
+const HOISTED = String.raw`/\*sttc-import-(\d+)\*/`
+const HOISTED_RE = new RegExp(HOISTED, 'g')
+const LAYERS_AND_HOISTED_RE = new RegExp(
+  `${HOISTED}|@layer(?![\\w-])(${STATEMENT_REST})|([{}])|${COMMENT}|${URL_TOKEN}|${STRING}|${ESCAPE}`,
+  'gi',
+)
+// Text on both sides of a removed comment, with a space between: these pairs would become one token.
+const JOINED_TOKENS_RE = /(?:[\w\u0080-\uffff@#-] [\w\u0080-\uffff\\%(-]|(?<![\w-])\d+ \.|\/ \*)$/
+
+/** Where the build copies each source folder, under /assets/. */
+const COPIED_TO = new Map([
+  ['styles', 'css'],
+  ['app', 'js'],
+  ['images', 'images'],
+  ['videos', 'videos'],
+  ['files', 'files'],
+])
 
 export type CssBlock = { source: string; css: string }
 export type RouteCssAsset = { href: string; filename: string }
@@ -18,37 +53,41 @@ export type ProjectCssAsset = { filename: string; fontPreloads: string[] }
 const COMPONENTS_LAYER = 'snz.components'
 const PAGES_LAYER_ROOT = 'snz.pages'
 
+function stripComments(css: string) {
+  return css.replace(COMMENTS_RE, (token, comments: string | undefined, offset: number) => {
+    if (comments === undefined) return token
+    const around = `${css.slice(Math.max(0, offset - 16), offset)} ${css.charAt(offset + token.length)}`
+    return JOINED_TOKENS_RE.test(around) ? ' ' : ''
+  })
+}
+
 function minifyCss(css: string) {
   // Keep nesting intact — aggressive minify broke nested selectors in component bundles.
-  return css
-    .replace(/\/\*[\s\S]*?\*\//g, '')
-    .split('\n')
-    .map((line) => line.trim())
-    .filter((line) => line.length > 0)
-    .join('\n')
+  return stripComments(css)
+    .replace(LINE_BREAKS_RE, (token, breaks: string | undefined) => (breaks === undefined ? token : '\n'))
+    .trim()
 }
 
 export type StyleBlocks = { html: string; css: string[] }
 
 export function stripStyleBlocks(html: string): StyleBlocks {
   const css: string[] = []
-  const cleaned = html
-    .replace(STYLE_RE, (_, content: string) => {
-      const trimmed = content.trim()
-      if (trimmed) css.push(trimmed)
-      return ''
-    })
-    .replace(/\n{3,}/g, '\n\n')
-    .trim()
+  const cleaned = cutRawElements(html, ({ name, attrs, body }) => {
+    if (name.toLowerCase() !== 'style') return false
+    const text = body.trim()
+    const media = decodeEntities(readAttr(attrs, 'media') ?? '').trim()
+    if (text) css.push(!media || media.toLowerCase() === 'all' ? text : `@media ${media} {\n${text}\n}`)
+    return true
+  })
   return { html: cleaned, css }
 }
 
 export { prepareComponents } from './components'
 
 export function rejectStyleInRoute(html: string, file: string) {
-  const match = html.match(/<style\b/i)
-  if (match?.index !== undefined) {
-    throw buildErrorAt(`<style> not allowed in routes`, html, match.index, {
+  for (const token of htmlTokens(html)) {
+    if (token.kind !== 'raw' || token.name.toLowerCase() !== 'style') continue
+    throw buildErrorAt(`<style> not allowed in routes`, html, token.index, {
       file,
       hint: 'Route <style> blocks are only allowed in authored static routes. Put content styles in component <style> blocks or src/styles.css.',
     })
@@ -83,34 +122,58 @@ function resolveCssSpecifier(specifier: string, fromFile: string, stylesDir: str
   return resolve(dirname(fromFile), spec)
 }
 
-function rewriteLocalUrls(css: string, fromFile: string, stylesDir: string, destBySource: Map<string, string>) {
-  return css
-    .replace(URL_RE, (all, _quote: string, spec: string) => {
-      const resolved = resolveCssSpecifier(spec, fromFile, stylesDir)
-      if (!resolved) return all
-      const dest = destBySource.get(resolved) ?? destBySource.get(basename(resolved))
-      if (!dest) {
-        if (isFontFile(resolved) || /\.(ttf|otf)$/i.test(resolved)) {
-          throw new BuildError(`Missing font file "${spec}"`, {
-            file: fromFile,
-            hint: 'Point @font-face at a WOFF or WOFF2 file under src/styles.',
-          })
-        }
-        return all
-      }
-      return `url("./${dest}")`
+/** The address inside a url() or string token. */
+function urlSpec(token: string) {
+  return token.replace(/^url\(\s*|\s*\)$/gi, '').replace(/^(["'])([\s\S]*)\1$/, '$2')
+}
+
+type FlattenContext = {
+  stylesDir: string
+  distCssDir: string
+  fonts: Map<string, string>
+  /** External @import statements in source order. The flattened CSS holds a marker comment for each. */
+  external: string[]
+}
+
+/** Points a url() of an inlined file at the copy the build made of its target. */
+async function rebaseUrl(token: string, fromFile: string, context: FlattenContext) {
+  const spec = urlSpec(token)
+  const resolved = resolveCssSpecifier(spec, fromFile, context.stylesDir)
+  if (!resolved) return token
+  const font = context.fonts.get(resolved) ?? context.fonts.get(basename(resolved))
+  if (font) return `url("./${font}")`
+  if (isFontFile(resolved) || /\.(ttf|otf)$/i.test(resolved)) {
+    throw new BuildError(`Missing font file "${spec}"`, {
+      file: fromFile,
+      hint: 'Point @font-face at a WOFF or WOFF2 file under src/styles.',
     })
-    .replace(
-      /url\("\.\/([^"]+\.woff2?)"\)\s*format\(\s*["'](?:truetype|opentype)["']\s*\)/gi,
-      (_all, file: string) => `url("./${file}") format("${fontFormat(file)}")`,
-    )
+  }
+
+  const path = spec.replace(/[?#][\s\S]*$/, '')
+  if (!path || path.startsWith('/')) return token
+  const [folder, ...rest] = relative(dirname(context.stylesDir), resolve(dirname(fromFile), path)).split(sep)
+  const copiedTo = COPIED_TO.get(folder)
+  if (!copiedTo) return token
+  const target = `${copiedTo === 'css' ? '.' : `../${copiedTo}`}/${rest.join('/')}`
+  if (posix.normalize(target) === posix.normalize(path)) return token
+  if (!(await exists(join(context.distCssDir, decodePath(target))))) return token
+  const start = token.lastIndexOf(spec)
+  return token.slice(0, start) + target + token.slice(start + path.length)
+}
+
+function decodePath(path: string) {
+  try {
+    return decodeURIComponent(path)
+  } catch {
+    return path
+  }
 }
 
 async function flattenCss(
   entryFile: string,
-  stylesDir: string,
-  destBySource: Map<string, string>,
+  context: FlattenContext,
   stack: string[] = [],
+  conditions: string[] = [],
 ): Promise<string> {
   const real = resolve(entryFile)
   if (stack.includes(real)) {
@@ -129,26 +192,81 @@ async function flattenCss(
     })
   }
 
-  const nextStack = [...stack, real]
   const parts: string[] = []
+  let text = ''
   let cursor = 0
-  const importRe = new RegExp(IMPORT_RE.source, IMPORT_RE.flags)
-  for (const match of source.matchAll(importRe)) {
-    const index = match.index ?? 0
-    if (inCssComment(source, index)) continue
-    parts.push(rewriteLocalUrls(source.slice(cursor, index), real, stylesDir, destBySource))
-    const specifier = match[1] ?? match[2] ?? match[3] ?? ''
-    const resolved = resolveCssSpecifier(specifier, real, stylesDir)
-    if (!resolved) {
-      parts.push(match[0])
-    } else {
-      const nested = await flattenCss(resolved, stylesDir, destBySource, nextStack)
-      parts.push(wrapImportConditions(nested, match[4] ?? ''))
+  let beforeRules = true
+  for (const match of source.matchAll(IMPORTS_AND_URLS_RE)) {
+    const [token, target, rest = '', url] = match
+    if (target === undefined && url === undefined) continue
+    text += source.slice(cursor, match.index)
+    cursor = match.index + token.length
+    if (url !== undefined) {
+      text += await rebaseUrl(url, real, context)
+      continue
     }
-    cursor = index + match[0].length
+    beforeRules &&= PRELUDE_ONLY_RE.test(text)
+    parts.push(text)
+    text = ''
+    const resolved = resolveCssSpecifier(urlSpec(target), real, context.stylesDir)
+    const own = stripComments(rest).trim()
+    if (resolved) {
+      const nested = await flattenCss(resolved, context, [...stack, real], own ? [...conditions, own] : conditions)
+      parts.push(wrapImportConditions(nested, own))
+    } else if (beforeRules) {
+      parts.push(`/*sttc-import-${context.external.length}*/`)
+      context.external.push(externalImport(token, target, own, conditions, real))
+    } else {
+      parts.push(token) // Browsers ignore an import after a rule, so it stays where it has no effect.
+    }
   }
-  parts.push(rewriteLocalUrls(source.slice(cursor), real, stylesDir, destBySource))
+  parts.push(text + source.slice(cursor))
   return parts.join('\n')
+}
+
+/**
+ * An external import keeps its own conditions and gains those of the imports around it. One rule holds
+ * one set, so a second set imports a `data:` sheet that holds the inner rule.
+ */
+function externalImport(token: string, target: string, own: string, conditions: string[], file: string) {
+  let statement = token.endsWith(';') ? token : `${token};`
+  let conditional = own !== ''
+  for (const outer of conditions.toReversed()) {
+    if (conditional && urlSpec(target).startsWith('/')) {
+      throw new BuildError(`@import ${target} cannot be combined with "${outer}"`, {
+        file,
+        hint: 'Use a full https: URL, or import it from src/styles.css without a wrapping condition.',
+      })
+    }
+    statement = conditional
+      ? `@import url("data:text/css,${encodeURIComponent(statement)}") ${outer};`
+      : `@import ${target} ${outer};`
+    conditional = true
+  }
+  return statement
+}
+
+/**
+ * Browsers drop an @import that follows a rule, so external imports move above the inlined rules, in order.
+ * Layers rank by first appearance, so the layers of the rules an import moves over are declared before it.
+ */
+function hoistImports(css: string, external: string[]) {
+  if (!external.length) return css
+  const prelude = css.match(PRELUDE_START_RE)?.[0] ?? ''
+  const rules = css.slice(prelude.length)
+  const statements = [prelude.replace(HOISTED_RE, (_, index: string) => external[Number(index)])]
+  let layersBefore = ''
+  let depth = 0
+  for (const [, index, layers, brace] of rules.matchAll(LAYERS_AND_HOISTED_RE)) {
+    if (brace) depth += brace === '{' ? 1 : -1
+    else if (index !== undefined) {
+      statements.push(layersBefore + external[Number(index)])
+      layersBefore = ''
+    } else if (depth === 0 && layers?.trim())
+      layersBefore += `@layer ${layers.trim()};
+`
+  }
+  return [...statements, rules].join('\n')
 }
 
 /**
@@ -157,7 +275,7 @@ async function flattenCss(
  * produced. Each part is optional; a bare `layer` gives an anonymous layer.
  */
 function wrapImportConditions(css: string, conditions: string) {
-  let rest = conditions.trim()
+  let rest = conditions
   let out = css
   const layer = rest.match(/^layer(?:\(([^)]*)\))?(?=\s|$)/)
   if (layer) {
@@ -182,13 +300,6 @@ function matchingParen(text: string, open: number) {
   return text.length - 1
 }
 
-function inCssComment(source: string, index: number) {
-  const before = source.slice(0, index)
-  const lastOpen = before.lastIndexOf('/*')
-  if (lastOpen < 0) return false
-  return before.indexOf('*/', lastOpen) < 0
-}
-
 export async function bundleProjectCss(
   stylesFile: string,
   stylesDir: string,
@@ -203,8 +314,14 @@ export async function bundleProjectCss(
 
   await mkdir(distCssDir, { recursive: true })
   const fonts = await emitStyleFonts(stylesDir, distCssDir)
-  const flattened = await flattenCss(stylesFile, stylesDir, fonts)
-  const minified = minifyCss(flattened)
+  const external: string[] = []
+  const flattened = await flattenCss(stylesFile, { stylesDir, distCssDir, fonts, external })
+  const minified = minifyCss(
+    hoistImports(flattened, external).replace(
+      /url\("\.\/([^"]+\.woff2?)"\)\s*format\(\s*["'](?:truetype|opentype)["']\s*\)/gi,
+      (_all, file: string) => `url("./${file}") format("${fontFormat(file)}")`,
+    ),
+  )
   const hash = assetHash(minified)
   const filename = `styles.${hash}.css`
   await writeFile(join(distCssDir, filename), minified)
@@ -278,9 +395,7 @@ export function injectComponentStylesLink(shellHtml: string, hashedFilename: str
   let html = shellHtml.replace(COMPONENTS_LINK, '').replace(COMPONENTS_MARKER, '')
   html = html.replace(/<link rel="stylesheet" href="\/assets\/css\/components(\.[a-f0-9]+)?\.css">/g, '')
 
-  if (!hashedFilename) {
-    return html.replace(/\n{3,}/g, '\n\n')
-  }
+  if (!hashedFilename) return html
 
   const link = `  <link rel="stylesheet" href="/assets/css/${hashedFilename}">`
 
