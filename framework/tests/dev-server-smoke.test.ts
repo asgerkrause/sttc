@@ -551,6 +551,7 @@ exit $code
     const cache = join(dir, 'node_modules/.cache/sttc')
     // The first build creates the cache alongside an existing dependency.
     await mkdir(join(dir, 'node_modules/pkg/photos'), { recursive: true })
+    await writeFile(join(dir, 'node_modules/pkg/photos/photo.png'), PNG)
     await writeFile(join(dir, '.pages.yml'), 'media:\n  input: node_modules/pkg/photos\n')
     await symlink(cache, join(dir, 'src/cache'), 'dir')
     const dev = spawnDev(dir)
@@ -596,15 +597,34 @@ exit $code
     expect(dev.count('Edits there rebuild on the next scan.')).toBe(1)
   }, 40_000)
 
-  test('restores a linked page directory after an intermediate link moves', async () => {
+  test.each(['intermediate link', 'external target'])(
+    'restores a linked page directory after its %s moves',
+    async (part) => {
+      const dir = await makeDevProject()
+      const pages = join(dir, 'src/pages')
+      const external = part === 'external target'
+      const library = join(external ? await tempDir('snz-dev-library-') : dir, 'library')
+      await rename(pages, library)
+      const alias = join(dir, 'links', 'alias')
+      await mkdir(join(dir, 'links'))
+      await symlink(external ? library : '../library', alias, 'dir')
+      await symlink(alias, pages, 'dir')
+      const dev = await swapDuringBuild(dir, external ? library : alias)
+      const home = await dev.ready
+      await waitFor(async () => (await text(home)).body.includes('Before rebuild'))
+      expect((await text(home)).response.status).toBe(200)
+    },
+    40_000,
+  )
+
+  test('recovers modules nested under a linked directory with no files of its own', async () => {
     const dir = await makeDevProject()
-    const pages = join(dir, 'src/pages')
-    const alias = join(dir, 'links', 'alias')
-    await rename(pages, join(dir, 'library'))
-    await mkdir(join(dir, 'links'))
-    await symlink('../library', alias, 'dir')
-    await symlink(alias, pages, 'dir')
-    const dev = await swapDuringBuild(dir, alias)
+    const library = join(await tempDir('snz-dev-library-'), 'library')
+    await mkdir(join(library, 'nested'), { recursive: true })
+    await writeFile(join(library, 'nested/module.ts'), 'window.fromLibrary = 42')
+    await symlink(library, join(dir, 'src/lib'), 'dir')
+    await writeFile(join(dir, 'src/app.ts'), 'import "./lib/nested/module.ts"')
+    const dev = await swapDuringBuild(dir, library)
     const home = await dev.ready
     await waitFor(async () => (await text(home)).body.includes('Before rebuild'))
     expect((await text(home)).response.status).toBe(200)

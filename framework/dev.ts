@@ -328,7 +328,10 @@ async function fileStamps(dir: string, recursive: boolean, seen = new Set<string
       return file?.isFile() ? [[path, `${file.ino}:${file.ctimeMs}:${file.mtimeMs}:${file.size}`]] : []
     }),
   )
-  return stamps.flat()
+  const files = stamps.flat()
+  // Record a listed external directory as its own target so we never walk its parents.
+  if (files.length && dir !== root && !dir.startsWith(root + sep)) files.push([dir, dir])
+  return files
 }
 
 // A configured folder may not exist yet. Its nearest existing parent can already be a link.
@@ -346,8 +349,10 @@ function folderStamps(files: Map<string, string>, roots: ImageSourceRoot[]) {
   function add(path: string) {
     for (; !folders.has(path) && isSourceFolder(path); path = dirname(path)) folders.add(path)
   }
-  // Directory links carry their target path instead of a numeric file stamp.
-  for (const [file, stamp] of files) add(stamp.startsWith(root + sep) ? file : dirname(file))
+  for (const [file, stamp] of files) {
+    if (file === stamp) folders.add(file)
+    else add(stamp.startsWith(root + sep) ? file : dirname(file))
+  }
   for (const { dir } of roots) {
     const target = mediaTarget(dir)
     if (!isSourceFolder(target)) continue
@@ -361,7 +366,9 @@ function folderStamps(files: Map<string, string>, roots: ImageSourceRoot[]) {
       const entry = lstatSync(path)
       stamps.set(path, `${entry.ino}:${entry.ctimeMs}`)
       // Include intermediate links, even when their final target is unchanged.
-      if (entry.isSymbolicLink() && isSourceFolder(resolveNow(path))) add(resolve(dirname(path), readlinkSync(path)))
+      if (entry.isSymbolicLink() && isSourceFolder(path) && isSourceFolder(resolveNow(path))) {
+        add(resolve(dirname(path), readlinkSync(path)))
+      }
     } catch {}
   }
   return stamps
