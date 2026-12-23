@@ -69,6 +69,38 @@ describe('build API spine', () => {
     expect(typeof build).toBe('function')
   })
 
+  test('emits one STTC generator even when the shell and route declare their own', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'sttc-generator-'))
+    try {
+      await writeMinimalProject(dir)
+      const shell = join(dir, 'src/shell.html')
+      const inert =
+        '<!-- <meta name="generator" content="comment"> --><template><meta name="generator" content="example"></template>'
+      await writeFile(
+        shell,
+        (await readFile(shell, 'utf8')).replace(
+          '</head>',
+          `<meta content="old shell" NAME='Generator'>${inert}<meta name="author" content="Keeper"></head>`,
+        ),
+      )
+      await writeFile(
+        join(dir, 'src/pages/index.html'),
+        '<head><meta name=generator content="old route"><SEO title="Home" /></head><h1>Home</h1>',
+      )
+      await build({ rootDir: dir })
+      for (const page of ['index.html', '404/index.html', '404.html']) {
+        const html = await readFile(join(dir, 'dist', page), 'utf8')
+        expect(html.match(/<meta name="generator" content="STTC"/g)).toHaveLength(1)
+        expect(html).not.toContain('old shell')
+        expect(html).not.toContain('old route')
+        expect(html).toContain(inert)
+        expect(html).toContain('<meta name="author" content="Keeper">')
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
   test('serializes concurrent builds for the same project', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'sttc-lock-'))
     try {

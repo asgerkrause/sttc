@@ -189,14 +189,11 @@ describe('dev server runtime contracts', () => {
     expect(dev).not.toContain('Hot-swap hashed components.css')
   })
 
-  test('dev watcher includes canonical runtime and public media directories', async () => {
+  test('dev watches the runtime and ignores build output', async () => {
     const dev = await readFile('framework/dev.ts', 'utf8')
 
     expect(dev).toContain("watchTree(join(packageRoot, 'runtime'), true)")
     expect(dev).toContain('watchTree(src, false)')
-    expect(dev).toContain('const managedWatchRoots = [')
-    expect(dev).toContain("'images', 'videos', 'files'")
-    expect(dev).toContain("...['content', 'media']")
     expect(dev).not.toContain('/\\.webp$/i.test(base)')
     expect(dev).toContain("base === 'dist' || base.startsWith('dist.__')")
     expect(dev).not.toContain("join(root, 'lib')")

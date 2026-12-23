@@ -149,6 +149,75 @@ test('malformed config and unexpected caught filesystem failures produce useful 
   }
 })
 
+test('fresh checks locate literal links in pages, components and Markdown without guessing a source', async () => {
+  const dir = await fixture()
+  const checkLink = async (target: string, file: string, line: number) => {
+    const { code, result } = await run(dir, 'check')
+    expect(code).toBe(1)
+    expect(result.errors).toMatchObject([{ file, line, message: expect.stringContaining(`broken route ${target}`) }])
+    const human = Bun.spawnSync(['bun', cli, 'build'], { cwd: dir })
+    expect(human.exitCode).toBe(1)
+    expect(human.stderr.toString()).toContain(`${file}:${line}`)
+  }
+  const home = join(dir, 'src/pages/index.html')
+  await writeFile(
+    home,
+    `<script>console.log('fixture')</script>
+<head><SEO title="Home" /></head>
+<!-- <a href="/page/">decoy</a> -->
+<h1>Fixture</h1>
+<a href="/page/?x=1#about">Page</a>`,
+  )
+  await checkLink('/page/', 'src/pages/index.html', 5)
+  await writeFile(home, '<h1>Home</h1><Card />')
+  await writeFile(
+    join(dir, 'src/components/Card.html'),
+    '<!--\n  @desc Useful links.\n-->\n<nav>\n<a href="/card/">Card</a>\n</nav>',
+  )
+  await checkLink('/card/', 'src/components/Card.html', 5)
+  await writeFile(home, '<h1>Home</h1>')
+  await mkdir(join(dir, 'src/templates'))
+  await mkdir(join(dir, 'content/posts'), { recursive: true })
+  await writeFile(join(dir, 'src/templates/post.html'), '<h1>{{title}}</h1>\n{{body}}')
+  await writeFile(join(dir, 'src/templates/posts-index.html'), '<h1>Posts</h1>')
+  const post = join(dir, 'content/posts/story.md')
+  await writeFile(post, '---\ntitle: Story\ndescription: Report\ndate: 2026-03-01\n---\nFirst line\n\n[Story](/story/)')
+  await checkLink('/story/', 'content/posts/story.md', 8)
+  await writeFile(home, '<Card />')
+  const multiple = await run(dir, 'check')
+  expect(multiple.result.errors).toMatchObject([
+    {
+      frames: expect.arrayContaining([
+        { file: 'src/components/Card.html', line: 5, label: '/card/' },
+        { file: 'content/posts/story.md', line: 8, label: '/story/' },
+      ]),
+    },
+  ])
+  await writeFile(post, '---\ntitle: Story\ndescription: Report\ndate: 2026-03-01\n---\n## [Start](/)')
+  await writeFile(home, '<h1>Home</h1>')
+  expect((await run(dir, 'build')).code).toBe(0)
+  expect(await Bun.file(join(dir, 'dist/insights/story/index.html')).text()).toContain(
+    '<h2 id="start"><a href="/">Start</a></h2>',
+  )
+  await writeFile(join(dir, 'src/components/Hidden.html'), '<div><!-- {{slot}} --></div>')
+  await writeFile(join(dir, 'src/components/Generated.html'), '<a href="{{path}}">Generated</a>')
+  const data = '<script type="application/json" data-snz>{"path":"/hidden/"}</script>'
+  for (const html of [
+    `${data}<a href=/hidden/>Unquoted</a>\n<a href="{{path}}">From data</a>`,
+    `${data}<Hidden><a href="/hidden/">Comment</a></Hidden>\n<a href="{{path}}">From data</a>`,
+    '<Generated path="/dynamic/" />',
+    '<a href="/twice/">One</a>\n<a href="/twice/">Two</a>',
+    '<script type="application/json" data-snz>{"path":"/mix/"}</script><a href="/mix/">One</a><a href="{{path}}">Two</a>',
+    '<script type="application/json" data-snz>{"path":"/generated/"}</script><a href="{{path}}">From data</a>',
+  ]) {
+    await writeFile(home, html)
+    const ambiguous = await run(dir, 'build')
+    expect(ambiguous.code).toBe(1)
+    expect(ambiguous.stdout).toContain('broken route')
+    expect(ambiguous.stdout).not.toContain('"file"')
+  }
+})
+
 test('broken links fail unless allowed, including skip-build and launch combinations', async () => {
   const dir = await fixture()
   await writeFile(join(dir, 'src/pages/index.html'), '<h1>Fixture</h1><a href="/missing/">Missing</a>')
@@ -159,6 +228,7 @@ test('broken links fail unless allowed, including skip-build and launch combinat
   const failure = await run(dir, 'check', ['--skip-build'])
   expect(failure.code).toBe(1)
   expect(failure.stdout).toContain('broken route /missing/')
+  expect(failure.stdout).not.toContain('"file"')
   expect((await run(dir, 'check', ['--skip-build', '--allow-broken-links'])).code).toBe(0)
   // Launch retains its additional checks even when links are allowed.
   await writeFile(

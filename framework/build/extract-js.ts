@@ -149,6 +149,24 @@ function publicEnvDefines() {
   return define
 }
 
+function buildBrowserJs(entrypoint: string, outdir: string, options: Pick<Bun.BuildConfig, 'define' | 'naming'> = {}) {
+  // Bun 1.5 defaults to production. Keep 1.4's mode and development export condition for every browser bundle.
+  const mode = (process.env.BUN_ENV ?? process.env.NODE_ENV) || 'development'
+  return Bun.build({
+    entrypoints: [entrypoint],
+    outdir,
+    target: 'browser',
+    format: 'esm',
+    minify: true,
+    splitting: false,
+    sourcemap: 'none',
+    naming: options.naming,
+    define: { ...options.define, 'process.env.NODE_ENV': JSON.stringify(mode) },
+    conditions: mode === 'production' ? [] : ['development'],
+    throw: false,
+  })
+}
+
 async function removeOldAppBundles(distAppDir: string, keep: string) {
   for (const entry of await readdir(distAppDir).catch(() => [])) {
     if (/^app(\.[a-f0-9]+)?\.js$/i.test(entry) && entry !== keep) {
@@ -171,17 +189,7 @@ export async function writeAppJs(srcAppPath: string, distAppDir: string, blocks:
 
   let appImport = ''
   if (await Bun.file(srcAppPath).exists()) {
-    const result = await Bun.build({
-      entrypoints: [srcAppPath],
-      outdir: appDir,
-      target: 'browser',
-      format: 'esm',
-      minify: true,
-      splitting: false,
-      sourcemap: 'none',
-      define: publicEnvDefines(),
-      throw: false,
-    })
+    const result = await buildBrowserJs(srcAppPath, appDir, { define: publicEnvDefines() })
     if (!result.success) {
       const message =
         result.logs
@@ -227,16 +235,7 @@ export async function writeRouterJs(srcRouterPath: string, distJsDir: string): P
   await rm(tempDir, { recursive: true, force: true })
   await mkdir(tempDir, { recursive: true })
 
-  const result = await Bun.build({
-    entrypoints: [srcRouterPath],
-    outdir: tempDir,
-    target: 'browser',
-    format: 'esm',
-    minify: true,
-    splitting: false,
-    sourcemap: 'none',
-    throw: false,
-  })
+  const result = await buildBrowserJs(srcRouterPath, tempDir)
   if (!result.success) {
     const message =
       result.logs
@@ -264,17 +263,7 @@ export async function writeRouterJs(srcRouterPath: string, distJsDir: string): P
 
 async function minifyBrowserJs(code: string, tempFile: string, blocks: ScriptBlock[], appFile: string) {
   await writeFile(tempFile, code)
-  const result = await Bun.build({
-    entrypoints: [tempFile],
-    outdir: dirname(tempFile),
-    target: 'browser',
-    format: 'esm',
-    minify: true,
-    splitting: false,
-    sourcemap: 'none',
-    naming: 'app.min.js',
-    throw: false,
-  })
+  const result = await buildBrowserJs(tempFile, dirname(tempFile), { naming: 'app.min.js' })
   if (!result.success) {
     // Blame the authored block, never the temp file: the nearest `// build:` marker above the
     // failing line names it. A failure in any other file belongs to the app entry.

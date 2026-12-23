@@ -202,7 +202,7 @@ function mediaMark(id: number) {
  * Renders a markdown body with its site image paths optimized, except in code. Only the renderer knows what
  * is code, so each new path carries a mark, and the renderer hands back the code it finds.
  */
-function renderBody(raw: string, start: number, file: string, siteUrl?: string) {
+function renderBody(raw: string, start: number, file: string, siteUrl?: string, markLinks?: boolean) {
   const refs: MediaRef[] = []
   const marked = replaceMediaRefs(raw.slice(start), siteUrl, (ref) => {
     return ref.path + mediaMark(refs.push(ref) - 1)
@@ -223,6 +223,7 @@ function renderBody(raw: string, start: number, file: string, siteUrl?: string) 
   try {
     html = renderMarkdown(marked, {
       file,
+      markLinks,
       line: lineOf(raw, start),
       code: (text) =>
         resolve(text, (ref) => {
@@ -490,6 +491,7 @@ async function compileFile(
   filename: string,
   template: string,
   siteUrl?: string,
+  markLinks?: boolean,
 ): Promise<{ route: ContentRoute; compose: (pages?: Set<string>) => string }> {
   const dir = join(projectRoot, collection.path)
   const fullPath = join(dir, filename)
@@ -511,7 +513,7 @@ async function compileFile(
   }
   const date = collection.name === 'posts' ? assertPostDate(data, sourceRel, raw) : undefined
 
-  const { html, markdown } = renderBody(raw, raw.length - body.length, sourceRel, siteUrl)
+  const { html, markdown } = renderBody(raw, raw.length - body.length, sourceRel, siteUrl, markLinks)
   const frontMatterTags = fmStringArray(data, 'tags')
   const tags = normalizeContentTags(frontMatterTags.length ? frontMatterTags : parseTags(fmString(data, 'tags')))
   const draft = fmString(data, 'draft') === 'true' || fmString(data, 'draft') === '1'
@@ -602,6 +604,7 @@ export async function compileContentFrom(
     /** Site origin, so absolute URLs to the site's own images count as site images. */
     siteUrl?: string
     includeDrafts?: boolean
+    markLinks?: boolean
   } = {},
 ): Promise<ContentRoute[]> {
   const projectRoot = options.rootDir ?? root
@@ -624,7 +627,7 @@ export async function compileContentFrom(
     if (files.length === 0) continue
     const template = await loadTemplate(sourceRoot, collection.template)
     const compiled = await mapConcurrent(files, IO_CONCURRENCY, async (file) =>
-      compileFile(projectRoot, collection, file, template, options.siteUrl),
+      compileFile(projectRoot, collection, file, template, options.siteUrl, options.markLinks),
     )
     for (const file of compiled) {
       const { route } = file

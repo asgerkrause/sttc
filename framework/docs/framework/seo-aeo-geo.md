@@ -57,7 +57,7 @@ On-site search is optional later, when the project has a real `/search/` route. 
 The build writes these for public routes. A 404 route is also written to `dist/404.html` so static hosts serve it with status 404 on a hard load.
 
 - canonical `link` tags
-- a `generator` meta tag with content `STTC`; do not add another in the shell or a route `<head>`
+- one `generator` meta tag with content `STTC`, replacing copies in the shell and route head
 - Open Graph tags
 - Twitter tags, including `twitter:site` when `site.twitter` is set
 - a connected JSON-LD graph in the page
@@ -77,6 +77,12 @@ The build writes these for public routes. A 404 route is also written to `dist/4
 Build checks compare composed HTML paths and route markers with canonical URLs, manifest membership, sitemap membership, and route JSON identity. Built `noindex` pages and 404 stay outside public inventories; links to unlisted pages remain valid. Metadata titles and descriptions compare decoded text with whitespace normalized. Shared content dates compare timestamps; absent optional article metadata is allowed.
 
 HTML and JSON representation links must target their own route, even when a wrong target exists. Same-path Markdown must exactly match its `/routes/` copy. HTML and Markdown body text are intentionally not required to match. These checks also run with `check --skip-build` and are not disabled by `--allow-broken-links`. They verify local output consistency, not deployed headers, crawling, indexing, or citations.
+
+## Agent checks before handoff
+
+1. Edit the facts in `src/site.json`, the route or the content record. Bind a post template's `<SEO>` to `{{title}}` and `{{description}}`. Use a truthful `dateModified` for an editorial update.
+2. With `SNZ_DEV` unset, run `bun run typecheck` and `bun run check --json --launch`. Require exit zero and one valid [version 1 success result](./cli-output.md). Fix source and repeat on failure. Review warnings for missing authors and renamed product or profile paths.
+3. Check changed facts in the page, JSON-LD, Markdown, route JSON and relevant feeds. Check draft exclusion and unlisted inventory. Keep crawler policy, business claims and release decisions with the site owner.
 
 ## Reserved page names
 

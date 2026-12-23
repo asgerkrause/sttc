@@ -118,9 +118,18 @@ bun run browser:install
 bun run test:browser --seeds
 ```
 
-`framework:verify` typechecks, runs `check`, runs the framework tests, and exercises fresh creation and a customized historical consumer with the packed package. Browser behavior and seeded regression checks run separately through `test:browser`; CI runs both gates. Browser tooling is development-only.
+`framework:verify` typechecks, runs `check`, runs the framework tests, and exercises fresh creation and a customized historical consumer with the packed package. Browser behavior and seeded regression checks run separately through `test:browser`; CI runs both gates. Browser tooling is development-only. CI runs these gates on Bun 1.4.4 and 1.5.0.
 
-For automation, `bun run build --json` and `bun run check --json` emit one versioned JSON result. `check` normally builds first; add `--skip-build` to inspect existing output. Accept success only when the exit status and JSON result both indicate success. Run typechecking separately; the `doctor` script's compiler output is not part of the JSON protocol.
+For faster local feedback with Bun 1.5, run these optional checks from the repository root.
+
+```bash
+bun lint --no-script --threads=4 --deny-warnings
+bun check --no-script -i --tsBuildInfoFile .snz/tsconfig.tsbuildinfo
+```
+
+The second command checks TypeScript incrementally. Use `bun run check` to build and validate the site. Keep `bun run framework:verify` for integration.
+
+For automation, `bun run build --json` and `bun run check --json` emit one versioned JSON result. `check` normally builds first; use `--skip-build` only to inspect existing output. For handoff use a fresh `bun run check --json --launch` with `SNZ_DEV` unset. Accept success only when the exit status and JSON result both indicate success. Run typechecking separately; the `doctor` script's compiler output is not part of the JSON protocol.
 
 ## License
 

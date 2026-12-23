@@ -3,6 +3,7 @@
 // that used to live scattered across compose.ts and scan-images.ts.
 
 import { BuildError, lineOf, type BuildErrorFrame } from './errors'
+import { decodeEntities } from './html'
 import { dropLines, lineMark } from './marks'
 
 const COMMENT = '<!--(?:-?>|[\\s\\S]*?(?:--!?>|$))'
@@ -36,14 +37,27 @@ const ATTR_LIST_RE = /^(?:\s+[\w-]+(?:="[^"]*"|='[^']*')?)*\s+[\w-]+=/
 const STRICT_ATTRS_RE = /^(?:\s+[\w-]+(?:="[^"]*")?)*\s*$/
 const ATTR_PAIR_RE = /([\w-]+)(?:="([^"]*)")?/g
 
-/** Puts its line before each component tag, so the line survives stripped blocks, branches, loops, and slots. */
-export function markLines(source: string) {
-  if (!/<[A-Z]/.test(source)) return source
+/** The path of a root-relative link. Relative and absolute URLs are not checked, and neither is an unquoted href. */
+export function rootLinks(link: HtmlToken) {
+  if (/\shref\s*=\s*[^\s"]/i.test(link.attrs.replace(/"[^"]*"|'[^']*'/g, '""'))) return []
+  const href = decodeEntities(readAttr(link.attrs, 'href') ?? '').trim()
+  return /^\/(?!\/)/.test(href) ? [href.replace(/[?#][\s\S]*$/, '')] : []
+}
+
+/** Mark literal links before stripping blocks, and component calls before expanding templates. */
+export function markLines(source: string, kind: 'components' | 'links' | 'both' = 'components') {
+  const links = kind !== 'components' && /<(?:a|area)\s/i.test(source)
+  const components = kind !== 'links' && /<[A-Z]/.test(source)
+  if (!links && !components) return source
   let line = 1
   let cursor = 0
   let out = ''
   for (const token of htmlTokens(source, 0, COMPONENT_NAME_RE)) {
-    if (!isComponentOpen(token)) continue
+    if (!components || !isComponentOpen(token)) {
+      if (!links || token.kind !== 'open' || !/^(?:a|area)$/i.test(token.name)) continue
+      const href = readAttr(token.attrs, 'href')
+      if (!href?.startsWith('/') || href.startsWith('//') || href.includes('{')) continue
+    }
     const before = source.slice(cursor, token.index)
     line += before.split('\n').length - 1
     out += `${before}${lineMark(line)}`

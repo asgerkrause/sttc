@@ -1,4 +1,4 @@
-// Marks stand in for a slot, or say where a component tag was written, while a page composes. compose()
+// Marks stand in for a slot, or say where a component or link was written, while a page composes. compose()
 // removes every one from the output and BuildError from its text. The random key keeps author text from matching.
 
 const MARK = `sttc-${crypto.randomUUID()}-`
@@ -6,7 +6,7 @@ const MARK = `sttc-${crypto.randomUUID()}-`
 const LINE = `~${MARK}line`
 export const SLOT_MARK_RE = new RegExp(`${MARK}slot(\\d+)_`, 'g')
 const LINE_MARK_RE = new RegExp(`${LINE}(\\d+)(?:by(\\d+))?_`, 'g')
-const LINE_MARK_END_RE = new RegExp(`${LINE_MARK_RE.source}$`)
+export const LINE_MARK_END_RE = new RegExp(`${LINE_MARK_RE.source}$`)
 const LINE_MARK_MAX = LINE.length + 40
 
 export function slotMark(index: number) {

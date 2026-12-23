@@ -65,7 +65,7 @@ export async function prepareComponents(
     }
     const { data: componentData, scripts: blocks, schema, css } = await splitBlocks(raw, file, projectRoot)
     // Split again with marks for the markup only, so none reaches a script, style, contract, or data value.
-    const { html } = await splitBlocks(markLines(raw), file, projectRoot)
+    const { html } = await splitBlocks(markLines(raw, 'both'), file, projectRoot)
     if (Object.keys(componentData).length) data.set(name, componentData)
     if (blocks.length) scripts.set(name, blocks)
     if (schema.description || (schema.attrs && Object.keys(schema.attrs).length) || schema.schema) {

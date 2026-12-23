@@ -1,70 +1,98 @@
-import { afterEach, describe, expect, test } from 'bun:test'
-import { mkdir, mkdtemp, rm, writeFile } from 'fs/promises'
+import { afterAll, describe, expect, test } from 'bun:test'
+import { mkdir, mkdtemp, realpath, rename, rm, symlink, writeFile } from 'fs/promises'
 import { tmpdir } from 'os'
-import { join } from 'path'
+import { delimiter, join } from 'path'
+import { createFixture, startServer } from './browser/fixture'
 
-const procs: Bun.Subprocess[] = []
+const stops: (() => Promise<void>)[] = []
 const tempDirs: string[] = []
 const packageRoot = join(import.meta.dir, '..')
 
-afterEach(async () => {
-  for (const proc of procs.splice(0)) {
-    proc.kill()
-    await proc.exited.catch(() => {})
-  }
-  for (const dir of tempDirs.splice(0)) await rm(dir, { recursive: true, force: true })
+// Concurrent cases own separate projects and ephemeral ports. Stop every writer before deleting any project.
+afterAll(async () => {
+  await Promise.all(stops.map((stop) => stop()))
+  await Promise.all(tempDirs.map((dir) => rm(dir, { recursive: true, force: true })))
 })
 
-function randomPort() {
-  return 39000 + Math.floor(Math.random() * 1000)
-}
-
-async function readStream(stream: ReadableStream<Uint8Array> | null, onText: (text: string) => void) {
-  if (!stream) return
+async function readStream(stream: ReadableStream<Uint8Array>, onText: (text: string) => void) {
   const decoder = new TextDecoder()
-  for await (const chunk of stream) onText(decoder.decode(chunk))
+  for await (const chunk of stream) onText(decoder.decode(chunk, { stream: true }))
 }
 
-async function startServer(script: 'dev.ts' | 'preview.ts', cwd = process.cwd()) {
-  const proc = Bun.spawn(['bun', join(packageRoot, script)], {
+/** Start dev in `cwd`. `preload` runs before dev.ts, and `env` overrides the environment of dev and its builds. */
+function spawnDev(cwd: string, { preload, env }: { preload?: string; env?: Record<string, string> } = {}) {
+  const proc = Bun.spawn([process.execPath, ...(preload ? ['--preload', preload] : []), join(packageRoot, 'dev.ts')], {
     cwd,
-    env: { ...process.env, PORT: String(randomPort()) },
+    env: { ...process.env, PORT: '0', HOST: '127.0.0.1', ...env },
     stdout: 'pipe',
     stderr: 'pipe',
   })
-  procs.push(proc)
 
   let output = ''
-  let resolveReady: (url: string) => void = () => {}
-  let rejectReady: (err: Error) => void = () => {}
-  let ready = false
-
-  const readyPromise = new Promise<string>((resolve, reject) => {
-    resolveReady = resolve
-    rejectReady = reject
-  })
-
+  const url = Promise.withResolvers<string>()
   const append = (text: string) => {
     output += text
-    if (ready) return
-    const match = output.match(/http:\/\/127\.0\.0\.1:(\d+)/)
-    if (match) {
-      ready = true
-      resolveReady(`http://127.0.0.1:${match[1]}`)
-    }
+    const match = output.match(/^http:\/\/127\.0\.0\.1:\d+$/m)
+    if (match) url.resolve(match[0])
   }
-
-  void readStream(proc.stdout, append)
-  void readStream(proc.stderr, append)
-  void proc.exited.then((code) => {
-    if (!ready) rejectReady(new Error(`${script} exited with ${code}\n${output}`))
+  const closed = Promise.all([readStream(proc.stdout, append), readStream(proc.stderr, append), proc.exited])
+  void closed.then(([, , code]) => url.reject(new Error(`dev.ts exited with ${code}\n${output}`)))
+  url.promise.catch(() => {})
+  // A running build shares these streams, so their end means it no longer writes to the project.
+  stops.push(async () => {
+    proc.kill()
+    await closed
   })
 
-  const timeout = new Promise<never>((_, reject) => {
-    setTimeout(() => reject(new Error(`${script} did not become ready\n${output}`)), 30_000)
-  })
+  return {
+    ready: url.promise,
+    exited: closed.then(([, , code]) => code),
+    output: () => output,
+    count: (text: string) => output.split(text).length - 1,
+  }
+}
 
-  return Promise.race([readyPromise, timeout])
+/** Preload that logs every watcher dev opens or closes. It can also drop all events, or fail to watch one path. */
+async function watchProbe() {
+  const file = join(await tempDir('snz-dev-probe-'), 'probe.cjs')
+  await writeFile(
+    file,
+    `const fs = require('fs')
+const watch = fs.watch
+if (process.env.SLOW_SCAN) {
+  const fsp = require('fs/promises')
+  const readdir = fsp.readdir
+  let scans = 0
+  fsp.readdir = async (dir, options) => {
+    const entries = await readdir(dir, options)
+    if (dir === process.env.SLOW_SCAN && entries.some((file) => file.name === 'guide.html') && ++scans === 2) {
+      // One slow idle read after the rename would defer the next scan for 20 seconds.
+      await Bun.sleep(200)
+      console.log('[slow scan]')
+    }
+    return entries
+  }
+}
+fs.watch = (path, options, listener) => {
+  console.log('[watch] ' + path + ';')
+  if (path === process.env.FAIL_WATCH) throw new Error('fixture watch limit')
+  const watcher = watch(path, options, process.env.DROP_EVENTS ? () => {} : listener)
+  const close = watcher.close
+  watcher.close = () => {
+    console.log('[close] ' + path + ';')
+    return close.call(watcher)
+  }
+  return watcher
+}
+`,
+  )
+  return file
+}
+
+async function tempDir(prefix: string) {
+  const dir = await realpath(await mkdtemp(join(tmpdir(), prefix)))
+  tempDirs.push(dir)
+  return dir
 }
 
 async function text(url: string) {
@@ -105,8 +133,8 @@ const UNKNOWN_PATHS = [
 // Missing files under /assets/ stay a plain 404.
 const MISSING_ASSETS = ['/assets/css/nope.css', '/assets/nope%00.js', '/assets/..%2F..%2Fpackage.json']
 
-async function expectNotFound(base: string, sitePage: (body: string) => string) {
-  const page = await Bun.file(join(process.cwd(), 'dist', '404', 'index.html')).text()
+async function expectNotFound(base: string, root: string, sitePage: (body: string) => string) {
+  const page = await Bun.file(join(root, 'dist', '404', 'index.html')).text()
   for (const path of UNKNOWN_PATHS) {
     const { response, body } = await text(base + path)
     expect([path, response.status, sitePage(body) === page]).toEqual([path, 404, true])
@@ -126,9 +154,21 @@ async function waitFor(check: () => Promise<boolean>, timeoutMs = 12_000) {
   throw new Error('timed out waiting for dev rebuild')
 }
 
+/**
+ * Wait until no build finishes while the fallback scan runs at least twice. Dev serves a page just before its
+ * build reports `built`, so one more window can be needed. A rebuild loop never gets quiet.
+ */
+async function untilQuiet(dev: ReturnType<typeof spawnDev>) {
+  for (let window = 0; window < 4; window++) {
+    const builds = dev.count('built ')
+    await Bun.sleep(2500)
+    if (dev.count('built ') === builds) return
+  }
+  throw new Error(`dev keeps rebuilding\n${dev.output()}`)
+}
+
 async function makeDevProject() {
-  const dir = await mkdtemp(join(tmpdir(), 'snz-dev-watch-'))
-  tempDirs.push(dir)
+  const dir = await tempDir('snz-dev-watch-')
   await mkdir(join(dir, 'src', 'pages'), { recursive: true })
   await mkdir(join(dir, 'src', 'components'), { recursive: true })
   await writeFile(
@@ -153,12 +193,29 @@ async function makeDevProject() {
   return dir
 }
 
-describe('dev server smoke', () => {
+const PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+  'base64',
+)
+
+/** A built site with a package.json that no request may reach. */
+async function makeBuiltSite() {
+  const { root, repo } = await createFixture()
+  tempDirs.push(root)
+  await writeFile(join(root, 'package.json'), '{"private":"outside dist"}')
+  return { root, repo }
+}
+
+describe.concurrent('dev server smoke', () => {
   test('serves consecutive edits, deletions and recovery on a directory route', async () => {
     const dir = await makeDevProject()
     const page = join(dir, 'src', 'pages', 'docs.html')
     await writeFile(page, '<h1>Before rebuild</h1>')
-    const base = await startServer('dev.ts', dir)
+    for (const path of ['src/images', 'src/videos', 'content', 'media']) await mkdir(join(dir, path))
+    const dev = spawnDev(dir, { preload: await watchProbe() })
+    const base = await dev.ready
+    for (const path of ['src/images', 'src/videos', 'content', 'media'])
+      expect(dev.output()).toContain(`[watch] ${join(dir, path)};`)
     const docs = `${base}/docs/`
     expect((await text(docs)).body).toContain('Before rebuild')
 
@@ -199,8 +256,244 @@ describe('dev server smoke', () => {
     await waitFor(async () => (await text(docs)).body.includes('>Fixed</h1>'))
   }, 40_000)
 
+  test('rebuilds a save made after the first build read its files and before the URL', async () => {
+    const dir = await makeDevProject()
+    const page = join(dir, 'src', 'pages', 'docs.html')
+    await writeFile(page, '<h1>First</h1>')
+    // The first build runs in full, then stays open until the test has saved.
+    const gate = await tempDir('snz-dev-gate-')
+    await writeFile(
+      join(gate, 'bun'),
+      `#!/bin/sh
+"${process.execPath}" "$@"
+code=$?
+if [ ! -e "${gate}/built" ]; then
+  touch "${gate}/built"
+  while [ ! -e "${gate}/release" ]; do sleep 0.02; done
+fi
+exit $code
+`,
+      { mode: 0o755 },
+    )
+    const dev = spawnDev(dir, { env: { PATH: `${gate}${delimiter}${process.env.PATH}` } })
+    try {
+      await waitFor(() => Bun.file(join(gate, 'built')).exists())
+      expect(await Bun.file(join(dir, 'dist', 'docs', 'index.html')).text()).toContain('First')
+      await writeFile(page, '<h1>Saved while building</h1>')
+    } finally {
+      await writeFile(join(gate, 'release'), '')
+    }
+
+    const docs = `${await dev.ready}/docs/`
+    await waitFor(async () => (await text(docs)).body.includes('Saved while building'))
+    await untilQuiet(dev)
+    expect(dev.count('built ')).toBe(2)
+  }, 40_000)
+
+  test('rebuilds saves, renames and deletions when every watch event is lost', async () => {
+    const dir = await makeDevProject()
+    const page = join(dir, 'src', 'pages', 'docs.html')
+    await writeFile(page, '<h1>First</h1>')
+    const dev = spawnDev(dir, {
+      preload: await watchProbe(),
+      env: { DROP_EVENTS: '1', SLOW_SCAN: join(dir, 'src/pages') },
+    })
+    const base = await dev.ready
+    await writeFile(page, '<h1>Saved at once</h1>')
+    await waitFor(async () => (await text(`${base}/docs/`)).body.includes('Saved at once'))
+
+    await rename(page, join(dir, 'src', 'pages', 'guide.html'))
+    await waitFor(async () => (await text(`${base}/guide/`)).body.includes('Saved at once'))
+    expect((await text(`${base}/docs/`)).response.status).toBe(404)
+    await waitFor(async () => dev.output().includes('[slow scan]'))
+    await rm(join(dir, 'src', 'pages', 'guide.html'))
+    await waitFor(async () => (await text(`${base}/guide/`)).response.status === 404)
+  }, 40_000)
+
+  test('sees edits in a linked component directory even when no watch event arrives', async () => {
+    const dir = await makeDevProject()
+    const components = join(dir, 'src/components')
+    const shared = join(dir, 'shared-components')
+    await rename(components, shared)
+    await symlink(shared, components, 'dir')
+    const card = join(shared, 'Card.html')
+    await writeFile(card, '<p>Version one</p>')
+    await writeFile(join(dir, 'src/pages/docs.html'), '<h1>Docs</h1><Card />')
+    const dev = spawnDev(dir, { preload: await watchProbe(), env: { DROP_EVENTS: '1' } })
+    const docs = `${await dev.ready}/docs/`
+    expect((await text(docs)).body).toContain('Version one')
+    await writeFile(card, '<p>Version two</p>')
+    await waitFor(async () => (await text(docs)).body.includes('Version two'))
+  }, 40_000)
+
+  test('tracks linked and configured hidden image sources without watching outside the project', async () => {
+    const dir = await makeDevProject()
+    const brand = join(dir, '.brand/images')
+    const uploads = join(dir, '.uploads')
+    const images = join(dir, 'src/images')
+    await mkdir(brand, { recursive: true })
+    await mkdir(uploads)
+    await symlink(brand, images, 'dir')
+    await writeFile(join(dir, '.pages.yml'), 'media:\n  input: .uploads\n')
+    const dev = spawnDev(dir, { preload: await watchProbe(), env: { DROP_EVENTS: '1' } })
+    const base = await dev.ready
+    for (const [name, source] of Object.entries({ logo: brand, photo: uploads })) {
+      await writeFile(join(source, name + '.png'), PNG)
+      await waitFor(async () => (await fetch(`${base}/assets/images/${name}.webp`)).ok)
+    }
+
+    const before = dev.count(`[watch] ${images};`)
+    await rm(images)
+    await symlink(await tempDir('snz-dev-outside-'), images, 'dir')
+    await waitFor(async () => (await text(base)).body.includes('Image source root escapes the project'))
+    expect(dev.count(`[watch] ${images};`)).toBe(before)
+
+    await rm(images)
+    await symlink(brand, images, 'dir')
+    const media = join(dir, 'media')
+    await symlink(await tempDir('snz-dev-media-'), media, 'dir')
+    await writeFile(join(dir, '.pages.yml'), 'media:\n  input: media\n')
+    await waitFor(async () => (await text(base)).body.includes('Image source root escapes the project: media'))
+    expect(dev.output()).not.toContain(`[watch] ${media};`)
+  }, 40_000)
+
+  test('rebuilds edits to posts in a linked content collection', async () => {
+    const dir = await makeDevProject()
+    const posts = await tempDir('snz-dev-shared-posts-')
+    await mkdir(join(dir, 'content'))
+    await symlink(posts, join(dir, 'content/posts'), 'dir')
+    await mkdir(join(dir, 'src/templates'))
+    await writeFile(join(dir, 'src/components/Section.html'), '<section>{{slot}}</section>')
+    await writeFile(join(dir, 'src/templates/post.html'), '<h1>{{title}}</h1>{{body}}')
+    const file = join(posts, 'hello.md')
+    const post = '---\ntitle: Hello\ndescription: A post.\ndate: 2026-01-01\n---\n'
+    await writeFile(file, post + 'First version')
+    const dev = spawnDev(dir, { preload: await watchProbe(), env: { DROP_EVENTS: '1' } })
+    const base = await dev.ready
+    expect((await text(`${base}/insights/hello/`)).body).toContain('First version')
+    await writeFile(file, post + 'Next version')
+    await waitFor(async () => (await text(`${base}/insights/hello/index.md`)).body.includes('Next version'))
+  }, 40_000)
+
+  test('rebuilds imported modules outside public asset folders after a same-size replacement', async () => {
+    const dir = await makeDevProject()
+    const lib = join(dir, 'src/lib')
+    await mkdir(lib)
+    await writeFile(join(dir, 'src/app.ts'), 'import "./lib/value"')
+    const module = join(lib, 'value.ts')
+    await writeFile(module, 'window.value = "first"')
+    const base = await spawnDev(dir).ready
+    const script = async () => {
+      const match = (await text(base)).body.match(/src="(\/assets\/js\/app\.[a-f0-9]+\.js)"/)
+      return match && (await text(base + match[1])).body
+    }
+    expect(await script()).toContain('first')
+    await writeFile(module + '.next', 'window.value = "later"')
+    await rename(module + '.next', module)
+    await waitFor(async () => !!(await script())?.includes('later'))
+    expect((await text(base + '/assets/js/lib/value.ts')).response.status).toBe(404)
+  }, 40_000)
+
+  test('builds a burst of saves together and stays idle without one', async () => {
+    const dir = await makeDevProject()
+    const page = join(dir, 'src', 'pages', 'docs.html')
+    await writeFile(page, '<h1>First</h1>')
+    const dev = spawnDev(dir)
+    const base = await dev.ready
+    // Redirected dev output in the project root must not count as a change.
+    await writeFile(join(dir, 'dev.log'), dev.output())
+    await untilQuiet(dev)
+    expect(dev.count('built ')).toBe(1)
+
+    for (let save = 1; save <= 30; save++) await writeFile(page, `<h1>Save ${save}.</h1>`)
+    await waitFor(async () => (await text(`${base}/docs/`)).body.includes('Save 30.'))
+    await untilQuiet(dev)
+    // One build can start inside the burst and one follows it.
+    expect(dev.count('built ')).toBeLessThanOrEqual(3)
+  }, 40_000)
+
+  test('reports a watcher that cannot start and exits without a URL', async () => {
+    const dir = await makeDevProject()
+    const path = join(dir, 'src', 'pages')
+    const dev = spawnDev(dir, { preload: await watchProbe(), env: { FAIL_WATCH: path } })
+    await expect(dev.ready).rejects.toThrow(`watch failed for ${path}: fixture watch limit`)
+    expect(await dev.exited).toBe(1)
+    expect(dev.count('watch failed for')).toBe(1)
+    expect(dev.output()).not.toContain('http://')
+  }, 40_000)
+
+  test('reports a watcher that fails later once and still rebuilds edits there', async () => {
+    const dir = await makeDevProject()
+    const files = join(dir, 'src', 'files')
+    const dev = spawnDev(dir, { preload: await watchProbe(), env: { FAIL_WATCH: files } })
+    const base = await dev.ready
+    await mkdir(files)
+    for (const name of ['one', 'two']) {
+      await writeFile(join(files, `${name}.txt`), name)
+      await waitFor(async () => (await text(`${base}/assets/files/${name}.txt`)).body === name)
+    }
+    expect(dev.count(`[watch] ${files};`)).toBeGreaterThan(1)
+    expect(dev.count(`watch failed for ${files}: fixture watch limit`)).toBe(1)
+  }, 40_000)
+
+  test('follows replaced directories and nested PagesCMS media through config errors', async () => {
+    const dir = await makeDevProject()
+    const photos = join(dir, 'assets', 'uploads', 'photos')
+    const secret = join(dir, '.private', 'uploads')
+    const config = `media:
+  - name: photos
+    input: assets/uploads/photos
+  - name: private
+    input: .private/uploads
+`
+    await writeFile(join(dir, '.pages.yml'), config)
+    await mkdir(secret, { recursive: true })
+    const dev = spawnDev(dir, { preload: await watchProbe() })
+    const base = await dev.ready
+    const home = `${base}/`
+    const status = async (name: string) => (await fetch(`${base}/assets/images/${name}.webp`)).status
+
+    await mkdir(photos, { recursive: true })
+    await writeFile(join(photos, 'one.png'), PNG)
+    await waitFor(async () => (await status('one')) === 200)
+    expect(dev.count(`[watch] ${photos};`)).toBe(1)
+
+    // The new directory is complete before it takes the old one's place.
+    await mkdir(`${photos}-next`)
+    await writeFile(join(`${photos}-next`, 'two.png'), PNG)
+    await rename(photos, `${photos}-previous`)
+    await rename(`${photos}-next`, photos)
+    await waitFor(async () => (await status('two')) === 200 && (await status('one')) === 404)
+    await waitFor(async () => dev.count(`[watch] ${photos};`) === 2)
+    expect(dev.count(`[close] ${photos};`)).toBe(1)
+
+    await writeFile(join(dir, '.pages.yml'), 'media:\n  input: ../outside\n')
+    // An in-flight build can report the bad config before the watcher has rescanned it.
+    await waitFor(
+      async () =>
+        dev.count(`[close] ${photos};`) === 2 && (await text(home)).body.includes('Invalid PagesCMS media.input'),
+    )
+    expect(await status('two')).toBe(200)
+    await writeFile(join(dir, '.pages.yml'), config)
+    await waitFor(async () => dev.count(`[watch] ${photos};`) === 3 && (await text(home)).response.status === 200)
+
+    // The same config becomes invalid, then valid, through the directory alone.
+    await rename(photos, `${photos}-next`)
+    await symlink(await tempDir('snz-dev-outside-'), photos)
+    await waitFor(async () => (await text(home)).body.includes('Image source root escapes the project'))
+    await rm(photos)
+    await rename(`${photos}-next`, photos)
+    await waitFor(async () => (await text(home)).response.status === 200 && (await status('two')) === 200)
+
+    await untilQuiet(dev)
+    expect(dev.output()).not.toContain(`[watch] ${secret}`)
+    expect(dev.output()).not.toContain('watch failed for')
+  }, 40_000)
+
   test('serves built pages, refuses traversal, and 404s unknown routes', async () => {
-    const base = await startServer('dev.ts')
+    const { root, repo } = await makeBuiltSite()
+    const { url: base, stop } = await startServer(root, repo, 'dev')
+    stops.push(stop)
 
     const home = await text(`${base}/`)
     expect(home.response.status).toBe(200)
@@ -218,9 +511,7 @@ describe('dev server smoke', () => {
       const docs = await text(url)
       expect(docs.response.status).toBe(200)
       expect(docs.body).toMatch(hmrScript)
-      expect(docs.body.replace(hmrScript, '')).toBe(
-        await Bun.file(join(process.cwd(), 'dist', 'docs', 'index.html')).text(),
-      )
+      expect(docs.body.replace(hmrScript, '')).toBe(await Bun.file(join(root, 'dist', 'docs', 'index.html')).text())
     }
 
     const notFound = await text(`${base}/not-real/`)
@@ -228,20 +519,22 @@ describe('dev server smoke', () => {
     expect(notFound.body).toContain('Not found')
     expect(notFound.body).toMatch(hmrScript)
 
-    await expectNotFound(base, (body) => body.replace(hmrScript, ''))
+    await expectNotFound(base, root, (body) => body.replace(hmrScript, ''))
   }, 40_000)
 
   test('preview stays inside dist and serves the 404 page for unknown routes', async () => {
-    const base = await startServer('preview.ts')
+    const { root, repo } = await makeBuiltSite()
+    const { url: base, stop } = await startServer(root, repo, 'preview')
+    stops.push(stop)
 
     expect((await text(`${base}/`)).response.status).toBe(200)
     for (const url of [`${base}/docs/`, `${base}/docs`]) {
-      expect((await text(url)).body).toBe(await Bun.file(join(process.cwd(), 'dist', 'docs', 'index.html')).text())
+      expect((await text(url)).body).toBe(await Bun.file(join(root, 'dist', 'docs', 'index.html')).text())
     }
-    await expectNotFound(base, (body) => body)
+    await expectNotFound(base, root, (body) => body)
 
     const notFound = await text(`${base}/does-not-exist/`)
     expect(notFound.response.status).toBe(404)
-    expect(notFound.body).toBe(await Bun.file(join(process.cwd(), 'dist', '404', 'index.html')).text())
+    expect(notFound.body).toBe(await Bun.file(join(root, 'dist', '404', 'index.html')).text())
   }, 40_000)
 })
