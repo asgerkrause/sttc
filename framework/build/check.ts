@@ -2,7 +2,7 @@
 // --allow-broken-links). Also runnable as `bun run check` for an out-of-band scan.
 
 import { readdir, readFile, stat } from 'fs/promises'
-import { BlockList, isIP } from 'net'
+import type { BlockList } from 'net'
 import { basename, join, normalize, sep } from 'path'
 import { packageRoot, root } from './paths'
 import { discoverSourceRoutes } from './source-files'
@@ -865,21 +865,28 @@ async function checkLaunchSiteConfig(context: BuildContext, fail: (m: string) =>
   }
 }
 
-const PRIVATE_ADDRESSES = new BlockList()
-PRIVATE_ADDRESSES.addAddress('0.0.0.0')
-PRIVATE_ADDRESSES.addSubnet('10.0.0.0', 8)
-PRIVATE_ADDRESSES.addSubnet('127.0.0.0', 8)
-PRIVATE_ADDRESSES.addSubnet('169.254.0.0', 16)
-PRIVATE_ADDRESSES.addSubnet('172.16.0.0', 12)
-PRIVATE_ADDRESSES.addSubnet('192.168.0.0', 16)
-PRIVATE_ADDRESSES.addAddress('::1', 'ipv6')
-PRIVATE_ADDRESSES.addSubnet('fc00::', 7, 'ipv6')
-PRIVATE_ADDRESSES.addSubnet('fe80::', 10, 'ipv6')
+let privateAddresses: BlockList | undefined
+
+function privateAddressList() {
+  const list = new (process.getBuiltinModule('net').BlockList)()
+  list.addAddress('0.0.0.0')
+  list.addSubnet('10.0.0.0', 8)
+  list.addSubnet('127.0.0.0', 8)
+  list.addSubnet('169.254.0.0', 16)
+  list.addSubnet('172.16.0.0', 12)
+  list.addSubnet('192.168.0.0', 16)
+  list.addAddress('::1', 'ipv6')
+  list.addSubnet('fc00::', 7, 'ipv6')
+  list.addSubnet('fe80::', 10, 'ipv6')
+  return list
+}
 
 /** Takes the hostname of a parsed URL, so an address is already in its standard form. */
 function isPrivateHost(hostname: string) {
   const host = hostname.replace(/^\[|\]$|\.$/g, '')
-  if (isIP(host)) return PRIVATE_ADDRESSES.check(host, isIP(host) === 6 ? 'ipv6' : 'ipv4')
+  // Only the launch check gets here, and no other build should wait for `net` to load.
+  const version = process.getBuiltinModule('net').isIP(host)
+  if (version) return (privateAddresses ??= privateAddressList()).check(host, version === 6 ? 'ipv6' : 'ipv4')
   return /(?:^|\.)localhost$|\.local$/.test(host)
 }
 

@@ -1,9 +1,7 @@
 // Marks stand in for a slot, or say where a component tag was written, while a page composes. compose()
 // removes every one from the output and BuildError from its text. The random key keeps author text from matching.
 
-import { randomUUID } from 'crypto'
-
-const MARK = `sttc-${randomUUID()}-`
+const MARK = `sttc-${crypto.randomUUID()}-`
 // The `~` ends a component name cut off right before a mark, as in `<Ca<Badge />`.
 const LINE = `~${MARK}line`
 export const SLOT_MARK_RE = new RegExp(`${MARK}slot(\\d+)_`, 'g')
