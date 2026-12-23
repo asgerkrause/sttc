@@ -99,8 +99,8 @@ function assertNoUnsafeHtml(src: string, opts: MarkdownOptions) {
 }
 
 const HELD_RE = /\0(\d+)\0/g
-// Code, `![`, `[`, `](url "title")`, and `]`, whichever comes first.
-const INLINE_RE = /`([^`\n]+)`|!?\[|\]\(([^)\s]+)(?:\s+&quot;(.*?)&quot;)?\)|\]/g
+const INLINE_RE = /`([^`\n]+)`|!?\[|\]/g
+const LINK_TAIL_RE = /\(([^)\s]+)(?:\s+&quot;(.*?)&quot;)?\)/y
 
 /**
  * Escapes once and reads left to right, so nothing inside code, a URL, or a title is read as markup. Finished
@@ -117,7 +117,7 @@ function inline(src: string, opts: MarkdownOptions, fullSource: string): string 
 
   INLINE_RE.lastIndex = 0
   for (let m = INLINE_RE.exec(text); m; m = INLINE_RE.exec(text)) {
-    const [mark, code, url, title] = m
+    const [mark, code] = m
     parts.push(text.slice(cursor, m.index))
     cursor = m.index + mark.length
     if (code) {
@@ -130,12 +130,14 @@ function inline(src: string, opts: MarkdownOptions, fullSource: string): string 
     }
     const opener = openers.pop()
     const label = opener && text.slice(opener.index + (opener.image ? 2 : 1), m.index)
-    if (!opener?.active || !url || !(label || opener.image)) {
-      // Only the bracket is text; what follows may still be code or a link.
-      parts.push(']')
-      INLINE_RE.lastIndex = cursor = m.index + 1
+    LINK_TAIL_RE.lastIndex = cursor
+    const tail = opener?.active && (label || opener.image) ? LINK_TAIL_RE.exec(text) : null
+    if (!opener || !tail) {
+      parts.push(mark)
       continue
     }
+    const [whole, url = '', title] = tail
+    INLINE_RE.lastIndex = cursor += whole.length
     assertSafeUrl(url, opts.file, fullSource, opener.index)
     const inner = parts
       .splice(opener.part - 1)

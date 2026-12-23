@@ -60,6 +60,17 @@ describe('route body in the shell', () => {
     }
   })
 
+  test('leaves a comment in an SVG title of a component alone', async () => {
+    const title = '<title>Home<!-- <Gone /> <Image src="bad.jpg" /> --></title>'
+    await withSite(
+      { 'src/shell.html': shell('<svg><IconTitle /></svg><main></main>'), 'src/components/IconTitle.html': title },
+      async (site) => {
+        await site.build()
+        expect(await site.dist('index.html')).toContain(`<svg>${title}</svg><main>`)
+      },
+    )
+  })
+
   test('fails when the shell has no empty <main>', async () => {
     for (const main of [
       '<div id="app"></div>',

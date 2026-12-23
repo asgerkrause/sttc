@@ -12,6 +12,7 @@ const HTML_TOKEN_RE = new RegExp(
   'g',
 )
 const COMPONENT_TAG_RE = new RegExp(`<(/?)([A-Z][^\\s/<>]*)(?=[\\s/>])(${ATTRS})>|<([A-Z][A-Za-z0-9]*)`, 'g')
+const TITLE_TAG_RE = new RegExp(`<!--[\\s\\S]*?-->|${COMPONENT_TAG_RE.source}`, 'g')
 // <Script>, <Title>, and <TextArea> are component names, not the HTML elements.
 const RAW_NAME_RE = /^(?!Script$|Style$)(?i:script|style)$/
 const TEXT_NAME_RE = /^(?![A-Z]\w*[a-z])(?i:textarea|title|iframe|xmp|noembed|noframes)$/
@@ -44,7 +45,6 @@ export type HtmlToken = {
  */
 export function* htmlTokens(html: string, from = 0): Generator<HtmlToken> {
   const unclosed = new Set<string>()
-  let svgDepth = 0
   let pos = from
   while (true) {
     HTML_TOKEN_RE.lastIndex = pos
@@ -64,12 +64,11 @@ export function* htmlTokens(html: string, from = 0): Generator<HtmlToken> {
       continue
     }
     const name = token.name.toLowerCase()
-    if (name === 'svg' && !token.selfClosing) svgDepth = Math.max(0, svgDepth + (token.kind === 'open' ? 1 : -1))
     const raw = RAW_NAME_RE.test(token.name)
-    // An SVG <title> holds markup, unlike the document's.
-    const textOnly = TEXT_NAME_RE.test(token.name) && !(svgDepth && name === 'title')
     const close =
-      token.kind === 'open' && !token.selfClosing && (raw || textOnly) ? closeTag(html, name, pos, unclosed) : null
+      token.kind === 'open' && !token.selfClosing && (raw || TEXT_NAME_RE.test(token.name))
+        ? closeTag(html, name, pos, unclosed)
+        : null
     if (raw && close) {
       pos = close.index + close[0].length
       yield { ...token, kind: 'raw', body: html.slice(token.end, close.index), end: pos }
@@ -84,7 +83,9 @@ export function* htmlTokens(html: string, from = 0): Generator<HtmlToken> {
       }
     }
     if (!close || close.index < pos) continue
-    yield* componentTags(html.slice(0, close.index), pos, close.index)
+    // An SVG <title> can hold comments, and one in a component does not know it is inside an <svg>.
+    const inner = name === 'title' ? TITLE_TAG_RE : COMPONENT_TAG_RE
+    yield* componentTags(html.slice(0, close.index), pos, close.index, inner)
     pos = close.index
   }
 }
@@ -111,13 +112,17 @@ function* attrComponents(html: string, { attrs, end }: HtmlToken) {
 }
 
 /** Component tags that start between `from` and `to`; they may end after `to`. Text like `Map<K, V` is not one; a tag with an attribute list is. */
-function* componentTags(html: string, from: number, to: number) {
+function* componentTags(html: string, from: number, to: number, tagRe = COMPONENT_TAG_RE) {
   let pos = from
   while (true) {
-    COMPONENT_TAG_RE.lastIndex = pos
-    const m = COMPONENT_TAG_RE.exec(html)
+    tagRe.lastIndex = pos
+    const m = tagRe.exec(html)
     if (!m || m.index >= to) return
     const token = tagToken(m)
+    if (token.kind === 'comment') {
+      pos = token.end
+      continue
+    }
     const attrs = token.selfClosing ? token.attrs.slice(0, -1) : token.attrs
     const valid = token.kind !== 'broken' && STRICT_ATTRS_RE.test(attrs)
     if (/^\w+$/.test(token.name) && (valid || ATTR_LIST_RE.test(html.slice(m.index + 1 + token.name.length, to)))) {
