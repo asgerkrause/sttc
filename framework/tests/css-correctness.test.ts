@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { readdir } from 'fs/promises'
+import { readdir, symlink } from 'fs/promises'
 import { join } from 'path'
 import { BuildError } from '../build/errors'
 import { withSite, type Site, type SiteFiles } from './site'
@@ -43,6 +43,32 @@ i{content:"a\\
         '/* @font-face{src:url("./styles/old.woff2")} @import "./styles/gone.css"; */ b::after{content:"@import \'x\';"}',
     })
     expect(css).toBe('b::after{content:"@import \'x\';"}')
+  })
+
+  test('copies a font behind a symlink that the CSS names', async () => {
+    const face = (path: string) => `@font-face{font-family:x;src:url("${path}") format("woff2")}`
+    await withSite(
+      {
+        'shared/a.woff2': 'font a',
+        'shared/b.woff2': 'font b',
+        'shared/c.woff2': 'font c',
+        'src/styles/base.css': '',
+        'src/styles.css': face('./styles/a.woff2') + face('./styles/shared/b.woff2'),
+      },
+      async (site) => {
+        await symlink('../../shared/a.woff2', join(site.dir, 'src', 'styles', 'a.woff2'))
+        await symlink('../../shared', join(site.dir, 'src', 'styles', 'shared'))
+        await site.build()
+        const css = await readCss(site, 'styles')
+        const fonts = [...css.matchAll(/url\("\.\/([^"]+)"\)/g)].map(([, file]) => file)
+        expect(await Promise.all(fonts.map((file) => site.dist(`assets/css/${file}`)))).toEqual(['font a', 'font b'])
+        const emitted = await readdir(join(site.dir, 'dist', 'assets', 'css'))
+        expect(emitted.filter((file) => file.endsWith('.woff2'))).toHaveLength(2)
+
+        await site.write({ 'src/styles.css': face('../shared/a.woff2') })
+        await expect(site.build()).rejects.toThrow('Missing font file')
+      },
+    )
   })
 
   test('reads import conditions past a comment', async () => {

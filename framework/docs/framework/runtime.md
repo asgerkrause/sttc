@@ -65,7 +65,7 @@ A `<script>` at the top of an authored route is extracted and wrapped with `snz.
 
 Rules:
 
-- a route `<script>` must be at the top of the file; one lower in the body fails the build. Data scripts such as `application/json` may be anywhere;
+- a route `<script>` must be at the top of the file; one lower in the body fails the build. Data scripts such as `application/json` may be anywhere, also before it;
 - move shared logic to `src/app.ts`;
 - do not keep both `src/app.ts` and `src/app.js`.
 

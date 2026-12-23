@@ -48,7 +48,7 @@ describe('route body in the shell', () => {
       ['<svg><metadata><![CDATA[<main></main>]]></metadata></svg><main></main>', '</svg><main>'],
       ['<noscript><main></main></noscript><main></main>', '</noscript><main>'],
       ['<sCript type="text/plain"><main></main></sCript><main></main>', '</sCript><main>'],
-      ['<!-- <Gone /> --><main></main>', '<main>'],
+      ['<!-- <Gone /> <Image /> --><main></main>', '<main>'],
       ['<script src="https://x.test/a.js"></SCRIPT><main></main>', '</SCRIPT><main>'],
     ] as const) {
       await withSite({ 'src/shell.html': shell(main) }, async (site) => {
@@ -61,7 +61,7 @@ describe('route body in the shell', () => {
   })
 
   test('leaves a comment in an SVG title of a component alone', async () => {
-    const title = '<title>Home<!-- <title>Old</title> <Gone /> --></title>'
+    const title = '<title>Home<!-- <title>Old</title> <Gone /> <Image src="bad.jpg" /> --></title>'
     await withSite(
       { 'src/shell.html': shell('<svg><IconTitle /></svg><main></main>'), 'src/components/IconTitle.html': title },
       async (site) => {

@@ -1,6 +1,7 @@
 import { buildErrorAt, BuildError, lineOf, type BuildErrorFrame } from './errors'
 import { resolveImageAttrs, type ImageMeta } from './images'
 import { rejectStyleInRoute } from './extract-css'
+import { HEAD_WRAPPER_RE } from './extract-js'
 import { absoluteUrl, buildSchemaGraph, type SiteConfig } from './seo'
 import { loadSiteConfig as readSiteConfig } from './site-config'
 import { buildYear } from './source-files'
@@ -21,7 +22,6 @@ import { decodeEntities, escapeHtml } from './html'
 import { html as safeHtml, renderPlaceholders, renderTemplate, type TemplateContext } from './template-directives'
 import { ensureHeadingIds } from './heading-ids'
 
-const HEAD_WRAPPER_RE = /^<head[^>]*>([\s\S]*?)<\/head>\s*/i
 const SLOT_NAMED_RE = /\{\{slot:([\w-]+)\}\}/g
 const SLOT_NAME_ATTR_RE = /^\s+name=["']([\w-]+)["']\s*$/i
 // shortcut: stops cycles by depth. One that also doubles its slot or an attribute at each level can still

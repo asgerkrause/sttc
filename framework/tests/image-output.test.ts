@@ -156,6 +156,55 @@ describe('image encode plan', () => {
     )
   })
 
+  test('reads max and quality from a symlinked template', async () => {
+    await withSite(
+      {
+        'src/images/logo.png': png(RED, 1700, 20),
+        'src/components/Image.html': IMAGE,
+        'src/components/Section.html': '<section id="{{id}}">{{slot}}</section>',
+        'shared/post.html': '<h1>{{title}}</h1><Image src="logo" alt="" max="96" />{{body}}',
+        'src/templates/unused.html': '<h1>{{title}}</h1>',
+        'content/posts/a.md': '---\ntitle: A\ndescription: First post.\ndate: 2026-01-01\n---\nText\n',
+      },
+      async (site) => {
+        await symlink('../../shared/post.html', join(site.dir, 'src', 'templates', 'post.html'))
+        await symlink('gone.html', join(site.dir, 'src', 'templates', 'dangling.html'))
+        await site.build()
+        expect(await longEdge(site, 'logo.webp')).toBe(96)
+      },
+    )
+  })
+
+  test('a commented-out tag neither counts nor fails', async () => {
+    const real = '<Image src="hero" alt="Hero" max="800" />'
+    const dead =
+      '<!-- <Image /> <Image src="hero.jpg" /> <Image src="hero" max="big" /> <Image src="hero" alt="" max="1650" quality="95" /> <Image src="hero" alt="" /> -->'
+    const files = {
+      'src/images/hero.png': png(RED, 1700, 20),
+      'src/components/Image.html': IMAGE,
+      'src/components/Card.html': '<b>Card</b>',
+      'src/pages/index.html': `<h1>Home</h1><Card />${real}`,
+    }
+    const shell = (comment: string) =>
+      `<!doctype html>\n<html lang="en">\n<head>\n<script src="/router.js" type="module"></script>\n<script src="/assets/js/app.js" type="module"></script>\n</head>\n<body>${comment}<main></main></body>\n</html>\n`
+    const variants: SiteFiles[] = [
+      {},
+      { 'src/shell.html': shell('<!-- <Image src="hero" max="800" alt="Hero" /> -->') },
+      { 'src/shell.html': shell(dead) },
+      { 'src/pages/index.html': `<h1>Home</h1>${dead}<Card />${real}` },
+      { 'src/components/Card.html': `<b>Card</b>${dead}` },
+    ]
+    const encoded: unknown[] = []
+    for (const extra of variants) {
+      await withSite({ ...files, ...extra }, async (site) => {
+        await site.build()
+        expect(await longEdge(site, 'hero.webp')).toBe(800)
+        encoded.push(await images(site))
+      })
+    }
+    for (const other of encoded) expect(other).toEqual(encoded[0])
+  })
+
   test('still refuses a forwarded max', async () => {
     await withSite(
       {

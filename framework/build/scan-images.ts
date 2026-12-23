@@ -1,8 +1,8 @@
-import { readFile } from 'fs/promises'
+import { readdir, readFile } from 'fs/promises'
 import { join } from 'path'
 import { htmlTokens, parseAttrs } from './tags'
 import { BuildError } from './errors'
-import { exists } from './paths'
+import { discoverSourceRoutes } from './source-files'
 
 export const DEFAULT_IMAGE_MAX = 1200
 export const DEFAULT_IMAGE_QUALITY = 82
@@ -49,10 +49,12 @@ export function imageEncodeOptionsFromAttrs(attrs: Record<string, string>): Imag
   return { max, quality }
 }
 
-async function readAll(dir: string, pattern: string) {
-  if (!(await exists(dir))) return []
-  const files = await Array.fromAsync(new Bun.Glob(pattern).scan({ cwd: dir, onlyFiles: true }))
-  return Promise.all(files.map((file) => readFile(join(dir, file), 'utf8')))
+/** Content templates as the content loader reads them: by name, also through a symlink. */
+async function readTemplates(srcDir: string) {
+  const dir = join(srcDir, 'templates')
+  const files = (await readdir(dir).catch(() => [])).filter((file) => file.endsWith('.html'))
+  // The loader reports a template it cannot read; one that no collection uses may stay broken.
+  return Promise.all(files.map((file) => readFile(join(dir, file), 'utf8').catch(() => '')))
 }
 
 export type WrittenImage = ImageEncodeOptions & { name: string }
@@ -60,10 +62,11 @@ export type WrittenImage = ImageEncodeOptions & { name: string }
 /** Every <Image src="name"> written out in the shell, routes, content templates, and components. */
 export async function scanWrittenImages(srcDir: string, components: Map<string, string>): Promise<WrittenImage[]> {
   const written: WrittenImage[] = []
+  const routes = await discoverSourceRoutes({ srcDir })
   const html = [
-    ...(await readAll(srcDir, 'shell.html')),
-    ...(await readAll(join(srcDir, 'pages'), '**/*.html')),
-    ...(await readAll(join(srcDir, 'templates'), '**/*.html')),
+    await readFile(join(srcDir, 'shell.html'), 'utf8'),
+    ...(await Promise.all(routes.map((route) => readFile(route.sourcePath, 'utf8')))),
+    ...(await readTemplates(srcDir)),
     ...components.values(),
   ]
   for (const token of html.flatMap((source) => [...htmlTokens(source)])) {

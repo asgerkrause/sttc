@@ -46,10 +46,11 @@ ${dead}`,
     const rules = '<script type="speculationrules">{"prefetch":[{"source":"document"}]}</script>'
     const map = '<script type="importmap">{"imports":{}}</script>'
     const data = '<script type="application/json" id="deck">{"deck":1}</script>'
+    const settings = '<script type="application/json" id="settings">{"a": {"b": [1]}}</script>'
     await withSite(
       {
         'src/shell.html': shell(
-          `${rules}\n  ${map}\n  <script type="text/javascript">window.shellRan = 1</script>\n  <script type="module">window.moduleRan = 1</script>`,
+          `${rules}\n  ${map}\n  ${settings}\n  <script type="text/javascript">window.shellRan = 1</script>\n  <script type="module">window.moduleRan = 1</script>`,
         ),
         'src/pages/index.html': `${data}\n<h1>Home</h1><Tile />`,
         'src/components/Tile.html': `<b>Tile</b>${data.replace('deck"', 'tile"')}`,
@@ -59,6 +60,7 @@ ${dead}`,
         const html = await site.dist('index.html')
         expect(html).toContain(rules)
         expect(html).toContain(map)
+        expect(html).toContain(settings)
         expect(html).toContain(data)
         expect(html).toContain('<b>Tile</b><script type="application/json" id="tile">')
         expect(html).not.toContain('Ran = 1')
@@ -87,6 +89,38 @@ ${dead}`,
         expect(await appJs(site)).not.toContain('Ran')
       },
     )
+  })
+
+  test('data scripts at the top of a route stay in the page and do not end the top', async () => {
+    const consent = '<script type="text/plain" data-category="ads">window.adsRan = 1</script>'
+    const data = '<script type="application/json" id="deck">{"deck":1}</script>'
+    const first = '<script>window.first = 1</script>'
+    const second = '<script>window.second = 1</script>'
+    const top = `${consent}\n${first}\n${data}\n\n${second}\n`
+    await withSite({}, async (site) => {
+      for (const [source, body] of [
+        [`${top}<h1>Home</h1>`, `${consent}\n${data}\n\n<h1 id="home">Home</h1>`],
+        [
+          `${top}<head>\n  <SEO title="Top" description="Scripts first." />\n</head>\n<h1>Home</h1>`,
+          `${consent}\n${data}\n\n<h1 id="home">Home</h1>`,
+        ],
+      ]) {
+        await site.write({ 'src/pages/index.html': source })
+        await site.build()
+        const html = await site.dist('index.html')
+        expect(html).toContain(body)
+        expect(html.indexOf(consent)).toBeGreaterThan(html.indexOf('<main>'))
+        if (source.includes('<SEO')) expect(html).toContain('<title data-snz-head>Top<')
+        const app = await appJs(site)
+        expect(app).toContain('window.first=1')
+        expect(app).toContain('window.second=1')
+        expect(app).not.toContain('adsRan')
+      }
+      for (const late of [`${consent}<p>x</p>${first}`, `${consent}<!-- c -->${first}`]) {
+        await site.write({ 'src/pages/index.html': late })
+        await expect(site.build()).rejects.toThrow('<script> only allowed at top of route file')
+      }
+    })
   })
 
   test('keeps blank lines that are content', async () => {

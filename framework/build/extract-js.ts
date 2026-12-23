@@ -8,6 +8,8 @@ import { htmlTokens, readAttr, type HtmlToken } from './tags'
 const JAVASCRIPT_TYPE_RE =
   /^(?:|module|(?:application|text)\/(?:x-)?(?:java|ecma)script|text\/(?:javascript1\.[0-5]|jscript|livescript))$/i
 
+export const HEAD_WRAPPER_RE = /^<head[^>]*>([\s\S]*?)<\/head>\s*/i
+
 export type ScriptBlock = { label: string; slug?: string; code: string; file?: string }
 export type ExtractedScripts = { html: string; scripts: string[] }
 export type RouteTopScripts = { body: string; scripts: string[] }
@@ -59,21 +61,28 @@ export function extractInlineScripts(html: string): ExtractedScripts {
   return { html: cleaned, scripts }
 }
 
-/** Route: inline <script> only before SEO/body markup. */
+/** Route: inline <script> only before SEO/body markup. Data scripts between them stay, as the start of the body. */
 export function extractRouteTopScripts(body: string, filename: string): RouteTopScripts {
   let rest = body.trim()
+  let data = ''
   const scripts: string[] = []
 
   while (true) {
     const [first] = htmlTokens(rest)
-    if (first?.index !== 0 || !isInlineJavaScript(first)) break
-    const code = first.body.trim()
-    if (code) scripts.push(code)
-    rest = rest.slice(first.end).trimStart()
+    if (first?.index !== 0 || !isScript(first)) break
+    const after = rest.slice(first.end).trimStart()
+    if (!isJavaScript(first)) data += rest.slice(0, rest.length - after.length)
+    else if (isInlineJavaScript(first)) {
+      const code = first.body.trim()
+      if (code) scripts.push(code)
+    } else break
+    rest = after
   }
 
   rejectScriptInRouteBody(rest, filename)
-  return { body: rest, scripts }
+  // The composer reads the <head> wrapper only at the very start.
+  const head = rest.match(HEAD_WRAPPER_RE)?.[0] ?? ''
+  return { body: head + data + rest.slice(head.length), scripts }
 }
 
 function rejectScriptInRouteBody(html: string, file: string) {

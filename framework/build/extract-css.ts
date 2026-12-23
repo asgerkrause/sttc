@@ -3,7 +3,7 @@ import { basename, dirname, join, posix, relative, resolve, sep } from 'path'
 import { cssTokens, type CssToken } from './css-tokens'
 import { buildErrorAt, BuildError } from './errors'
 import { cutRawElements } from './extract-js'
-import { emitStyleFonts, fontFormat, fontMime, fontPreloadsFromCss, isFontFile } from './fonts'
+import { emitFont, emitStyleFonts, fontFormat, fontMime, fontPreloadsFromCss, isFontFile } from './fonts'
 import { assetHash } from './hash'
 import { decodeEntities } from './html'
 import { exists } from './paths'
@@ -138,6 +138,10 @@ async function rebaseUrl(token: string, fromFile: string, context: FlattenContex
   const spec = urlSpec(token)
   const resolved = resolveCssSpecifier(spec, fromFile, context.stylesDir)
   if (!resolved) return token
+  // The font scan skips symlinks, so a font behind one is copied when the CSS names it.
+  if (!context.fonts.has(resolved) && isFontFile(resolved) && resolved.startsWith(context.stylesDir + sep)) {
+    if (await exists(resolved)) context.fonts.set(resolved, await emitFont(resolved, context.distCssDir))
+  }
   const font = context.fonts.get(resolved) ?? context.fonts.get(basename(resolved))
   if (font) return `url("./${font}")`
   if (isFontFile(resolved) || /\.(ttf|otf)$/i.test(resolved)) {
