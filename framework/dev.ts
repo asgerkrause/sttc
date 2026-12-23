@@ -1,6 +1,6 @@
-import { realpathSync, watch } from 'fs'
+import { lstatSync, readlinkSync, realpathSync, watch } from 'fs'
 import { lstat, readdir, stat } from 'fs/promises'
-import { basename, dirname, join, relative, sep } from 'path'
+import { basename, dirname, join, relative, resolve, sep } from 'path'
 import { spawn } from 'bun'
 import { loadContentCollections } from './build/content'
 import { findDistFile, requestPath } from './build/dist-file'
@@ -67,9 +67,9 @@ async function check() {
   const changed = !Bun.deepEquals(files, builtFrom)
   if (changed) {
     builtFrom = files
-    const media = await mediaStamps(roots)
+    const folders = folderStamps(files, roots)
     await runBuild()
-    if (!Bun.deepEquals(media, await mediaStamps(roots))) builtFrom.clear()
+    if (!Bun.deepEquals(folders, folderStamps(files, roots))) builtFrom.clear()
   }
   checking = false
   // Target 1% idle work on large sites without letting one slow scan hide an edit for minutes.
@@ -340,19 +340,29 @@ function mediaTarget(path: string) {
   return path
 }
 
-// A media folder can move away and back during one build. Ignore unrelated directory changes between builds.
-async function mediaStamps(roots: ImageSourceRoot[]) {
-  const stamps = new Map<string, string>()
+// A directory can disappear and return while a child builds, leaving every file stamp unchanged.
+function folderStamps(files: Map<string, string>, roots: ImageSourceRoot[]) {
+  const folders = new Set<string>()
+  function add(path: string) {
+    for (; !folders.has(path) && isSourceFolder(path); path = dirname(path)) folders.add(path)
+  }
+  // Directory links carry their target path instead of a numeric file stamp.
+  for (const [file, stamp] of files) add(stamp.startsWith(root + sep) ? file : dirname(file))
   for (const { dir } of roots) {
     const target = mediaTarget(dir)
-    if (!isSourceFolder(dir) || !isSourceFolder(target)) continue
-    for (const start of new Set([dir, target])) {
-      for (let path = start; path.startsWith(root + sep); path = dirname(path)) {
-        if (stamps.has(path)) break
-        const entry = await lstat(path).catch(() => null)
-        if (entry) stamps.set(path, `${entry.ino}:${entry.ctimeMs}`)
-      }
-    }
+    if (!isSourceFolder(target)) continue
+    add(dir)
+    add(target)
+  }
+
+  const stamps = new Map<string, string>()
+  for (const path of folders) {
+    try {
+      const entry = lstatSync(path)
+      stamps.set(path, `${entry.ino}:${entry.ctimeMs}`)
+      // Include intermediate links, even when their final target is unchanged.
+      if (entry.isSymbolicLink() && isSourceFolder(resolveNow(path))) add(resolve(dirname(path), readlinkSync(path)))
+    } catch {}
   }
   return stamps
 }
