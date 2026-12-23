@@ -4,7 +4,7 @@ import { autoGenerateIndexes } from '../build/generated-routes'
 import { normalizeContentTags, type ContentRoute } from '../build/content'
 import { slugify } from '../build/markdown'
 import type { RouteOwner } from '../build/route-graph'
-import { nextComponent, parseAttrs } from '../build/tags'
+import { htmlTokens, nextComponent, parseAttrs, readAttr } from '../build/tags'
 
 describe('component tag parser', () => {
   test('parses attrs including boolean flags', () => {
@@ -65,6 +65,35 @@ describe('component tag parser', () => {
     expect(match?.attrs).toEqual({ title: 'a > b', open: '1', 'data-id': 'x' })
     expect(match?.selfClosing).toBe(true)
     expect(nextComponent('<Card>\n<Card title="in" />\n</Card>')?.children).toBe('\n<Card title="in" />\n')
+  })
+
+  test('skips components in comments, scripts, and attribute values', () => {
+    const inert = '<!-- <Gone /> --><script>const t = "<Gone />"</script><p title="<Gone />">x</p>'
+    expect(nextComponent(inert)).toBeNull()
+    expect(nextComponent(`${inert}<Card>a<!-- </Card> -->b</Card>`)?.children).toBe('a<!-- </Card> -->b')
+  })
+
+  test('rejects a component whose last quote never closes', () => {
+    expect(() => nextComponent('<h1>Hi</h1>\n<Note text="Hello />\n<p>After</p>', 0, 'src/pages/a.html')).toThrow(
+      '<Note /> has malformed attributes: <Note text="Hello />',
+    )
+  })
+
+  test('reports tags in order with their attributes', () => {
+    const html = `<a href='/x?a>b' data-href="/no" HREF=/two>t</a><!-- <b> --><style>a>b{}</style><br/>`
+    const tokens = [...htmlTokens(html)]
+    expect(tokens.map((token) => `${token.kind} ${token.name}`)).toEqual([
+      'open a',
+      'close a',
+      'comment ',
+      'raw style',
+      'open br',
+    ])
+    expect(tokens[3]?.body).toBe('a>b{}')
+    const attrs = tokens[0]?.attrs ?? ''
+    expect(readAttr(attrs, 'href')).toBe('/x?a>b')
+    expect(readAttr(' data-href="/no" alt', 'href')).toBeUndefined()
+    expect(readAttr(' data-href="/no" alt', 'alt')).toBe('')
   })
 
   test('normalizes content tag labels separately from route slugs', () => {

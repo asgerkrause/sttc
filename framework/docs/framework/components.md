@@ -8,6 +8,8 @@ Invoke a component with a PascalCase tag. Attributes use double quotes or are ba
 <Hero id="intro" title="A faster starting point">Project-owned content.</Hero>
 ```
 
+Markup inside HTML comments, `<script>`, and `<style>` is never expanded, so a commented-out invocation stays inert.
+
 ## Contract comment
 
 Declare the component contract in its leading comment:

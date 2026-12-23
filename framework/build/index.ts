@@ -72,6 +72,7 @@ import {
 import { IO_CONCURRENCY, mapConcurrent } from './concurrency'
 import { escapeHtml } from './html'
 import { loadSiteConfig } from './site-config'
+import { htmlTokens, type HtmlToken } from './tags'
 
 function assertImageEncodePlan(
   instancesByRoute: Map<string, ComposeInstance[]>,
@@ -121,8 +122,8 @@ function markRouteHead(routeHead: string) {
 function applyRouteHead(shellHtml: string, routeHead: string) {
   const seoBlock = /<title>[\s\S]*?<script type="application\/ld\+json">[\s\S]*?<\/script>/
   const markedHead = markRouteHead(routeHead)
-  if (seoBlock.test(shellHtml)) return shellHtml.replace(seoBlock, markedHead)
-  return shellHtml.replace('</head>', `  ${markedHead.replace(/\n/g, '\n  ')}\n</head>`)
+  if (seoBlock.test(shellHtml)) return shellHtml.replace(seoBlock, () => markedHead)
+  return shellHtml.replace('</head>', () => `  ${markedHead.replace(/\n/g, '\n  ')}\n</head>`)
 }
 
 function moveRouteCssLinksLast(html: string) {
@@ -154,7 +155,7 @@ function replaceSchemaJson(routeHead: string, graph: unknown) {
   const json = JSON.stringify(graph).replace(/</g, '\\u003c')
   const schemaBlock = /<script type="application\/ld\+json">[\s\S]*?<\/script>/
   const next = `<script type="application/ld+json">${json}</script>`
-  return schemaBlock.test(routeHead) ? routeHead.replace(schemaBlock, next) : `${routeHead}\n${next}`
+  return schemaBlock.test(routeHead) ? routeHead.replace(schemaBlock, () => next) : `${routeHead}\n${next}`
 }
 
 function articleMeta(extraJsonLd: JsonLdNode[]) {
@@ -174,7 +175,7 @@ function articleMeta(extraJsonLd: JsonLdNode[]) {
 function applyArticleMeta(routeHead: string, extraJsonLd: JsonLdNode[]) {
   const tags = articleMeta(extraJsonLd)
   if (!tags) return routeHead
-  return routeHead.replace('<meta property="og:type" content="website">', tags)
+  return routeHead.replace('<meta property="og:type" content="website">', () => tags)
 }
 
 function enrichRouteHead(
@@ -204,8 +205,24 @@ function enrichRouteHead(
   return applyArticleMeta(graph, extraJsonLd)
 }
 
-function injectRouteBody(shellHtml: string, routeBody: string) {
-  return shellHtml.replace(/<main(?:\s+data-route-root)?><\/main>/, `<main>\n${routeBody}\n  </main>`)
+/** Splits the shell inside its empty <main>, where every route body goes. */
+function splitShell(shellHtml: string) {
+  let open: HtmlToken | undefined
+  for (const token of htmlTokens(shellHtml)) {
+    if (token.kind === 'comment') continue
+    if (open && token.kind === 'close' && token.name.toLowerCase() === 'main') {
+      const inner = shellHtml.slice(open.end, token.index)
+      if (!inner.replace(/<!--[\s\S]*?-->/g, '').trim()) {
+        const attrs = open.attrs.replace(/\s+data-route-root(?=\s|$)/, '')
+        return { before: `${shellHtml.slice(0, open.index)}<main${attrs}>`, after: shellHtml.slice(token.index) }
+      }
+    }
+    open = token.kind === 'open' && token.name.toLowerCase() === 'main' ? token : undefined
+  }
+  throw new BuildError('The shell has no empty <main> for the route body', {
+    file: 'src/shell.html',
+    hint: 'Keep one <main></main> in src/shell.html. It may have attributes, but no content of its own.',
+  })
 }
 
 function publicRoutePath(distDir: string, slug: string) {
@@ -214,7 +231,7 @@ function publicRoutePath(distDir: string, slug: string) {
 }
 
 function markStaticRoute(html: string, slug: string) {
-  return html.replace(/<html(\s|>)/i, `<html data-snz-route="${escapeHtml(slug)}"$1`)
+  return html.replace(/<html(?=\s|>)/i, () => `<html data-snz-route="${escapeHtml(slug)}"`)
 }
 
 async function writeStaticRoutes(
@@ -229,13 +246,12 @@ async function writeStaticRoutes(
       .filter((record) => isPublicRoute(record) && record.slug !== '404')
       .map((record) => [record.slug, record.title]),
   )
+  const shell = splitShell(shellHtml)
   await mapConcurrent(records, 4, async (record) => {
     const { head, body } = splitRouteHtml(record.renderedHtml ?? '')
     const routeHead = enrichRouteHead(head, site, record, extrasBySlug.get(record.slug) ?? [], titlesBySlug)
-    const html = markStaticRoute(
-      moveRouteCssLinksLast(injectRouteBody(applyRouteHead(shellHtml, routeHead), body)),
-      record.slug,
-    )
+    const top = markStaticRoute(moveRouteCssLinksLast(applyRouteHead(shell.before, routeHead)), record.slug)
+    const html = `${top}\n${body}\n  ${shell.after}`
     const path = publicRoutePath(distDir, record.slug)
     await mkdir(join(path, '..'), { recursive: true })
     await writeFile(path, html)

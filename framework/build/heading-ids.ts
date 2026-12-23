@@ -2,33 +2,42 @@
 
 import { BuildError } from './errors'
 import { slugify, stripTags } from './markdown'
-
-const SKIP_OPEN_RE = /<(script|style|svg)\b/gi
-const HEADING_OPEN_RE = /<h([1-6])(\s[^>]*)?>/gi
-const ID_ATTR_RE = /(?:^|\s)id\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i
+import { htmlTokens, readAttr } from './tags'
 
 export function ensureHeadingIds(html: string, fileHint: string): string {
   const used = new Set<string>()
-  const skipped = skippedRanges(html)
+  const tokens = [...htmlTokens(html)]
+  let out = ''
+  let cursor = 0
+  let svgDepth = 0
 
-  return html.replace(HEADING_OPEN_RE, (open, level: string, attrs: string | undefined, offset: number) => {
-    if (insideRange(offset, skipped)) return open
+  for (const [i, token] of tokens.entries()) {
+    const name = token.name.toLowerCase()
+    if (name === 'svg' && token.kind === 'open' && !token.attrs.endsWith('/')) svgDepth++
+    else if (name === 'svg' && token.kind === 'close') svgDepth = Math.max(0, svgDepth - 1)
+    if (svgDepth || token.kind !== 'open' || !/^h[1-6]$/.test(name)) continue
 
-    const existing = readId(attrs ?? '')
-    if (existing != null) {
-      claimId(existing, used, fileHint)
-      return open
+    let id = readAttr(token.attrs, 'id')
+    if (id === undefined) {
+      let text = ''
+      let at = token.end
+      let next = tokens[i + 1]
+      for (let j = i + 1; next && !(next.kind === 'close' && next.name.toLowerCase() === name); next = tokens[++j]) {
+        if (next.kind !== 'comment') continue
+        text += html.slice(at, next.index)
+        at = next.end
+      }
+      if (!next) continue
+      text += html.slice(at, next.index)
+      id = slugify(stripTags(text))
+      if (id) {
+        out += `${html.slice(cursor, token.end - 1)} id="${id}">`
+        cursor = token.end
+      }
     }
-
-    const after = html.slice(offset + open.length)
-    const close = after.match(new RegExp(`</h${level}>`, 'i'))
-    const inner = close?.index != null ? after.slice(0, close.index) : ''
-    const id = slugify(stripTags(inner))
-    if (!id) return open
-
-    claimId(id, used, fileHint)
-    return `${open.slice(0, -1)} id="${id}">`
-  })
+    if (id) claimId(id, used, fileHint)
+  }
+  return out + html.slice(cursor)
 }
 
 function claimId(id: string, used: Set<string>, fileHint: string) {
@@ -39,57 +48,4 @@ function claimId(id: string, used: Set<string>, fileHint: string) {
     })
   }
   used.add(id)
-}
-
-function readId(attrs: string) {
-  const match = attrs.match(ID_ATTR_RE)
-  if (!match) return undefined
-  return match[1] ?? match[2] ?? match[3]
-}
-
-function skippedRanges(html: string) {
-  const ranges: Array<[number, number]> = []
-  SKIP_OPEN_RE.lastIndex = 0
-  let match: RegExpExecArray | null
-  while ((match = SKIP_OPEN_RE.exec(html))) {
-    const tag = match[1]
-    if (!tag) continue
-    const end = skippedBlockEnd(html, match.index, tag)
-    ranges.push([match.index, end])
-    SKIP_OPEN_RE.lastIndex = end
-  }
-  return ranges
-}
-
-function skippedBlockEnd(html: string, start: number, tag: string) {
-  const name = tag.toLowerCase()
-  const gt = html.indexOf('>', start)
-  if (gt === -1) return html.length
-  const openEnd = gt + 1
-  if (name === 'svg' && html[gt - 1] === '/') return openEnd
-
-  if (name === 'script' || name === 'style') {
-    const close = new RegExp(`</${name}>`, 'gi')
-    close.lastIndex = openEnd
-    const match = close.exec(html)
-    return match ? match.index + match[0].length : html.length
-  }
-
-  let depth = 1
-  const token = /<(\/?)svg\b[^>]*>/gi
-  token.lastIndex = openEnd
-  let match: RegExpExecArray | null
-  while ((match = token.exec(html))) {
-    if (match[1]) {
-      depth--
-      if (depth === 0) return match.index + match[0].length
-    } else {
-      depth++
-    }
-  }
-  return html.length
-}
-
-function insideRange(index: number, ranges: Array<[number, number]>) {
-  return ranges.some(([start, end]) => index >= start && index < end)
 }

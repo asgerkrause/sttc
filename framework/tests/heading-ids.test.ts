@@ -47,6 +47,21 @@ describe('ensureHeadingIds', () => {
     expect(ensureHeadingIds(html, 'src/pages/index.html')).toBe(html)
   })
 
+  test('ignores commented headings and comment text', () => {
+    const html = '<!-- <h2>Team</h2> --><h2>Team<!-- <b>x</b> --></h2>'
+    expect(ensureHeadingIds(html, 'src/pages/index.html')).toBe(html.replace('--><h2>', '--><h2 id="team">'))
+  })
+
+  test('reads an id only from the id attribute', () => {
+    const page = 'src/pages/index.html'
+    expect(ensureHeadingIds('<h2 title="Your id=42">Team</h2>', page)).toBe(
+      '<h2 title="Your id=42" id="team">Team</h2>',
+    )
+    expect(ensureHeadingIds('<h2 title="a > b">Team</h2>', page)).toBe('<h2 title="a > b" id="team">Team</h2>')
+    const kept = `<h2 id='one'>Team</h2><h2 id=two>Team</h2><h2 id="">A</h2><h2 id="">B</h2>`
+    expect(ensureHeadingIds(kept, page)).toBe(kept)
+  })
+
   test('does not rewrite headings inside svg/script', () => {
     const html = '<svg><h2>Chart</h2></svg><script>const html = "<h2>Nope</h2>"</script><h2>Visible</h2>'
     expect(ensureHeadingIds(html, 'src/pages/index.html')).toBe(
