@@ -344,8 +344,6 @@
 
   @supports selector(details::details-content) {
     details {
-      overflow: clip;
-
       &::details-content {
         height: 0;
         overflow: clip;
@@ -358,6 +356,10 @@
       &[open]::details-content {
         height: auto;
         content-visibility: visible;
+      }
+
+      &[open]:has(> :not(summary):focus-within)::details-content {
+        overflow: visible;
       }
     }
 

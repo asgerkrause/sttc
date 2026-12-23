@@ -86,6 +86,33 @@ export async function reducedMotion(page: Page, url: string) {
   await page.waitForFunction(() => location.hash === '#target' && scrollY > 0)
 }
 
+async function disclosureFocus(page: Page) {
+  for (const root of ['src', 'templates/default/src']) {
+    const styles = new URL(`../../../${root}/styles/`, import.meta.url)
+    const tokens = await Bun.file(new URL('tokens.css', styles)).text()
+    const css = await Bun.file(new URL('crft.css', styles)).text()
+    await page.setContent(`<!doctype html><style>${tokens}\n${css}</style>
+      <details><summary>Contact</summary><a href="#visit">Book a visit</a></details>`)
+    await page.keyboard.press('Tab')
+    const summary = page.locator('summary')
+    assert.ok(await summary.evaluate((el) => el.matches(':focus-visible')), root)
+    const details = page.locator('details')
+    assert.equal(
+      await details.evaluate((el) => getComputedStyle(el).overflow),
+      'visible',
+      `${root} clips summary focus`,
+    )
+    await page.keyboard.press('Enter')
+    await page.keyboard.press('Tab')
+    assert.ok(await page.locator('a').evaluate((el) => el.matches(':focus-visible')), root)
+    assert.equal(
+      await details.evaluate((el) => getComputedStyle(el, '::details-content').overflow),
+      'visible',
+      `${root} clips link focus`,
+    )
+  }
+}
+
 export function cases(browser: Browser, url: string) {
   return [
     [
@@ -252,6 +279,10 @@ export function cases(browser: Browser, url: string) {
         }),
     ],
     ['moved external imports keep the order of layers', () => externalImports(browser)],
+    [
+      'native disclosure focus stays visible without JavaScript',
+      () => inPage(browser, url, disclosureFocus, { javaScriptEnabled: false }),
+    ],
     ['keyboard disclosure, Escape focus and anchor', () => inPage(browser, url, (page) => disclosure(page, url))],
     [
       'native navigation and direct directory assets',

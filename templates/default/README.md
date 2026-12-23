@@ -9,6 +9,10 @@ bun run dev
 
 `bun run dev` serves the site on `http://127.0.0.1:3000` by default and reloads the tab after each rebuild. Edit `src/`; never edit `dist/`. `AGENTS.md` lists every command and source contract.
 
+Building a marketing site? Follow the [walkthrough from brief to launch checks](.agents/skills/snz-marketing/SKILL.md). It covers the offer, evidence, primary action and a review on phones and desktops. Run `bun run new --help` for read-only command examples.
+
+After upgrading STTC, `bun run skills sync --check` reports missing or outdated guides. Use `bun run skills sync` to install them. If a guide has local edits, review the conflict first. Sync leaves all files untouched until it is resolved.
+
 ## Starter contents
 
 - `src/pages/index.html` and `src/pages/404.html`.

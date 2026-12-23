@@ -6,7 +6,7 @@ import { syncSkills } from '../build/skills'
 
 const repoRoot = join(import.meta.dir, '..', '..')
 const canonicalRoot = join(repoRoot, 'templates', 'default', '.agents', 'skills')
-const skillNames = ['snz-collection', 'snz-component', 'snz-diagnose', 'snz-launch']
+const skillNames = ['snz-collection', 'snz-component', 'snz-diagnose', 'snz-launch', 'snz-marketing']
 
 async function fixture() {
   const root = await mkdtemp(join(tmpdir(), 'snz-skills-'))
@@ -122,8 +122,8 @@ describe('skill synchronization', () => {
   })
 })
 
-describe('canonical SANITIZE skills', () => {
-  test('ship four valid managed Agent Skills packages', async () => {
+describe('canonical STTC skills', () => {
+  test('ship valid managed Agent Skills packages', async () => {
     expect((await readdir(canonicalRoot)).sort()).toEqual(skillNames)
 
     for (const name of skillNames) {

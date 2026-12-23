@@ -1,4 +1,4 @@
-// CLI: bun run new <kind> <name> [--force] [--demo]
+// CLI: bun run new <kind> <name> [--force] (components also support --demo)
 //      bun run new collection <name> [--route <pattern>] [--template <name>] [--label <label>] [--force]
 // kind: component | route | post | cms | collection
 // route writes src/pages/*.html. cms has no name.
@@ -8,6 +8,7 @@
 
 import { mkdir, writeFile } from 'fs/promises'
 import { join } from 'path'
+import { parseInlineSchema } from './component-meta'
 import { exists, root } from './paths'
 
 type Kind = 'component' | 'route' | 'post' | 'page' | 'cms' | 'collection'
@@ -18,7 +19,8 @@ const force = args.includes('--force')
 const demo = args.includes('--demo')
 
 function usage(): never {
-  console.error('Usage: bun run new <component|route|post> <name> [--force] [--demo]')
+  console.error('Usage: bun run new component <name> [--force] [--demo]')
+  console.error('       bun run new <route|post> <name> [--force]')
   console.error('       bun run new cms [--force]')
   console.error(
     '       bun run new collection <name> [--route <pattern>] [--template <name>] [--label <label>] [--force]',
@@ -48,15 +50,20 @@ async function writeIfMissing(path: string, content: string) {
   console.log(`wrote ${path}`)
 }
 
-function optionValue(flag: string) {
-  const i = args.indexOf(flag)
-  if (i === -1) return undefined
-  const value = args[i + 1]
-  if (!value || value.startsWith('--')) {
+const options = new Map<string, string>()
+for (let i = kind === 'cms' ? 1 : 2; i < args.length; i++) {
+  const flag = args[i]
+  if (flag === '--force' || (flag === '--demo' && kind === 'component')) continue
+  if (kind !== 'collection' || !['--route', '--template', '--label'].includes(flag) || options.has(flag)) {
+    console.error(`Unexpected argument "${flag}" for sttc new ${kind}. Run sttc new --help.`)
+    process.exit(1)
+  }
+  const value = args[++i]
+  if (!value || value.startsWith('-')) {
     console.error(`${flag} requires a value`)
     process.exit(1)
   }
-  return value
+  options.set(flag, value)
 }
 
 function titleize(value: string) {
@@ -407,12 +414,18 @@ if (kind === 'cms') {
     console.error(`route slug must be kebab-case path (got "${requiredName}")`)
     process.exit(1)
   }
-  const title = titleize(requiredName.split('/').at(-1) ?? requiredName)
+  const basename = requiredName.split('/').at(-1) ?? requiredName
+  const title = titleize(basename)
+  const section = Bun.file(join(root, 'src/components/Section.html'))
+  const id = (await section.exists())
+    ? parseInlineSchema(await section.text(), 'src/components/Section.html').schema.attrs?.id
+    : undefined
+  const sectionId = id && !id.enum && !id.asClass ? ` id="${basename}-section"` : ''
   const html = `<head>
   <SEO title="${title}" description="..." />
 </head>
 
-<Section>
+<Section${sectionId}>
   <h1>${title}</h1>
   <p>Route body.</p>
 </Section>
@@ -435,9 +448,9 @@ Write here.
   await writeIfMissing(join(root, 'content', 'posts', `${requiredName}.md`), md)
 } else if (kind === 'collection') {
   validateCollectionName(requiredName)
-  const route = validateCollectionRoute(optionValue('--route') ?? `${requiredName}/{slug}`)
-  const template = validateTemplateName(optionValue('--template') ?? singularize(requiredName))
-  const label = optionValue('--label') ?? titleize(requiredName)
+  const route = validateCollectionRoute(options.get('--route') ?? `${requiredName}/{slug}`)
+  const template = validateTemplateName(options.get('--template') ?? singularize(requiredName))
+  const label = options.get('--label') ?? titleize(requiredName)
   const configPath = join(root, 'content', 'collections.json')
   const templatePath = join(root, 'src', 'templates', template)
   const pagesPath = join(root, '.pages.yml')

@@ -44,6 +44,8 @@ Attribute names may contain hyphens. `@attr aria-label Name.` renders with `{{ar
 
 Every component can read `{{siteName}}` and `{{currentYear}}`. Set `SOURCE_DATE_EPOCH` to Unix seconds when reproducible timestamps and year output are required.
 
+The shell, authored pages and components can reuse public facts from `src/site.json`. With `contact.email` set, a shared component can render `<a href="mailto:{{site.contact.email}}">Start a project</a>`. Put that component in the page body when its text and target belong in the route Markdown. You can also pass a fact explicitly, for example `<Inquiry email="{{site.contact.email}}" />` with an `@attr email!` contract. A component’s own data or declared attribute named `site` takes priority. Component `{#each}` still requires a data block.
+
 ## Placeholders and escaping
 
 Attribute values are HTML attribute text: `title="Tom &amp; Jerry"` decodes once when the tag is parsed, and every `{{placeholder}}` escapes once when it renders. The output is `Tom &amp; Jerry` whether or not the component carries a data block. Slots and `Image` markup are inserted raw. Slot text stays exactly as written, so a code sample passes through a component unchanged. JSON data is always escaped, whatever its shape. Page titles follow the same rule: `<SEO title="Terms &amp; Conditions" />` yields `<title>Terms &amp; Conditions</title>` and `Terms & Conditions` in JSON-LD and `llms.txt`.

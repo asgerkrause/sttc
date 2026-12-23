@@ -93,6 +93,7 @@ Launch mode fails on:
 
 Launch mode warns on:
 
+- repeated HTML IDs, including a section whose ID matches a generated heading slug. The warning identifies both lines in the built page. Set distinct IDs in source.
 - more than two render-blocking head stylesheets, a head `<script src>` without `type="module"`, `defer`, or `async`, and `@import` left in emitted CSS. These are project choices, so they never fail a build;
 - a duplicate or weak description, vague link text, a public post without an author, a `product.path` with no matching canonical page, and a local author URL with no matching output. Confirm intended redirects separately.
 

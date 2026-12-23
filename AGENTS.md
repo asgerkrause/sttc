@@ -6,6 +6,8 @@ Site work edits `src/` and optional `content/`. Renderer work edits `framework/`
 
 Requires Bun >= 1.4.4. Use Bun only. Verify renderer changes on 1.4.4 and 1.5.0. On 1.5, `bun lint --no-script --threads=4 --deny-warnings` and `bun check --no-script -i --tsBuildInfoFile .snz/tsconfig.tsbuildinfo` give quick local feedback. The latter checks types. `bun run check` validates the site.
 
+Design marketing workflows for agents first. Give people the same editable source, commands and evidence from a fresh install through launch checks.
+
 ## Commands
 
 ```bash

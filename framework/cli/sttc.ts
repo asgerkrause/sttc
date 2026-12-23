@@ -2,6 +2,7 @@
 
 import { spawn } from 'bun'
 import { mkdir, readdir } from 'fs/promises'
+import { diagnostic, printJsonResult } from '../build/errors'
 import { exists } from '../build/paths'
 import { basename, join, resolve, sep } from 'path'
 
@@ -11,29 +12,50 @@ const args = process.argv.slice(2)
 const cmd = args[0]
 const rest = args.slice(1)
 
+const buildFlags = ['--json', '--profile', '--launch', '--allow-broken-links']
+const checkFlags = [...buildFlags, '--skip-build']
 const commands = new Map([
-  ['dev', ['bun', join(frameworkRoot, 'dev.ts')]],
-  ['preview', ['bun', join(frameworkRoot, 'preview.ts')]],
-  ['build', ['bun', join(frameworkRoot, 'build', 'index.ts')]],
-  ['check', ['bun', join(frameworkRoot, 'build', 'check.ts')]],
-  ['new', ['bun', join(frameworkRoot, 'build', 'scaffold.ts')]],
-  ['skills', ['bun', join(frameworkRoot, 'build', 'skills.ts')]],
+  ['dev', 'dev.ts'],
+  ['preview', 'preview.ts'],
+  ['build', 'build/index.ts'],
+  ['check', 'build/check.ts'],
+  ['doctor', 'build/check.ts'],
+  ['new', 'build/scaffold.ts'],
+  ['skills', 'build/skills.ts'],
 ])
 
+const guide = `Usage: sttc <command> [options]
+
+  sttc create <directory>     Create a site in an empty directory
+  sttc dev                    Build and reload on save
+  sttc preview                Serve the last build in dist/
+  sttc new route pricing      Add src/pages/pricing.html
+  sttc new component Hero [--demo]
+  sttc new cms
+  sttc new post hello-world
+  sttc new collection projects [--route work/{slug}] [--template project] [--label Projects]
+  sttc skills sync [--check]  Install or check project skills
+
+  sttc build  [${buildFlags.join('] [')}]
+  sttc check  [${checkFlags.join('] [')}]
+  sttc doctor                 Same options as check
+
+Pass --force to new only to replace existing source files.
+Check rebuilds by default. --skip-build inspects existing output, which can be stale.
+For launch, run bun run typecheck and bun run check --json --launch.
+For a site walkthrough, see .agents/skills/snz-marketing/SKILL.md.`
+
 function usage(): never {
-  console.error('Usage: sttc <create|dev|preview|build|check|doctor|new|skills> [...args]')
+  console.error(guide)
   process.exit(1)
 }
 
-async function run(command: string[]) {
-  const proc = spawn([...command, ...rest], {
-    cwd: process.cwd(),
-    stdout: 'inherit',
-    stderr: 'inherit',
-    stdin: 'inherit',
-    env: process.env,
-  })
-  process.exit(await proc.exited)
+function invalid(arg: string): never {
+  const message = `Unexpected argument "${arg}" for sttc ${cmd}. Run sttc ${cmd} --help.`
+  if (rest.includes('--json') && (cmd === 'build' || cmd === 'check' || cmd === 'doctor')) {
+    printJsonResult(cmd === 'build' ? 'build' : 'check', [diagnostic(new Error(message))], [])
+  } else console.error(message)
+  process.exit(1)
 }
 
 function packageName(name: string) {
@@ -90,25 +112,36 @@ async function createProject(targetArg: string | undefined) {
   console.log('')
   if (target !== process.cwd()) console.log(`  cd ${targetArg}`)
   console.log('  bun install')
-  console.log('  bun dev')
+  console.log('  bun run dev')
+  console.log('  Site walkthrough in .agents/skills/snz-marketing/SKILL.md')
 }
 
 if (!cmd) usage()
+if (cmd === 'help' || args.includes('--help') || args.includes('-h')) {
+  const topic = cmd === 'help' ? rest[0] : cmd
+  if (topic && !['--help', '-h', 'create'].includes(topic) && !commands.has(topic)) usage()
+  console.log(guide)
+  process.exit(0)
+}
+
 if (cmd === 'create') {
+  if (rest.length > 1) invalid(rest[1])
   await createProject(rest[0])
   process.exit(0)
 }
-if (cmd === 'doctor') {
-  const check = spawn(['bun', join(frameworkRoot, 'build', 'check.ts'), ...rest], {
-    cwd: process.cwd(),
-    stdout: 'inherit',
-    stderr: 'inherit',
-    stdin: 'inherit',
-    env: process.env,
-  })
-  process.exit(await check.exited)
-}
 
-const command = commands.get(cmd)
-if (!command) usage()
-await run(command)
+const entry = commands.get(cmd)
+if (!entry) usage()
+// Scaffolds and skills validate their own subcommands before writing.
+if (cmd !== 'new' && cmd !== 'skills') {
+  const flags = cmd === 'build' ? buildFlags : cmd === 'check' || cmd === 'doctor' ? checkFlags : []
+  for (const arg of rest) if (arg !== '--' && !flags.includes(arg)) invalid(arg)
+}
+const proc = spawn(['bun', join(frameworkRoot, entry), ...rest], {
+  cwd: process.cwd(),
+  stdout: 'inherit',
+  stderr: 'inherit',
+  stdin: 'inherit',
+  env: process.env,
+})
+process.exit(await proc.exited)

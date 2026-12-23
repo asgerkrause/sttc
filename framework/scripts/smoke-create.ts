@@ -36,6 +36,7 @@ async function assertStarter(target: string) {
   for (const path of [
     'AGENTS.md',
     'README.md',
+    '.agents/skills/snz-marketing/SKILL.md',
     'src/shell.html',
     'src/site.json',
     'src/app.ts',
@@ -261,6 +262,8 @@ try {
   await Bun.write(join(packedHarness, 'package.json'), '{"name":"sttc-packed-smoke","private":true,"type":"module"}\n')
   await run(['bun', 'pm', 'pack', '--destination', packedDir, '--quiet'])
   await run(['bun', 'add', packedArchive], packedHarness)
+  await run(['bunx', 'sttc', 'create', packagedTarget, '--help'], packedHarness)
+  if (await stat(packagedTarget).catch(() => null)) throw new Error('asking for help created a site')
   await run(['bunx', 'sttc', 'create', packagedTarget], packedHarness)
   await assertStarter(packagedTarget)
   const packagedDependency = (await readPackage(packagedTarget)).dependencies?.['@byak/sttc']
@@ -268,6 +271,7 @@ try {
     throw new Error(`packaged create wrote ${packagedDependency}; expected ${expectedVersion}`)
   }
   await run(['bun', 'add', packedArchive], packagedTarget)
+  await run(['bun', 'run', 'skills', 'sync', '--check'], packagedTarget)
   for (const command of ['build', 'check', 'doctor']) await run(['bun', 'run', command], packagedTarget)
 
   await assertConsumerUpgrade()

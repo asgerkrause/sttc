@@ -404,6 +404,7 @@ export function createComposer(
     const slotValue = (text: string) => safeHtml(dropLines(text), slotMark(slots.push(text) - 1))
     const componentData = dataByComponent.get(name)
     const context: TemplateContext = { ...componentData, ...attrs, slot: slotValue(rest) }
+    if (!('site' in context) && !schemas.get(name)?.attrs?.site) context.site = siteConfig
     for (const slot of templateSlotNames(template)) context[`slot:${slot}`] = slotValue(named.get(slot) ?? '')
     const rendered = renderTemplate(signLines(template, sources.push({ file, chain }) - 1), context, {
       allowEach: !!componentData,
@@ -703,6 +704,7 @@ export function createComposer(
     const site = await loadSiteConfig()
     const scroll = site.scroll ?? 'lenis'
     const shellVars = {
+      site,
       siteName: site.name,
       currentYear: buildYear(),
       locale: site.locale ?? 'en',

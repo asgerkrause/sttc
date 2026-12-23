@@ -70,6 +70,19 @@ async function run(dir: string, command: string, flags: string[] = []) {
   return { result: consume(stdout, code), code, stdout, stderr }
 }
 
+test('a misspelled launch option fails in the requested envelope without starting a build', async () => {
+  const dir = await fixture()
+  for (const command of ['build', 'check', 'doctor']) {
+    const { code, result, stderr } = await run(dir, command, ['--lauch'])
+    expect(code).toBe(1)
+    expect(result).toMatchObject({ command: command === 'build' ? 'build' : 'check', outcome: 'failure' })
+    expect(JSON.stringify(result.errors)).toContain('--lauch')
+    expect(stderr).toBe('')
+  }
+  expect(await Bun.file(join(dir, 'dist/index.html')).exists()).toBe(false)
+  expect(await Bun.file(join(dir, 'dist/__build-error.html')).exists()).toBe(false)
+})
+
 test('consumer accepts extensions and rejects malformed, unsupported, missing and truncated results', () => {
   const valid = { version: 1, command: 'build', outcome: 'success', errors: [], warnings: [] }
   expect(consume(JSON.stringify({ ...valid, future: true }) + '\n', 0).outcome).toBe('success')

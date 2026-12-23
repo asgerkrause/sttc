@@ -40,6 +40,62 @@ async function runScaffold(args: string[], cwd: string) {
   return runBun(scaffoldPath, args, cwd)
 }
 
+describe('CLI exploration', () => {
+  test('help exits before creating, overwriting, serving or building a site', async () => {
+    const dir = await tempProject()
+    try {
+      for (const args of [
+        ['--help'],
+        ['-h'],
+        ['help'],
+        ['help', 'check'],
+        ['create', 'site', '--help'],
+        ['new', 'route', 'work', '--force', '-h'],
+        ['new', 'cms', '--help'],
+        ['skills', 'sync', '--help'],
+        ['build', '--help'],
+        ['check', '-h'],
+        ['doctor', '--help'],
+        ['preview', '--help'],
+        ['dev', '--help'],
+      ]) {
+        const result = await runBun(binPath, args, dir)
+        expect(result.code, args.join(' ')).toBe(0)
+        expect(result.stdout).toContain('sttc')
+        expect(result.stderr).toBe('')
+      }
+      expect(await readdir(dir)).toEqual([])
+      expect((await runBun(binPath, ['help', 'unknown'], dir)).code).toBe(1)
+      expect((await runBun(binPath, ['unknown', '--help'], dir)).code).toBe(1)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  test('refuses unsupported arguments before writing any source', async () => {
+    const dir = await tempProject()
+    try {
+      for (const args of [
+        ['create', 'site', '--dry-run'],
+        ['new', 'cms', '--dry-run'],
+        ['new', 'component', 'Form', '--froce'],
+        ['new', 'route', 'work', '--dry-run'],
+        ['new', 'route', 'work', '--template', 'project'],
+        ['new', 'collection', 'work', '--rouet', 'news/{slug}'],
+        ['new', 'post', 'hello', 'world'],
+        ['new', 'cms', 'help'],
+      ]) {
+        const result = await runBun(binPath, args, dir)
+        expect(result.code, args.join(' ')).not.toBe(0)
+        expect(result.stderr).toContain(args.find((arg) => arg.startsWith('--')) ?? args[args.length - 1])
+      }
+      expect(await readdir(dir)).toEqual([])
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+})
+
 describe('collection scaffold', () => {
   test('creates custom collection config, folder, template, and PagesCMS entry', async () => {
     const dir = await tempProject()
@@ -295,6 +351,27 @@ describe('authoring scaffold', () => {
           fileHint: 'src/pages/work/case-study.html',
         }),
       ).toContain('<section>')
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  test('only supplies a section ID when the project declares a plain id input', async () => {
+    const dir = await tempProject()
+    try {
+      const file = join(dir, 'src/components/Section.html')
+      await mkdir(join(dir, 'src/components'), { recursive: true })
+      const starter = await readFile(join(repoRoot, 'templates/default/src/components/Section.html'), 'utf8')
+      for (const source of [
+        starter,
+        '<!-- @desc Local wrapper. --><section>{{slot}}</section>',
+        '<!-- @attr id=[alpha|beta] Section. --><section id="{{id}}">{{slot}}</section>',
+      ]) {
+        await writeFile(file, source)
+        expect((await runScaffold(['route', 'work/case-study', '--force'], dir)).code).toBe(0)
+        const route = await readFile(join(dir, 'src/pages/work/case-study.html'), 'utf8')
+        expect(route).toContain(source === starter ? '<Section id="case-study-section">' : '<Section>')
+      }
     } finally {
       await rm(dir, { recursive: true, force: true })
     }
