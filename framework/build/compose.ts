@@ -10,6 +10,7 @@ import { publicMarkdownPathFromSlug, routeJsonPathFromSlug, slugFromPath } from 
 import {
   blankComments,
   closingToken,
+  documentTokens,
   components,
   htmlTokens,
   isComponentOpen,
@@ -47,13 +48,11 @@ const SEO_ATTRS = new Set(['title', 'description', 'image', 'ogImage', 'path', '
 
 /** STTC supplies the generator for every page, including pages without a route head. */
 function withoutGenerator(html: string) {
-  const tokens = htmlTokens(html)
   let out = ''
   let cursor = 0
-  for (const { kind, name, attrs, index, end } of tokens) {
+  for (const { kind, name, attrs, index, end } of documentTokens(htmlTokens(html))) {
     if (kind === 'close' && name.toLowerCase() === 'head') break
     if (kind !== 'open') continue
-    if (/^(?:template|noscript)$/i.test(name)) closingToken(tokens, name)
     if (name.toLowerCase() !== 'meta' || decodeEntities(readAttr(attrs, 'name') ?? '').toLowerCase() !== 'generator')
       continue
     out += html.slice(cursor, index)

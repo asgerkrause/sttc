@@ -48,6 +48,17 @@ export async function checkDevReconnect(browser: Browser, root: string, repo: st
       assert.deepEqual(buildIds, [stale.buildId, repaired.buildId])
       assert.equal(response?.status(), 500)
       await page.getByRole('heading', { name: 'Docs', exact: true }).waitFor({ timeout: 5000 })
+
+      const title = 'Saved docs'
+      const edited = `<head><SEO title="${title}" /></head>\n${original.replace('<h1>Docs</h1>', `<h1>${title}</h1>`)}`
+      const start = performance.now()
+      await writeFile(file, edited)
+      await page.getByRole('heading', { name: title, exact: true }).waitFor({ state: 'visible', timeout: 5000 })
+      const saveMs = performance.now() - start
+      assert.equal(page.url(), url)
+      assert.ok((await readFile(join(root, 'dist/docs/index.md'), 'utf8')).includes(title))
+      assert.equal((await Bun.file(join(root, 'dist/routes/docs.json')).json()).title, title)
+      return saveMs
     } finally {
       await page.close()
     }

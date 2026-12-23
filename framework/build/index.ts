@@ -81,7 +81,7 @@ import {
 import { IO_CONCURRENCY, mapConcurrent } from './concurrency'
 import { escapeHtml } from './html'
 import { loadSiteConfig } from './site-config'
-import { htmlTokens, markLines, type HtmlToken } from './tags'
+import { documentTokens, htmlTokens, markLines, scriptSource, setAttr, type HtmlToken } from './tags'
 
 /** The largest max and quality each image renders with. A value that no written-out <Image> tag has fails the build. */
 function renderedImageOptions(instancesByRoute: Map<string, ComposeInstance[]>, written: WrittenImage[]) {
@@ -117,10 +117,23 @@ function splitRouteHtml(html: string) {
   return { head: match[1].trim(), body: match[2].trim() }
 }
 
-function withHashedScripts(shellHtml: string, appJsFile: string, routerJsFile: string) {
-  return shellHtml
-    .replace(/<script src="\/assets\/js\/app\.js"/, `<script src="/assets/js/${appJsFile}"`)
-    .replace(/<script src="\/router\.js"/, `<script src="/assets/js/${routerJsFile}"`)
+function withHashedScripts(shell: string, app: string, router: string, emptyApp: boolean) {
+  let out = ''
+  let cursor = 0
+  for (const { kind, name, attrs, index, end } of documentTokens(htmlTokens(shell))) {
+    if (kind !== 'raw' || name.toLowerCase() !== 'script') continue
+    const src = scriptSource(attrs)
+    if (src !== '/assets/js/app.js' && src !== '/router.js') continue
+    const script = shell.slice(index, end)
+    out += shell.slice(cursor, index)
+    // Keep custom tags and the asset itself even when the default module would load zero bytes.
+    if (!emptyApp || script !== '<script src="/assets/js/app.js" type="module"></script>') {
+      const file = src === '/router.js' ? router : app
+      out += script.replace(attrs, () => setAttr(attrs, 'src', `/assets/js/${file}`))
+    }
+    cursor = end
+  }
+  return out + shell.slice(cursor)
 }
 
 function markRouteHead(routeHead: string) {
@@ -221,30 +234,11 @@ function enrichRouteHead(
   return applyArticleMeta(graph, extraJsonLd)
 }
 
-// Markup inside these never becomes page elements, so a <main> there is not the route's.
-const INERT_TAG_RE = /^(?:template|textarea|title|noscript|iframe|xmp|noembed|noframes)$/
-
 /** Splits the shell inside its empty <main>, where every route body goes. */
 function splitShell(shellHtml: string) {
   let open: HtmlToken | undefined
-  let inert = ''
-  let depth = 0
-  for (const token of htmlTokens(shellHtml)) {
-    if (token.kind === 'comment') continue
+  for (const token of documentTokens(htmlTokens(shellHtml))) {
     const name = token.name.toLowerCase()
-    const opens = token.kind === 'open' && !token.selfClosing
-    if (inert) {
-      // Only templates nest; the others hold plain text.
-      if (name === inert && token.kind === 'close') depth--
-      else if (name === 'template' && inert === name && opens) depth++
-      if (depth === 0) inert = ''
-      continue
-    }
-    if (opens && INERT_TAG_RE.test(name)) {
-      inert = name
-      depth = 1
-      continue
-    }
     if (open && token.kind === 'close' && name === 'main') {
       const inner = shellHtml.slice(open.end, token.index)
       if (!inner.replace(/<!--[\s\S]*?-->/g, '').trim()) {
@@ -681,16 +675,18 @@ async function buildInto(
   tick('discovery', t)
 
   t = performance.now()
-  const appJsFile = await writeAppJs(
-    await sourceAppFile(context.rootDir),
-    join(context.distDir, 'assets', 'js'),
-    scriptBlocks,
-  )
-  const routerJsFile = await writeRouterJs(sourceRouterFile(), join(context.distDir, 'assets', 'js'))
+  const jsDir = join(context.distDir, 'assets', 'js')
+  const appJsFile = await writeAppJs(await sourceAppFile(context.rootDir), jsDir, scriptBlocks)
+  const routerJsFile = await writeRouterJs(sourceRouterFile(), jsDir)
   tick('app', t)
 
   t = performance.now()
-  const shellWithApp = withHashedScripts(composedShell, appJsFile, routerJsFile)
+  const shellWithApp = withHashedScripts(
+    composedShell,
+    appJsFile,
+    routerJsFile,
+    Bun.file(join(jsDir, appJsFile)).size === 0,
+  )
   await writeStaticRoutes(context.distDir, shellWithApp, routeRecords, schemaExtrasBySlug, site)
   tick('static-output', t)
 

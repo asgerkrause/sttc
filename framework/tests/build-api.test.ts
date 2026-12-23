@@ -5,6 +5,7 @@ import { join } from 'path'
 import { createBuildContext } from '../build/build-context'
 import { runChecks } from '../build/check'
 import { build } from '../build/index'
+import { withSite } from './site'
 
 async function writeMinimalProject(dir: string) {
   await mkdir(join(dir, 'src', 'components'), { recursive: true })
@@ -75,12 +76,12 @@ describe('build API spine', () => {
       await writeMinimalProject(dir)
       const shell = join(dir, 'src/shell.html')
       const inert =
-        '<!-- <meta name="generator" content="comment"> --><template><meta name="generator" content="example"></template>'
+        '<!-- <meta name="generator" content="comment"> --><template><meta name="generator" content="example"></TEMPLATE>'
       await writeFile(
         shell,
         (await readFile(shell, 'utf8')).replace(
           '</head>',
-          `<meta content="old shell" NAME='Generator'>${inert}<meta name="author" content="Keeper"></head>`,
+          `${inert}<meta content="old shell" NAME='Generator'><meta name="author" content="Keeper"></head>`,
         ),
       )
       await writeFile(
@@ -99,6 +100,49 @@ describe('build API spine', () => {
     } finally {
       await rm(dir, { recursive: true, force: true })
     }
+  })
+
+  test('omits only an empty default app tag and restores it when the bundle has code', async () => {
+    await withSite({}, async (site) => {
+      const tag = '<script src="/assets/js/app.js" type="module"></script>'
+      const example = `<!-- ${tag} --><template>${tag}</template>`
+      const shell = await readFile(join(site.dir, 'src/shell.html'), 'utf8')
+      const script = /<script src="\/assets\/js\/app\.[a-f0-9]+\.js"/g
+      await site.write({ 'src/shell.html': shell.replace(tag, example + tag) })
+      for (const app of ['export {}', 'export const count = 1', 'console.log("ready")', 'export {}']) {
+        await site.write({ 'src/app.ts': app })
+        await site.build()
+        const html = await site.dist('index.html')
+        expect(html).toContain(example)
+        expect(html.replace(example, '')).not.toContain(tag)
+        expect(html.match(script) ?? []).toHaveLength(app === 'export {}' ? 0 : 1)
+      }
+
+      await site.write({ 'src/shell.html': shell.replace(tag, tag.replace('type=', 'id="custom" type=')) })
+      await site.build()
+      const html = await site.dist('index.html')
+      expect(html).toMatch(script)
+      expect(html).toContain('id="custom" type="module"')
+    })
+  })
+
+  test('hashes the real script source regardless of attribute order and quoting', async () => {
+    await withSite({ 'src/app.ts': 'console.log("ready")' }, async (site) => {
+      const shell = await readFile(join(site.dir, 'src/shell.html'), 'utf8')
+      const example = '<script src="/router.js"></script>'
+      const inert = `<template><template>${example}</template></template><noscript>${example}</noscript>`
+      const unrelated = '<script type="module" src="&nbsp;/assets/js/app.js"></script>'
+      const custom = shell
+        .replace('src="/router.js"', "defer src=' /rou&#9;ter.js '")
+        .replace('src="/assets/js/app.js"', 'data-src="/assets/js/app.js" SRC = /assets/js/app&#46;js')
+      await site.write({ 'src/shell.html': custom.replace('<head>', `<head>${inert}${unrelated}`) })
+      await site.build()
+      const html = await site.dist('index.html')
+      expect(html).toContain(inert)
+      expect(html).toContain(unrelated)
+      expect(html).toMatch(/<script defer src="\/assets\/js\/router\.[a-f0-9]+\.js"/)
+      expect(html).toMatch(/<script data-src="\/assets\/js\/app\.js" src="\/assets\/js\/app\.[a-f0-9]+\.js"/)
+    })
   })
 
   test('serializes concurrent builds for the same project', async () => {

@@ -4,7 +4,7 @@ import { mkdir, readdir, rm, stat } from 'fs/promises'
 import { cpus, release, totalmem } from 'os'
 import { dirname, join, resolve } from 'path'
 
-type Scenario = 'routes' | 'content' | 'media'
+type Scenario = 'routes' | 'content' | 'media' | 'images'
 type Mode = 'clean' | 'warm' | 'route-edit'
 type RunRecord = {
   schemaVersion: 1
@@ -106,6 +106,20 @@ export async function createFixture(rootDir: string, scenario: Scenario, scale: 
         `---\ntitle: Post ${id}\ndate: 2025-01-01\ndescription: Deterministic content record ${id}.\ntags: [group-${index % 10}]\n---\n\nParagraph ${id}.\n`,
       )
     }
+  } else if (scenario === 'images') {
+    // A six-color 3×2 PNG. Generate the masters before starting the build clock.
+    const seed = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAIAAAASFvFNAAAAHElEQVR4nGPQV/Plnbtjn2Avw+dLMZflogRVVAFJHQcn5VOxjgAAAABJRU5ErkJggg==',
+      'base64',
+    )
+    for (let index = 0; index < scale; index++) {
+      const bytes = await new Bun.Image(seed)
+        .modulate({ brightness: 0.6 + (index % 8) / 10 })
+        .resize(2400, 1600)
+        .png()
+        .bytes()
+      await write(join(rootDir, 'src/images', `m${index}.png`), bytes)
+    }
   } else {
     for (let index = 0; index < scale; index++) {
       const bytes = new Uint8Array(32 * 1024).fill(index % 251)
@@ -131,7 +145,7 @@ async function inventory(root: string) {
   return { files, bytes }
 }
 
-export async function validateFixture(rootDir: string, scenario: Scenario, scale: number) {
+export async function validateFixture(rootDir: string, scenario: Scenario, scale: number, edit?: string) {
   const manifest = (await Bun.file(join(rootDir, 'dist/site.manifest.json')).json()) as {
     routes?: Array<{ slug: string }>
   }
@@ -151,6 +165,14 @@ export async function validateFixture(rootDir: string, scenario: Scenario, scale
 
   const html = await Bun.file(join(rootDir, 'dist/index.html')).text()
   if (!/<h1[^>]*>Page 0<\/h1>/.test(html) || html.includes('{{')) throw new Error('invalid rendered index')
+
+  if (edit) {
+    if (!html.includes(`<p>${edit}</p>`)) throw new Error('missing edit in index.html')
+    for (const file of ['routes/index.md', 'index.md']) {
+      const markdown = await Bun.file(join(rootDir, 'dist', file)).text()
+      if (!markdown.includes(edit)) throw new Error(`missing edit in ${file}`)
+    }
+  }
 
   for (const extension of ['json', 'md']) {
     const routeSlugs: string[] = []
@@ -205,6 +227,22 @@ export async function validateFixture(rootDir: string, scenario: Scenario, scale
     if (!feed.includes('Post 0000') || !feed.includes(`Post ${last}`)) throw new Error('incomplete content feed')
     if (!(await Bun.file(join(rootDir, 'dist', 'feed.json')).exists())) throw new Error('missing content feed.json')
   }
+  if (scenario === 'images') {
+    const dir = join(rootDir, 'dist/assets/images')
+    const files = new Map<string, number>()
+    for (let i = 0; i < scale; i++) {
+      files.set(`m${i}.webp`, 1200)
+      for (const edge of [320, 640, 1024, 1200]) files.set(`m${i}-${edge}.webp`, edge)
+    }
+    const emitted = await readdir(dir)
+    if (emitted.length !== files.size || emitted.some((name) => !files.has(name)))
+      throw new Error('image output inventory mismatch')
+    for (const [file, edge] of files) {
+      const { width, height, format } = await new Bun.Image(Bun.file(join(dir, file))).metadata()
+      if (format !== 'webp' || width !== edge || Math.abs(height - (2 * edge) / 3) > 1)
+        throw new Error(`invalid image ${file}`)
+    }
+  }
   if (scenario === 'media') {
     const mediaDir = join(rootDir, 'dist', 'assets', 'files')
     const expectedFiles = Array.from({ length: scale }, (_, index) => `asset-${String(index).padStart(4, '0')}.bin`)
@@ -231,15 +269,14 @@ async function runOnce(
   iteration: number,
   warmup: boolean,
 ): Promise<RunRecord> {
-  if (mode === 'clean') await rm(join(rootDir, 'dist'), { recursive: true, force: true })
-  if (mode === 'route-edit') {
-    await write(
-      join(rootDir, 'src/pages/index.html'),
-      `${routeBody(0)}\n<!-- benchmark edit ${String(iteration).padStart(8, '0')} -->\n`,
-    )
+  if (mode === 'clean') {
+    await rm(join(rootDir, 'dist'), { recursive: true, force: true })
+    if (scenario === 'images') await rm(join(rootDir, 'node_modules/.cache/sttc'), { recursive: true, force: true })
   }
+  const edit = mode === 'route-edit' ? `Benchmark edit ${String(iteration).padStart(8, '0')}` : undefined
+  if (edit) await write(join(rootDir, 'src/pages/index.html'), `${routeBody(0)}\n<p>${edit}</p>\n`)
   const started = performance.now()
-  const proc = Bun.spawn(['bun', join(frameworkRoot, 'framework/build/index.ts')], {
+  const proc = Bun.spawn([process.execPath, join(frameworkRoot, 'framework/build/index.ts')], {
     cwd: rootDir,
     stdout: 'pipe',
     stderr: 'pipe',
@@ -252,7 +289,7 @@ async function runOnce(
   ])
   const wallMs = performance.now() - started
   if (exitCode !== 0) throw new Error(stderr || `build exited ${exitCode}`)
-  await validateFixture(rootDir, scenario, scale)
+  await validateFixture(rootDir, scenario, scale, edit)
   const usage = proc.resourceUsage()
   const output = await inventory(join(rootDir, 'dist'))
   return {
@@ -308,24 +345,23 @@ function summary(values: number[]) {
 }
 
 async function internal() {
-  const frameworkRoot = resolve(arg('--framework-root', repoRoot)!)
-  const scenario = (arg('--scenario', 'routes') ?? 'routes') as Scenario
-  if (!['routes', 'content', 'media'].includes(scenario)) throw new Error(`unknown scenario ${scenario}`)
-  const mode = (arg('--mode', 'clean') ?? 'clean') as Mode
-  if (!['clean', 'warm', 'route-edit'].includes(mode)) throw new Error(`unknown mode ${mode}`)
-  const scale = positiveInt('--scale', 100)
+  const frameworkRoot = resolve(arg('--framework-root') ?? repoRoot)
+  const scenario = arg('--scenario') ?? 'routes'
+  if (scenario !== 'routes' && scenario !== 'content' && scenario !== 'media' && scenario !== 'images')
+    throw new Error(`unknown scenario ${scenario}`)
+  const mode = arg('--mode') ?? 'clean'
+  if (mode !== 'clean' && mode !== 'warm' && mode !== 'route-edit') throw new Error(`unknown mode ${mode}`)
+  const scale = positiveInt('--scale', scenario === 'images' ? 8 : 100)
   const warmups = positiveInt('--warmups', 2)
   const samples = positiveInt('--samples', 5)
-  const rootDir = join(stateRoot, 'work', `${scenario}-${scale}`)
-  await createFixture(rootDir, scenario, scale)
+  const id = `${scenario}-${mode}-${scale}-${Date.now()}-${process.pid}`
+  const rootDir = join(stateRoot, 'work', id)
+  const resultPath = join(stateRoot, 'results', `${id}.json`)
   const records: RunRecord[] = []
-  for (let iteration = 0; iteration < warmups + samples; iteration++) {
-    records.push(await runOnce(frameworkRoot, rootDir, scenario, mode, scale, iteration, iteration < warmups))
-  }
-  const measured = records.filter((record) => !record.warmup)
-  const resultPath = join(stateRoot, 'results', `${scenario}-${mode}-${scale}-${Date.now()}.json`)
   const environment = {
     bun: Bun.version,
+    revision: Bun.revision,
+    executable: process.execPath,
     frameworkDigest: await frameworkDigest(frameworkRoot),
     platform: process.platform,
     arch: process.arch,
@@ -335,7 +371,21 @@ async function internal() {
     totalMemoryBytes: totalmem(),
     frameworkRoot,
   }
-  await write(resultPath, `${JSON.stringify({ schemaVersion: 1, environment, records }, null, 2)}\n`)
+  const result = { schemaVersion: 1, environment, scenario, mode, scale, warmups, samples, records }
+  try {
+    await createFixture(rootDir, scenario, scale)
+    for (let i = 0; i < warmups + samples; i++) {
+      records.push(await runOnce(frameworkRoot, rootDir, scenario, mode, scale, i, i < warmups))
+    }
+  } catch (error) {
+    const failure = { iteration: records.length, message: error instanceof Error ? error.message : String(error) }
+    await write(resultPath, `${JSON.stringify({ ...result, failure }, null, 2)}\n`)
+    console.error(`Benchmark failed. Results saved to ${resultPath}`)
+    throw error
+  }
+  await write(resultPath, `${JSON.stringify(result, null, 2)}\n`)
+  await rm(rootDir, { recursive: true, force: true })
+  const measured = records.filter((record) => !record.warmup)
   console.log(
     JSON.stringify(
       {

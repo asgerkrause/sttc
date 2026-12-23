@@ -26,7 +26,8 @@ Declare canonical organization, brand, and product facts once in `site.json`. Pr
     "name": "Acme Platform",
     "description": "Release management for product teams.",
     "path": "/platform/",
-    "image": "/assets/images/platform.webp"
+    "image": "/assets/images/platform.webp",
+    "offers": { "price": "49.00", "priceCurrency": "EUR" }
   }
 }
 ```
@@ -34,7 +35,12 @@ Declare canonical organization, brand, and product facts once in `site.json`. Pr
 ```html
 <h1>{{site.product.name}}</h1>
 <p>{{site.product.description}}</p>
+<p>{{site.product.offers.priceCurrency}} {{site.product.offers.price}}</p>
 ```
+
+For a public price, set both `price` and `priceCurrency` as strings. Omit both and the price paragraph if no price is approved. Use the same placeholders in the page’s SEO description if it quotes the price.
+
+Check the nested `Offer` in the product page’s JSON-LD and in `/site.jsonld`. A route’s JSON `schemas` list can contain only `WebPage` even when its page includes a product. The list describes the route and its declared schemas, while the connected graph includes site facts.
 
 `product.offers.availability` takes a Schema.org name such as `InStock` or the full URL `https://schema.org/InStock`.
 

@@ -356,7 +356,9 @@ describe('launch doctor gate', () => {
     tempDirs.push(dir)
     await writeFile(
       join(dir, 'index.html'),
-      '<head><script src="/plain.js"></script><script src="/router.js"></script></head>',
+      `<head><template><script src="/router.js"></script></template>
+        <script src="/plain.js"></script><script src="/router.js"></script>
+        <script defer src="&#9;/rou&#10;ter.js "></script></head>`,
     )
     const messages: string[] = []
     await checkEmitContracts(
@@ -369,6 +371,7 @@ describe('launch doctor gate', () => {
       expect.stringMatching(/^warning .*render-blocking script \/plain\.js/),
       expect.stringMatching(/^error .*unhashed \/router\.js/),
       expect.stringMatching(/^warning .*render-blocking script \/router\.js/),
+      expect.stringMatching(/^error .*unhashed \/router\.js/),
     ])
   })
 

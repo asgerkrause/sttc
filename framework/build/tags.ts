@@ -186,6 +186,32 @@ function* otherTokens(scan: Scan, m: RegExpExecArray, first: HtmlToken): Generat
   }
 }
 
+const INERT_TAG_RE = /^(?:template|textarea|title|noscript|iframe|xmp|noembed|noframes)$/
+
+/** The document's own elements, excluding comments, templates and text-only examples. */
+export function* documentTokens(tokens: Iterable<HtmlToken>) {
+  let inert = ''
+  let depth = 0
+  for (const token of tokens) {
+    if (token.kind === 'comment') continue
+    const name = token.name.toLowerCase()
+    const opens = token.kind === 'open' && !token.selfClosing
+    if (inert) {
+      // Only templates nest; the others hold plain text.
+      if (name === inert && token.kind === 'close') depth--
+      else if (name === 'template' && inert === name && opens) depth++
+      if (depth === 0) inert = ''
+      continue
+    }
+    if (opens && INERT_TAG_RE.test(name)) {
+      inert = name
+      depth = 1
+      continue
+    }
+    yield token
+  }
+}
+
 /** The <script> and <style> elements of an HTML source, `raw` tokens all. Most sources have none. */
 export function* rawElements(html: string, inText = false) {
   if (!/<(?:script|style)/i.test(html)) return
@@ -385,6 +411,16 @@ export function readAttr(attrs: string, name: string) {
     if (m[1]?.toLowerCase() === name) return m[2] ?? m[3] ?? m[4] ?? ''
   }
   return undefined
+}
+
+/** URL parsing drops ASCII tabs and newlines anywhere, and only C0 controls and spaces at the ends. */
+export function scriptSource(attrs: string) {
+  const src = decodeEntities(readAttr(attrs, 'src') ?? '').replace(/[\t\n\r]/g, '')
+  let start = 0
+  let end = src.length
+  while (src.charCodeAt(start) <= 32) start++
+  while (src.charCodeAt(end - 1) <= 32) end--
+  return src.slice(start, end)
 }
 
 /** Writes one attribute into an attribute source, in place of an existing one or after the last. */
