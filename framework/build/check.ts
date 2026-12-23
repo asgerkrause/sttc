@@ -378,8 +378,7 @@ function pageAssetRefs(tokens: HtmlToken[], siteUrl?: string) {
       for (const [name, value] of readAttrs(attrs)) add(attrAssetRefs(name, value, siteUrl))
     if (!body.includes('/assets/')) continue
     if (name.toLowerCase() === 'style') add(cssAssetRefs(body, siteUrl))
-    else if (readAttr(attrs, 'type') === 'application/ld+json') add(jsonAssetRefs(body, siteUrl))
-    else add(extractBuiltPublicAssetRefs(body, siteUrl))
+    else add(jsonAssetRefs(body, siteUrl)) // Reads a script that is not JSON as text.
   }
   return [...refs].sort()
 }

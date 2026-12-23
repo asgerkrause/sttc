@@ -178,6 +178,10 @@ export function createComposer(
    * other tag that would take text inside a value for an attribute.
    */
   function pruneOptionalPlaceholders(tag: string, nested: boolean) {
+    // The text of a data script is not markup of this template.
+    if (!nested && /^<script[\s/>]/i.test(tag)) {
+      return tag.replace(TAG_START_RE, (attrs) => attrs.replace(TAG_ATTR_RE, pruneAttr))
+    }
     const start = nested ? '' : (tag.match(TAG_START_RE)?.[0] ?? '')
     const rest = tag
       .slice(start.length)

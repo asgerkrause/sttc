@@ -91,6 +91,34 @@ ${dead}`,
     )
   })
 
+  test('cleaning unset attributes leaves the text of a data script as written', async () => {
+    const code = `card('<b class="a  b" style="color:red;;margin:0" id="">')`
+    await withSite(
+      {
+        'src/pages/index.html': '<h1>Home</h1><Tile />',
+        'src/components/Tile.html': `<div class="x {{tone}}"><script type="text/plain" class="ads {{tone}}" id="{{id}}">${code}</script></div>`,
+      },
+      async (site) => {
+        await site.build()
+        expect(await site.dist('index.html')).toContain(
+          `<div class="x"><script type="text/plain" class="ads">${code}</script></div>`,
+        )
+      },
+    )
+  })
+
+  test('the check reads asset paths in a data script as JSON', async () => {
+    const page = (path: string) => `<h1>Home</h1><script type="application/json">{"file":"${path}"}</script>`
+    await withSite(
+      { "src/files/it's(1).pdf": 'x', 'src/pages/index.html': page("/assets/files/it's(1).pdf") },
+      async (site) => {
+        await site.build()
+        await site.write({ 'src/pages/index.html': page('/assets/files/gone.pdf') })
+        await expect(site.build()).rejects.toThrow('missing public asset /assets/files/gone.pdf')
+      },
+    )
+  })
+
   test('data scripts at the top of a route stay in the page and do not end the top', async () => {
     const consent = '<script type="text/plain" data-category="ads">window.adsRan = 1</script>'
     const data = '<script type="application/json" id="deck">{"deck":1}</script>'
