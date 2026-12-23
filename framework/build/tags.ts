@@ -45,6 +45,7 @@ export type HtmlToken = {
 export function* htmlTokens(html: string, from = 0): Generator<HtmlToken> {
   const unclosed = new Set<string>()
   let inHead = false
+  let svgDepth = 0
   let pos = from
   while (true) {
     HTML_TOKEN_RE.lastIndex = pos
@@ -65,9 +66,12 @@ export function* htmlTokens(html: string, from = 0): Generator<HtmlToken> {
     }
     const name = token.name.toLowerCase()
     if (token.name === 'head' || token.name === 'body') inHead = token.name === 'head' && token.kind === 'open'
+    else if (token.name === 'svg' && !token.selfClosing) {
+      svgDepth = Math.max(0, svgDepth + (token.kind === 'open' ? 1 : -1))
+    }
     const raw = RAW_NAME_RE.test(token.name)
-    // Outside <head>, a <title> belongs to an SVG and holds markup.
-    const textOnly = TEXT_NAME_RE.test(token.name) || (inHead && token.name === 'title')
+    // Only the page's own <title> is text. An SVG's holds markup, and outside <head> there is no other.
+    const textOnly = TEXT_NAME_RE.test(token.name) || (inHead && !svgDepth && token.name === 'title')
     const close =
       token.kind === 'open' && !token.selfClosing && (raw || textOnly) ? closeTag(html, name, pos, unclosed) : null
     if (raw && close) {

@@ -159,7 +159,10 @@ describe('component tag parser', () => {
     expect(nextComponent('<textarea>a <!-- <Card /></textarea>')?.name).toBe('Card')
     expect(nextComponent('<title>a<!-- <Gone /> --></title><Card />')?.name).toBe('Card')
     expect(nextComponent('<svg><title>a<!-- <title>b</title> <Gone /> --></title></svg><Card />')?.name).toBe('Card')
-    expect(nextComponent('<head><title>a <!-- <Card /></title></head>')?.name).toBe('Card')
+    expect(
+      nextComponent('<head><template><svg><title>a<!-- <Gone /> --></title></svg></template></head><Card />')?.name,
+    ).toBe('Card')
+    expect(nextComponent('<head><svg/><title>a <!-- <Card /></title></head>')?.name).toBe('Card')
     expect(nextComponent('<Title>a <!-- </Title> --></Title>')?.children).toBe('a <!-- </Title> -->')
     expect([...htmlTokens('<img src=/a/><br/><hr class="x" />')].map((token) => token.selfClosing)).toEqual([
       false,

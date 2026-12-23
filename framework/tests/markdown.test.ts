@@ -48,6 +48,7 @@ const ok = true
     expect(render('[Docs](/ "Home" ) and `setup` and [Help](/ "Help")')).toBe(
       '<p><a href="/" title="Home">Docs</a> and <code>setup</code> and <a href="/" title="Help">Help</a></p>',
     )
+    expect(render('[Guide]( /a*b*c "Home")')).toBe('<p><a href="/a*b*c" title="Home">Guide</a></p>')
     expect(render('[a](/b "Say "hi" now") [c](/d "x" y) "z")')).toBe(
       '<p><a href="/b" title="Say &quot;hi&quot; now">a</a> [c](/d &quot;x&quot; y) &quot;z&quot;)</p>',
     )
