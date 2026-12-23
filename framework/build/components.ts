@@ -20,6 +20,15 @@ function rendersImageBridge(html: string) {
   return renderable.lastIndexOf('<', index) < renderable.lastIndexOf('>', index)
 }
 
+/** Takes the data, scripts, contract, and styles out of a component source. `html` is the markup left. */
+async function splitBlocks(source: string, file: string, projectRoot: string) {
+  const { html: noData, data } = await extractTemplateData(source, { file: `src/components/${file}`, projectRoot })
+  const { html: noScript, scripts } = extractInlineScripts(noData)
+  const { html: noComment, schema } = parseInlineSchema(noScript, `src/components/${file}`)
+  const { html, css } = stripStyleBlocks(noComment)
+  return { html: tightenPlaceholders(html), data, scripts, schema, css }
+}
+
 /** Read components: strip inline <style> + <script>, build template + schema + script registries. */
 export async function prepareComponents(
   componentsDir: string,
@@ -54,19 +63,14 @@ export async function prepareComponents(
         hint: 'Delete SEO.html and use one self-closing <SEO ... /> directive in each route <head>.',
       })
     }
-    const { html: noData, data: componentData } = await extractTemplateData(markLines(raw), {
-      file: `src/components/${file}`,
-      projectRoot,
-    })
+    const { data: componentData, scripts: blocks, schema, css } = await splitBlocks(raw, file, projectRoot)
+    // Split again with marks for the markup only, so none reaches a script, style, contract, or data value.
+    const { html } = await splitBlocks(markLines(raw), file, projectRoot)
     if (Object.keys(componentData).length) data.set(name, componentData)
-    const { html: noScript, scripts: blocks } = extractInlineScripts(noData)
     if (blocks.length) scripts.set(name, blocks)
-    const { html: noComment, schema } = parseInlineSchema(noScript, `src/components/${file}`)
     if (schema.description || (schema.attrs && Object.keys(schema.attrs).length) || schema.schema) {
       schemas.set(name, schema)
     }
-    const { html: noStyle, css } = stripStyleBlocks(noComment)
-    const html = tightenPlaceholders(noStyle)
     if (name === 'Image' && !rendersImageBridge(html)) {
       throw new BuildError('Image component must render the compiler image bridge exactly once as element content', {
         file: `src/components/${file}`,

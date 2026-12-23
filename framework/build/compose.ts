@@ -8,18 +8,14 @@ import { publicMarkdownPathFromSlug, routeJsonPathFromSlug, slugFromPath } from 
 import {
   closingToken,
   components,
-  dropLines,
   htmlTokens,
   markLines,
   parseAttrs,
   readAttr,
-  readLine,
   setAttr,
-  signLines,
-  SLOT_MARK_RE,
-  slotMark,
   type ComponentMatch,
 } from './tags'
+import { dropLines, readLine, signLines, SLOT_MARK_RE, slotMark } from './marks'
 import { decodeEntities, escapeHtml } from './html'
 import { html as safeHtml, renderPlaceholders, renderTemplate, type TemplateContext } from './template-directives'
 import { ensureHeadingIds } from './heading-ids'
@@ -77,12 +73,9 @@ function mapTokens(html: string, change: (token: string) => string, text = (betw
   let out = ''
   let start = 0
   let end = 0
-  for (const token of htmlTokens(html)) {
-    // A component inside an attribute belongs to the tag around it, which may end before it does.
-    if (token.index < end) {
-      end = Math.max(end, token.end)
-      continue
-    }
+  for (const token of htmlTokens(html, 0, true)) {
+    // A component inside an attribute belongs to the tag around it.
+    if (token.index < end) continue
     out += change(html.slice(start, end)) + text(html.slice(end, token.index))
     start = token.index
     end = token.end

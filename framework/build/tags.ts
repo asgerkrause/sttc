@@ -2,8 +2,8 @@
 // Replaces build/attrs.ts and the various COMPONENT_TAG_RE / IMAGE_TAG_RE / SEO regexes
 // that used to live scattered across compose.ts and scan-images.ts.
 
-import { randomUUID } from 'crypto'
 import { BuildError, lineOf, type BuildErrorFrame } from './errors'
+import { dropLines, lineMark } from './marks'
 
 const COMMENT = '<!--(?:-?>|[\\s\\S]*?(?:--!?>|$))'
 // A quote opens a value only after `=`; a quote that never closes leaves the tag unmatched.
@@ -28,18 +28,6 @@ const ATTR_LIST_RE = /^(?:\s+[\w-]+(?:="[^"]*"|='[^']*')?)*\s+[\w-]+=/
 const STRICT_ATTRS_RE = /^(?:\s+[\w-]+(?:="[^"]*")?)*\s*$/
 const ATTR_PAIR_RE = /([\w-]+)(?:="([^"]*)")?/g
 
-// Marks stand in for a slot, or say where a component tag was written, while a page composes. compose()
-// removes every one, and the random key keeps author text from matching.
-const MARK = `sttc-${randomUUID()}-`
-export const SLOT_MARK_RE = new RegExp(`${MARK}slot(\\d+)_`, 'g')
-const LINE_MARK_RE = new RegExp(`${MARK}line(\\d+)(?:by(\\d+))?_`, 'g')
-const LINE_MARK_END_RE = new RegExp(`${LINE_MARK_RE.source}$`)
-const LINE_MARK_MAX = MARK.length + 40
-
-export function slotMark(index: number) {
-  return `${MARK}slot${index}_`
-}
-
 /** Puts its line before each component tag, so the line survives stripped blocks, branches, loops, and slots. */
 export function markLines(source: string) {
   let line = 1
@@ -49,25 +37,10 @@ export function markLines(source: string) {
     if (!isComponentOpen(token)) continue
     const before = source.slice(cursor, token.index)
     line += before.split('\n').length - 1
-    out += `${before}${MARK}line${line}_`
+    out += `${before}${lineMark(line)}`
     cursor = token.index
   }
   return out + source.slice(cursor)
-}
-
-/** Adds to each line mark which source it counts in. */
-export function signLines(marked: string, source: number) {
-  return marked.replace(LINE_MARK_RE, `${MARK}line$1by${source}_`)
-}
-
-export function dropLines(marked: string) {
-  return marked.replace(LINE_MARK_RE, '')
-}
-
-/** The signed mark right before `index`. */
-export function readLine(marked: string, index: number) {
-  const m = marked.slice(Math.max(0, index - LINE_MARK_MAX), index).match(LINE_MARK_END_RE)
-  return m?.[2] === undefined ? undefined : { line: Number(m[1]), source: Number(m[2]) }
 }
 
 /**
@@ -89,9 +62,11 @@ export type HtmlToken = {
 /**
  * The tags of an HTML source in order. Markup inside comments, scripts, and styles is never reported as a
  * tag. Inside attribute values, CDATA, <textarea>, the page <title>, and other text-only elements only component
- * tags are, so `srcdoc="<Card />"` expands.
+ * tags are, so `srcdoc="<Card />"` expands. With `inText`, plain tags in text-only elements and CDATA are too.
  */
-export function* htmlTokens(html: string, from = 0): Generator<HtmlToken> {
+export function* htmlTokens(html: string, from = 0, inText = false): Generator<HtmlToken> {
+  const textTokens = (to: number) =>
+    inText ? htmlTokens(html.slice(0, to), pos, inText) : componentTags(html.slice(0, to), pos, to)
   const unclosed = new Set<string>()
   let inHead = false
   let svgDepth = 0
@@ -105,7 +80,7 @@ export function* htmlTokens(html: string, from = 0): Generator<HtmlToken> {
     if (m[0] === '<![CDATA[') {
       const end = html.indexOf(']]>', pos)
       if (end < 0) continue
-      yield* componentTags(html.slice(0, end), pos, end)
+      yield* textTokens(end)
       pos = end
       continue
     }
@@ -146,7 +121,7 @@ export function* htmlTokens(html: string, from = 0): Generator<HtmlToken> {
     } else yield token
     yield* inner
     if (textOnly && close) {
-      yield* componentTags(html.slice(0, close.index), pos, close.index)
+      yield* textTokens(close.index)
       pos = close.index
     }
   }
@@ -376,7 +351,7 @@ export function* components(
     // Matched loosely above, so a malformed attribute list is an error, not silently passed through.
     if (token.kind === 'broken' || !/^[A-Za-z0-9]+$/.test(name) || !STRICT_ATTRS_RE.test(attrPart)) {
       const shown = token.kind === 'broken' ? html.slice(index) : html.slice(index, end)
-      throw new BuildError(`<${name} /> has malformed attributes: ${dropLines(shown).split('\n')[0]}`, {
+      throw new BuildError(`<${name} /> has malformed attributes: ${shown.split('\n')[0]}`, {
         ...at(index),
         hint: 'Write attributes as name="value" with double quotes, or as a bare flag.',
       })

@@ -155,6 +155,52 @@ describe('slots', () => {
     )
     expect(html).toEndWith('<div><p class="lead">Hi</p>no image<code>a title="{{x}}"</code></div>')
   })
+
+  test.each([
+    ['<iframe title="Map">', '</iframe>'],
+    ['<textarea>', '</textarea>'],
+    ['<xmp>', '</xmp>'],
+    ['<noembed>', '</noembed>'],
+    ['<noframes>', '</noframes>'],
+    ['<noscript>', '</noscript>'],
+    ['<head><title>', '</title></head>'],
+    ['<svg><title>', '</title></svg>'],
+    ['<svg><desc><![CDATA[', ']]></desc></svg>'],
+  ])('a tag inside %s drops an attribute with no value', async (open, close) => {
+    const link = '<a href="{{href}}" class="k {{tone}}" title="<B y="1" />">{{slot}}</a>'
+    const sample = '&lt;i title="{{x}}"&gt;'
+    const composer = createComposer(
+      new Map([
+        ['Link', `${open}${link}${close}`],
+        ['Box', '<div>{{slot}}</div>'],
+        ['B', 'b'],
+      ]),
+      new Map(),
+      () => ({}),
+    )
+    const render = (html: string, data = {}) =>
+      composer.prepareRouteSource(html, { slug: 't', fileHint: 't.html', data })
+    // Slot text stays as written, here too.
+    expect(await render(`<Link>${sample}</Link>`)).toEndWith(`${open}<a class="k" title="b">${sample}</a>${close}`)
+    expect(await render(`<Box>${open}${link}${close}</Box>`, { slot: 'x' })).toEndWith(
+      `<div>${open}<a class="k" title="b">x</a>${close}</div>`,
+    )
+  })
+
+  test('a slot may name the tag that an attribute with no value goes from', async () => {
+    const files = { T: '<{{slot}} class="k {{un}}">x</{{slot}}><h{{slot:n}} title="{{un}}">y</h{{slot:n}}>' }
+    expect(await main(page('<T>em<slot name="n">6</slot></T>', files))).toBe('<em class="k">x</em><h6 id="y">y</h6>')
+  })
+
+  test('an attribute with no value goes when a component stands before it in the tag', async () => {
+    const files = {
+      A: '<iframe srcdoc="<B size="lg">x</B>" class="demo {{tone}}" title="{{t}}"></iframe><p a="<B size="1" />" class="{{c}} k">y</p>',
+      B: '<b>{{slot}}</b>',
+    }
+    expect(await main(page('<A />', files))).toBe(
+      '<iframe srcdoc="<b>x</b>" class="demo"></iframe><p a="<b></b>" class="k">y</p>',
+    )
+  })
 })
 
 describe('component root', () => {
@@ -278,6 +324,36 @@ el.hidden = true
 })
 
 describe('template syntax', () => {
+  const each = (head: string) =>
+    `{#each ${head}}x{/each}<script type="application/json" data-snz>{ "xs": [1] }</script>`
+  test.each([
+    ['{{ icon && <B /> }}', 'Invalid component placeholder "icon && <B />"'],
+    ['{{ icon | <B /> }}', 'Invalid component placeholder "icon | <B />"'],
+    ['{#if <B />}x{/if}', 'Invalid component conditional "<B />"'],
+    ['{#if q}{:else if <B />}x{/if}', 'Invalid component conditional "<B />"'],
+    ['{#if q}{:else <B />}x{/if}', 'Malformed component branch "{:else <B />}"'],
+    [each('<B /> as x'), 'Invalid component each "<B /> as x"'],
+    [each('xs sort <B /> as x'), 'Invalid component each sort "<B />"'],
+    ['<Ca<B />', '<Ca /> has malformed attributes: <Ca<B />'],
+    [each('xs as <B>x</B>'), 'Invalid component each "xs as <B>x</B>"'],
+  ])('a component inside a directive or tag name fails with the text as written: %s', async (source, message) => {
+    const err = await failure(page('<Box><A /></Box>', { A: source, B: '<b></b>', Box: '<i>{{slot}}</i>' }))
+    expect(err.message).toBe(message)
+    expect(err.toPretty()).not.toContain('sttc-')
+  })
+
+  test('a component shown inside a script stays as written in the bundle', async () => {
+    const files = page('<A />', {
+      A: '<!--\n@desc Like <B />.\n-->\n<p>x</p><textarea><script>el.title = "<B />"</script></textarea>',
+      B: '<b></b>',
+    })
+    await withSite(files, async (site) => {
+      await site.build()
+      const app = (await site.dist('t/index.html')).match(/assets\/js\/app\.\w+\.js/)?.[0] ?? ''
+      expect(await site.dist(app)).toContain('.title="<B />"')
+    })
+  })
+
   test('{:else } may hold spaces; any other malformed branch fails', async () => {
     const Btn = '{#if href}<a href="{{href}}">x</a>{:else }<b>y</b>{/if}'
     expect(await main(page('<Btn href="/" /><Btn />', { Btn }))).toBe('<a href="/">x</a><b>y</b>')
