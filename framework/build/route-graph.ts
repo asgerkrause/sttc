@@ -27,7 +27,7 @@ export type RouteComposeOptions = {
   index?: number
 }
 
-/** Files the build always writes at the root of dist. A route of the same name would need a folder there. */
+/** Files that every build writes at the root of dist. A route of the same name would need a folder there. */
 const ROOT_FILES = new Set([
   '404.html',
   'index.html',
@@ -93,6 +93,11 @@ export class RouteGraph {
     if (ROOT_FILES.has(top)) throw this.#reserved(owner, top)
     this.#routes.set(owner.slug, owner)
     return owner
+  }
+
+  /** For a file at the root of dist that only some builds write. */
+  reserve(name: string) {
+    for (const owner of this.#routes.values()) if (owner.slug.split('/')[0] === name) throw this.#reserved(owner, name)
   }
 
   async compose(owner: RouteOwner, body: string, options: RouteComposeOptions = {}) {

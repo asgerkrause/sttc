@@ -26,7 +26,7 @@ Deploy settings:
 The check reads the elements of each built page. It does not read links in comments, code samples, or `data-*` attributes.
 
 - A root-relative `href` on `<a>`, `<area>`, or `<link>` must lead to a file or a route in `dist/`. Its query and fragment are ignored. Relative links and absolute URLs are not checked.
-- A path under `/assets/images/`, `/assets/videos/`, or `/assets/files/` must exist when an attribute, script, style, or JSON file refers to it. An absolute URL counts only on the origin in `site.url`.
+- A path under `/assets/images/`, `/assets/videos/`, or `/assets/files/` must exist when an attribute, script, style, or JSON file refers to it. An absolute or protocol-relative URL counts only on the host in `site.url`.
 
 Automation can use `bun run build --json` or `bun run check --json`. These commands emit one versioned result; require both zero exit status and a valid success envelope. `check --skip-build --json` inspects existing output. Run typechecking separately. See [JSON command output](./cli-output.md) for warnings, profiles, failures, and compatibility rules.
 

@@ -58,41 +58,74 @@ const RANK = new Map(
 )
 const FLOW = RANK.size
 
+/** `closed` is false for a tag without content of its own: self-closed, or never closed. It formats nothing. */
 type Element = { name: string; attrs: string; children: (Element | string)[]; closed: boolean }
+
+/** Opening one of these also ends an earlier one that has no end tag, unless a parent of its own lies between. */
+const IMPLIED_END = new Map(
+  [
+    { ends: ['li'], within: ['ul', 'ol', 'menu'] },
+    { ends: ['dt', 'dd'], within: ['dl'] },
+    { ends: ['td', 'th'], within: ['tr', 'table'] },
+    { ends: ['tr'], within: ['table'] },
+  ].flatMap(({ ends, within }) =>
+    ends.map((name) => [name, { ends, scope: new Set([...ends, ...within, 'template']) }] as const),
+  ),
+)
 
 function parse(html: string) {
   const root: Element = { name: '', attrs: '', children: [], closed: true }
   const open = [root]
   let at = 0
+  const add = (child: Element | string) => (open[open.length - 1] ?? root).children.push(child)
+  /** Ends the element at `depth`. What an unclosed element inside it held becomes content of the ended one. */
+  const end = (depth: number) => {
+    let target = open[depth] ?? root
+    target.closed = true
+    for (let i = depth + 1; i < open.length; i++) {
+      const element = open[i] ?? root
+      element.closed = IMPLIED_END.has(element.name)
+      if (element.closed) target = element
+      else for (const child of element.children.splice(0)) target.children.push(child)
+    }
+    open.length = depth
+  }
   for (const token of htmlTokens(html)) {
     if (token.kind === 'broken') continue
-    const parent = open[open.length - 1] ?? root
     const name = token.name.toLowerCase()
-    if (token.index > at) parent.children.push(html.slice(at, token.index))
+    if (token.index > at) add(html.slice(at, token.index))
     at = token.end
     if (token.kind === 'open') {
-      const element: Element = { name, attrs: token.attrs, children: [], closed: false }
-      parent.children.push(element)
-      if (!VOID_TAGS.has(name) && !(name === 'svg' && token.attrs.endsWith('/'))) open.push(element)
+      const implied = IMPLIED_END.get(name)
+      if (implied) {
+        let depth = open.length - 1
+        while (depth && !implied.scope.has(open[depth]?.name ?? '')) depth--
+        if (implied.ends.includes(open[depth]?.name ?? '')) end(depth)
+      }
+      const empty = VOID_TAGS.has(name)
+      const element: Element = { name, attrs: token.attrs, children: [], closed: empty }
+      add(element)
+      if (!empty && !token.selfClosing) open.push(element)
     } else if (token.kind === 'close') {
-      const depth = open.findLastIndex((element) => element.name === name)
-      const element = open[depth]
-      if (element) {
-        element.closed = true
-        open.length = depth
-      } else if (BLOCK_TAGS.has(name)) parent.children.push('\n')
+      let depth = open.length - 1
+      while (depth && open[depth]?.name !== name) depth--
+      if (depth) end(depth)
+      else if (BLOCK_TAGS.has(name)) add('\n')
     }
   }
-  root.children.push(html.slice(at))
+  add(html.slice(at))
+  end(0)
   return root
 }
 
 /** The outermost descendants with one of these names, in order. */
-function find(element: Element, ...names: string[]): Element[] {
-  return element.children.flatMap((child) => {
-    if (typeof child === 'string') return []
-    return names.includes(child.name) ? [child] : find(child, ...names)
-  })
+function find(element: Element, names: string[], found: Element[] = []) {
+  for (const child of element.children) {
+    if (typeof child === 'string') continue
+    if (names.includes(child.name)) found.push(child)
+    else find(child, names, found)
+  }
+  return found
 }
 
 // Whitespace that the final cleanup must not touch travels as control characters, which HTML text cannot hold.
@@ -105,12 +138,12 @@ function restore(value: string) {
 }
 
 function text(value: string) {
-  return value.replace(/[ \t]+/g, ' ').trim()
+  return value.replace(/[ \t]{2,}|\t/g, ' ').trim()
 }
 
 /** Headings and table cells hold one line. */
 function line(value: string) {
-  return text(restore(value).replace(/[ \t\r\n]+/g, ' '))
+  return text(restore(value).replace(/[\t\r\n]+/g, ' '))
 }
 
 function preText(element: Element): string {
@@ -131,8 +164,8 @@ function pre(element: Element) {
 }
 
 function table(element: Element, rank: number) {
-  const rows = find(element, 'tr')
-    .map((row) => find(row, 'th', 'td').map((cell) => tableCell(renderAll(cell, rank))))
+  const rows = find(element, ['tr'])
+    .map((row) => find(row, ['th', 'td']).map((cell) => tableCell(renderAll(cell, rank))))
     .filter((row) => row.length)
   if (!rows.length) return ''
   const width = Math.max(...rows.map((row) => row.length))
@@ -144,19 +177,19 @@ function table(element: Element, rank: number) {
     .join('\n')}\n`
 }
 
-/** Entities decode once, on the whole document, so an encoded pipe is escaped here too. */
+/** Escapes each pipe that has no backslash of its own, encoded ones included. The whole document decodes entities later. */
 function tableCell(value: string) {
-  return line(value).replace(/\||&(?:#0*124|#x0*7c|vert|verbar|VerticalLine);/gi, '\\|')
+  return decodeEntities(line(value))
+    .replace(/(?<!\\)((?:\\\\)*)\|/g, '$1\\|')
+    .replaceAll('&', '&amp;')
 }
 
 function list(element: Element, rank: number, nested: boolean) {
-  const items = find(element, 'li').map((item, index) => {
+  const items = find(element, ['li']).map((item, index) => {
     const marker = element.name === 'ol' ? `${index + 1}. ` : '- '
     // Every line of a nested list starts with a kept space; it lines up with this item's text.
-    const body = renderAll(item, rank + 1, true)
-      .replace(/\s*\n(?=\0)/g, '\n')
-      .replaceAll('\n\0', `\n${keep(' '.repeat(marker.length))}`)
-    return `${marker}${text(body)}`
+    const body = text(renderAll(item, rank + 1, true))
+    return marker + (body.includes('\n\0') ? body.replace(/\s*\n\0/g, `\n${'\0'.repeat(marker.length)}`) : body)
   })
   const lines = `\n${items.join('\n')}\n`
   return nested ? lines.replace(/\n(?=.)(?!```)/g, '\n\0') : lines
@@ -165,8 +198,8 @@ function list(element: Element, rank: number, nested: boolean) {
 function render(element: Element, limit: number, inList: boolean): string {
   const { name, attrs } = element
   if (SKIPPED_TAGS.has(name)) return ''
-  if (name === 'pre') return pre(element)
-  const rank = RANK.get(name) ?? FLOW
+  if (name === 'pre' && element.closed) return pre(element)
+  const rank = element.closed ? (RANK.get(name) ?? FLOW) : FLOW
   if (rank < limit) {
     if (name === 'table') return table(element, rank)
     if (name === 'ul' || name === 'ol') return list(element, rank, inList)
@@ -197,7 +230,9 @@ function render(element: Element, limit: number, inList: boolean): string {
 }
 
 function renderAll(element: Element, limit: number, inList = false) {
-  return element.children.map((child) => (typeof child === 'string' ? child : render(child, limit, inList))).join('')
+  let out = ''
+  for (const child of element.children) out += typeof child === 'string' ? child : render(child, limit, inList)
+  return out
 }
 
 /** Conservative, deterministic rendered-HTML to Markdown for agent-readable route alternates. */

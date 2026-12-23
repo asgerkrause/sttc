@@ -68,6 +68,15 @@ describe('internal links', () => {
     ).toBe('')
   })
 
+  test('literal markup in a text element does not hide the links after it', async () => {
+    const text = '<textarea>Paste a <!-- tag</textarea><iframe>or <!-- here</iframe>'
+    expect(await buildError(page(`${text}<a href="/gone/">g</a>`))).toContain('broken route /gone/')
+    const error = await launch(`${text}<img src="/assets/images/gone.webp"><a href="/"></a>`)
+    expect(error).toContain('missing public asset /assets/images/gone.webp')
+    expect(error).toContain('image missing alt')
+    expect(error).toContain('link has no accessible name')
+  })
+
   test('a link may target any emitted file, a dotted route, or an encoded name', async () => {
     expect(
       await buildError({
@@ -118,7 +127,10 @@ describe('public asset references', () => {
       await buildError({
         ...page(`<a href="/assets/files/report(1).pdf">1</a><a href="/assets/files/q&amp;a.pdf">2</a>
 <a href="/assets/files/o'neil.pdf">3</a><a href="/assets/files/a)b.pdf#page=2">4</a>
+<img src="/assets/files/a)b.pdf" srcset="/assets/files/o'neil.pdf 1x, /assets/files/a)b.pdf 2x" alt="">
+<p style="background:url(&quot;/assets/files/o'neil.pdf&quot;)">4</p>
 <p style="background:url(/assets/files/report(1).pdf)">5</p>`),
+        'src/styles.css': `a{background:url("/assets/files/o'neil.pdf")}b{background:url('/assets/files/a)b.pdf')}`,
         'src/files/report(1).pdf': 'pdf',
         'src/files/q&a.pdf': 'pdf',
         "src/files/o'neil.pdf": 'pdf',
@@ -132,16 +144,20 @@ describe('public asset references', () => {
       ...page(`<img src="/assets/images/src.webp" srcset="/assets/images/set-1.webp 1x, /assets/images/set-2.webp 2x" alt="">
 <div data-bg="/assets/images/data.webp" data-props="{&quot;src&quot;:&quot;/assets/images/props.webp&quot;}"
   style="background:url('/assets/images/style.webp')"></div>
-<img src="https://fixture.test/assets/images/own.webp" alt="">`),
+<img src="https://fixture.test/assets/images/own.webp" alt=""><img src="//fixture.test/assets/images/own-2.webp" alt="">
+<img src="https://Fixture.test/assets/images/own-3.webp" alt="">`),
       ...shell(
         `<style>b{background:url(/assets/images/inline.webp)}</style>
 <script type="application/ld+json">{"@context":"https://schema.org","image":"https://fixture.test/assets/images/ld.webp"}</script>`,
         '<script>const a = ["https://cdn.test/x", "/assets/images/script.webp"]</script>',
       ),
       'src/files/data.json': '{"list":["/assets/images/json.webp 1x, /assets/images/json-2.webp 2x"]}',
-      'src/files/extra.css': 'i{background:url(//cdn.test/x.png),url(/assets/images/css.webp)}',
+      'src/files/extra.css':
+        'i{background:url(//cdn.test/x.png),url(/assets/images/css.webp),url("/assets/images/css-2.webp")}',
     })
-    for (const name of 'src set-1 set-2 data props style own script inline ld json json-2 css'.split(' '))
+    for (const name of 'src set-1 set-2 data props style own own-2 own-3 script inline ld json json-2 css css-2'.split(
+      ' ',
+    ))
       expect(error).toContain(`missing public asset /assets/images/${name}.webp`)
   })
 })
@@ -230,6 +246,16 @@ describe('page names', () => {
     for (const name of ['assets', 'assets/brand', 'sitemap.xml', 'llms.txt']) {
       const error = await buildError({ [`src/pages/${name}.html`]: '<h1>X</h1>' })
       expect(error).toContain(`src/pages/${name}.html Reserved route "/${name}/"`)
+    }
+  })
+
+  test('a feed file name is reserved only when the site has posts', async () => {
+    for (const name of ['feed.xml', 'feed.json']) {
+      const files = { [`src/pages/${name}.html`]: '<h1>X</h1>' }
+      expect(await buildError(files)).toBe('')
+      expect(await buildError({ ...files, ...post('Hi') })).toContain(
+        `src/pages/${name}.html Reserved route "/${name}/"`,
+      )
     }
   })
 

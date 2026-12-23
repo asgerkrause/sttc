@@ -165,9 +165,11 @@ async function linkExists(distDir: string, href: string) {
   return (!href.endsWith('/') && (await isFile(path))) || isFile(join(path, 'index.html'))
 }
 
-/** Turns an absolute URL on the site's own origin into a path. Any other value stays as it is. */
+/** Turns an absolute or protocol-relative URL on the site's own host into a path. Any other value stays as it is. */
 function siteRelative(value: string, siteUrl?: string) {
-  return siteUrl && value.startsWith(`${siteUrl}/`) ? value.slice(siteUrl.length) : value
+  const origin = value.match(/^(?:https?:)?\/\/[^/?#]*/i)?.[0]
+  if (!origin || !siteUrl || URL.parse(origin, siteUrl)?.host !== URL.parse(siteUrl)?.host) return value
+  return value.slice(origin.length)
 }
 
 /** The path of a root-relative link. Relative and absolute URLs are not checked. */
@@ -181,6 +183,7 @@ const ASSET_FOLDER = '/assets/(?:images|videos|files)/'
 const URL_TEXT = '(?:[^"\'`\\s<>()\\\\]+|\\([^"\'`\\s<>()\\\\]*\\))+'
 // An absolute URL is one match, so its path is never mistaken for a path on this site.
 const ASSET_REF_RE = new RegExp(`(?:https?:)?//${URL_TEXT}|${ASSET_FOLDER}${URL_TEXT}`, 'g')
+const CSS_QUOTED_URL_RE = /url\(\s*(["'])(.*?)\1\s*\)/gis
 const ASSET_VALUE_RE = new RegExp(`^${ASSET_FOLDER}[^"\`\\s<>{}\\\\]+$`)
 
 function placeholderErrors(file: string, html: string) {
@@ -257,10 +260,8 @@ async function checkBuiltFiles(
   ].sort()
   const otherRefs = await mapConcurrent(otherFiles, IO_CONCURRENCY, async (file) => {
     const text = await readFile(file, 'utf8').catch(() => '')
-    return {
-      file,
-      refs: file.endsWith('.json') ? jsonAssetRefs(text, siteUrl) : extractBuiltPublicAssetRefs(text, siteUrl),
-    }
+    if (file.endsWith('.json')) return { file, refs: jsonAssetRefs(text, siteUrl) }
+    return { file, refs: (file.endsWith('.css') ? cssAssetRefs : extractBuiltPublicAssetRefs)(text, siteUrl) }
   })
   for (const { file, refs } of otherRefs) {
     for (const ref of refs) if (!assetOwners.has(ref)) assetOwners.set(ref, file)
@@ -300,6 +301,12 @@ function valueAssetRefs(value: string, siteUrl?: string) {
   return ASSET_VALUE_RE.test(ref) ? [ref.replace(/[?#].*$/, '')] : extractBuiltPublicAssetRefs(value, siteUrl)
 }
 
+/** Like extractBuiltPublicAssetRefs, but only its own quote ends a quoted `url(...)`. */
+function cssAssetRefs(css: string, siteUrl?: string) {
+  const quoted = [...css.matchAll(CSS_QUOTED_URL_RE)].flatMap((match) => valueAssetRefs(match[2] ?? '', siteUrl))
+  return [...quoted, ...extractBuiltPublicAssetRefs(css.replace(CSS_QUOTED_URL_RE, ''), siteUrl)]
+}
+
 function jsonAssetRefs(json: string, siteUrl?: string) {
   if (!json.includes('/assets/')) return []
   const refs: string[] = []
@@ -316,19 +323,29 @@ function jsonAssetRefs(json: string, siteUrl?: string) {
   }
 }
 
+/** References in one attribute. White space ends a URL in a `srcset`. */
+function attrAssetRefs(name: string, source: string, siteUrl?: string) {
+  const value = decodeEntities(source.trim())
+  if (!value.includes('/assets/')) return []
+  if (name === 'style') return cssAssetRefs(value, siteUrl)
+  if (!name.endsWith('srcset')) return valueAssetRefs(value, siteUrl)
+  return value.split(/,?\s+/).flatMap((part) => valueAssetRefs(part, siteUrl))
+}
+
 /** References in attributes, scripts, and styles. Comments and visible text hold none. */
 function pageAssetRefs(tokens: HtmlToken[], siteUrl?: string) {
   const refs = new Set<string>()
   const add = (found: string[]) => {
     for (const ref of found) refs.add(ref)
   }
-  for (const { attrs, body } of tokens) {
+  for (const { name, attrs, body } of tokens) {
     // Most tags cannot hold a reference. An entity may hide one.
     if (/\/assets\/|&/.test(attrs))
-      for (const [, value] of readAttrs(attrs)) add(valueAssetRefs(decodeEntities(value.trim()), siteUrl))
+      for (const [name, value] of readAttrs(attrs)) add(attrAssetRefs(name, value, siteUrl))
     if (!body.includes('/assets/')) continue
-    const isJson = readAttr(attrs, 'type') === 'application/ld+json'
-    add(isJson ? jsonAssetRefs(body, siteUrl) : extractBuiltPublicAssetRefs(body, siteUrl))
+    if (name.toLowerCase() === 'style') add(cssAssetRefs(body, siteUrl))
+    else if (readAttr(attrs, 'type') === 'application/ld+json') add(jsonAssetRefs(body, siteUrl))
+    else add(extractBuiltPublicAssetRefs(body, siteUrl))
   }
   return [...refs].sort()
 }
@@ -979,7 +996,7 @@ function discoveryRoute(value: unknown, file: string, fail: (m: string) => void)
 }
 
 function readDiscoveryHead(page: Page) {
-  const { tokens, head } = page
+  const { head } = page
   const links = new Map<string, string[]>()
   let unlisted = false
   let modified: string | undefined
@@ -995,7 +1012,7 @@ function readDiscoveryHead(page: Page) {
     const key = `${attrOf(link, 'rel')}:${attrOf(link, 'type') ?? ''}`
     links.set(key, [...(links.get(key) ?? []), attrOf(link, 'href') ?? ''])
   }
-  const [root] = openTags(tokens, 'html')
+  const [root] = openTags(head, 'html')
   const [title] = openTags(head, 'title')
   return {
     links,
@@ -1072,6 +1089,9 @@ async function checkDiscoveryArtifacts(
     const metadataJson = await discoveryJson(distDir, metadataFile, fail)
     const metadata = metadataJson && discoveryRoute(metadataJson, metadataFile, fail)
     if (metadataJson && metadataJson.schemaVersion !== 2) problem(`${metadataFile}: unsupported schemaVersion`)
+    for (const target of Object.values(expectedRepresentations)) {
+      if (!(await linkExists(distDir, target))) problem(`missing route representation ${target}`)
+    }
     const htmlMetadata = { title, description }
     for (const [label, route] of [
       ['manifest', entries[0]],
@@ -1091,8 +1111,6 @@ async function checkDiscoveryArtifacts(
       for (const key of ['html', 'markdown', 'metadata'] as const) {
         if (route.representations[key] !== expectedRepresentations[key])
           problem(`${label} ${key} representation targets another route`)
-        if (!(await linkExists(distDir, expectedRepresentations[key])))
-          problem(`missing route representation ${expectedRepresentations[key]}`)
       }
     }
     const listed = entriesByCanonical.get(canonical) ?? []

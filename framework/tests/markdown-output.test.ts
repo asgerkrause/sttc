@@ -77,5 +77,33 @@ describe('agent-readable Markdown output', () => {
     expect(
       htmlToMarkdown('<table><tr><th>A\n  b</th><th>c | d</th></tr><tr><td>1 &#124; 2</td><td>3</td></tr></table>'),
     ).toBe('| A b | c \\| d |\n| --- | --- |\n| 1 \\| 2 | 3 |')
+    const cell = (html: string) => htmlToMarkdown(`<table><tr><td>${html}</td><td>x</td></tr></table>`).split('\n')[0]
+    expect(cell('<code>grep "a\\|b"</code>')).toBe('| `grep "a\\|b"` | x |')
+    expect(cell('a\\\\|b &amp;lt; &#92;| &copy;')).toBe('| a\\\\\\|b &lt; \\| © | x |')
+  })
+
+  test('a self-closed or unclosed tag formats nothing', () => {
+    const rest = '<p>Rest.</p><h2>Two</h2><ul><li>x</li><li>y</li></ul>'
+    for (const tag of ['<a id="faq"/>', '<i class="icon" />', '<h2/>', '<code/>', '<pre/>', '<table/>'])
+      expect(htmlToMarkdown(`<h1>A</h1>${tag}${rest}`)).toBe('# A\n\nRest.\n\n## Two\n\n- x\n- y')
+    expect(htmlToMarkdown(`<div><strong>Note${rest}</div>`)).toBe('Note\nRest.\n\n## Two\n\n- x\n- y')
+    expect(htmlToMarkdown('<ul><li>a <i class="icon"/>b</li><li>c</li></ul>')).toBe('- a b\n- c')
+  })
+
+  test('list items, cells, and paragraphs may omit their end tags', () => {
+    expect(htmlToMarkdown('<ul><li>a<li>b<ul><li>c<li>d</ul><li>e</ul>')).toBe('- a\n- b\n  - c\n  - d\n- e')
+    expect(htmlToMarkdown('<table><tr><th>a<th>b<tr><td>1<td><p>2</table>')).toBe('| a | b |\n| --- | --- |\n| 1 | 2 |')
+    expect(htmlToMarkdown('<dl><dt>a<dd>b<dt>c<dd>d</dl>')).toBe('**a**\nb\n\n**c**\nd')
+    expect(htmlToMarkdown('<ul><li>a<menu><li>b</li></menu></li><li>c<template><li>x</li></template></li></ul>')).toBe(
+      '- a b\n- c',
+    )
+    expect(htmlToMarkdown('<p>word\n'.repeat(20_000)).split('\n\n')).toHaveLength(20_000)
+    expect(htmlToMarkdown(`<table>${'<tr><td>a<td>b\n'.repeat(5000)}</table>`).split('\n')).toHaveLength(5001)
+  })
+
+  test('literal markup in a text element does not end the page', () => {
+    expect(htmlToMarkdown('<h1>A</h1><textarea>Paste a <!-- tag</textarea><p>rest</p><a href="/x/">g</a>')).toBe(
+      '# A\nPaste a <!-- tag\nrest\n[g](/x/)',
+    )
   })
 })

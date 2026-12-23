@@ -83,7 +83,7 @@ HTML and JSON representation links must target their own route, even when a wron
 A page file name becomes a URL, so `#`, `?`, and `%` in it fail the build. These routes also fail, because the build writes its own output there:
 
 - a public page at `/assets/` or below it
-- a page named after a file at the root of `dist/`, such as `sitemap.xml` or `llms.txt`
+- a page named after a file at the root of `dist/`, such as `sitemap.xml` or `llms.txt`; `feed.xml` and `feed.json` only when the site has posts
 - a public page whose `index.md` is already another route's file under `/routes/`; `src/pages/routes.html` collides with the home page
 
 ## llms.txt
