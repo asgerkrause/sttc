@@ -61,46 +61,70 @@ function mergeOptions(map: Map<string, ImageEncodeOptions>, name: string, max: n
   })
 }
 
-function scanHtml(html: string, map: Map<string, ImageEncodeOptions>) {
+/**
+ * Adds the static options of every <Image> to `plan`. Names that can also render with the defaults, because a
+ * placeholder or block fills in the tag, go to `defaults`; '' there stands for every image.
+ */
+function scanHtml(html: string, plan: Map<string, ImageEncodeOptions>, defaults: Set<string>) {
   for (const token of htmlTokens(html)) {
     if (token.kind !== 'open' || token.name !== 'Image') continue
     const attrs = parseAttrs(token.attrs)
+    const { src = '', max = '', quality = '' } = attrs
+    if (src.includes('{')) defaults.add('')
+    else if ((max + quality + token.attrs.replace(/"[^"]*"/g, '')).includes('{')) defaults.add(src)
     try {
-      const { max, quality } = imageEncodeOptionsFromAttrs(attrs)
-      mergeOptions(map, imageNameFromSrc(attrs.src ?? ''), max, quality)
+      const options = imageEncodeOptionsFromAttrs(attrs)
+      mergeOptions(plan, imageNameFromSrc(src), options.max, options.quality)
     } catch {
-      // Forwarded `{{attrs}}` and invalid values have no plan. Composition reports them where the tag renders.
+      // Forwarded and invalid values have no plan. Composition reports them where the tag renders.
     }
   }
 }
 
-async function readIfExists(path: string) {
-  if (!(await Bun.file(path).exists())) return null
-  return readFile(path, 'utf8')
+async function readAll(dir: string, pattern: string) {
+  if (!(await exists(dir))) return []
+  const files = await Array.fromAsync(new Bun.Glob(pattern).scan({ cwd: dir, onlyFiles: true }))
+  return Promise.all(files.map((file) => readFile(join(dir, file), 'utf8')))
 }
 
-async function scanHtmlDir(dir: string, map: Map<string, ImageEncodeOptions>) {
-  if (!(await exists(dir))) return
-  const glob = new Bun.Glob('**/*.html')
-  for await (const rel of glob.scan({ cwd: dir, onlyFiles: true })) {
-    const html = await readFile(join(dir, rel), 'utf8')
-    scanHtml(html, map)
-  }
-}
-
-/** Scan shell, routes, content templates, and components for <Image /> encode attrs. */
+/** Scan shell, routes, content templates, Markdown, and the components they use for <Image /> encode attrs. */
 export async function scanImageEncodeOptions(
   srcDir: string,
-  componentsDir: string,
+  contentDir: string,
+  components: Map<string, string>,
 ): Promise<Record<string, ImageEncodeOptions>> {
-  const map = new Map<string, ImageEncodeOptions>()
+  const plan = new Map<string, ImageEncodeOptions>()
+  const defaults = new Set<string>()
+  const unused = new Map(components)
+  const markdown = await readAll(contentDir, '**/*.md')
+  const html = [
+    ...(await readAll(srcDir, 'shell.html')),
+    ...(await readAll(join(srcDir, 'pages'), '**/*.html')),
+    ...(await readAll(join(srcDir, 'templates'), '**/*.html')),
+  ]
+  const useComponents = (source: string) => {
+    for (const [name, template] of unused) {
+      if (!source.includes(`<${name}`)) continue
+      unused.delete(name)
+      html.push(template)
+    }
+  }
 
-  const shell = await readIfExists(join(srcDir, 'shell.html'))
-  if (shell) scanHtml(shell, map)
+  for (const source of markdown) {
+    useComponents(source)
+    // Code samples look like tags here, so Markdown never raises a value above the defaults.
+    if (!source.includes('<Image')) continue
+    for (const [, name] of source.matchAll(/\ssrc="([^"]+)"/g)) defaults.add(name)
+  }
+  // Grows while it runs: a used component can use others.
+  for (const source of html) {
+    useComponents(source)
+    scanHtml(source, plan, defaults)
+  }
 
-  await scanHtmlDir(join(srcDir, 'pages'), map)
-  await scanHtmlDir(join(srcDir, 'templates'), map)
-  await scanHtmlDir(componentsDir, map)
-
-  return Object.fromEntries(map)
+  // A planned size below the defaults would be too small for a render without max or quality.
+  for (const name of defaults.has('') ? plan.keys() : defaults) {
+    if (plan.has(name)) mergeOptions(plan, name, DEFAULT_IMAGE_MAX, DEFAULT_IMAGE_QUALITY)
+  }
+  return Object.fromEntries(plan)
 }

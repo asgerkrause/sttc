@@ -94,7 +94,7 @@ function assertImageEncodePlan(
 
   for (const [name, options] of concrete) {
     const encoded = planned[name]
-    // The plan also counts tags that no built route renders, so it may exceed what was composed.
+    // The plan also counts tags that no built route renders, such as one in a skipped block, so it may be larger.
     if (
       encoded
         ? encoded.max >= options.max && encoded.quality >= options.quality
@@ -482,7 +482,7 @@ async function buildInto(context: BuildContext, logger: BuildLogger): Promise<Bu
   // Images first — fs.cp(recursive: true) on sibling dirs has been observed to race with
   // subsequent writes (variants get truncated). Encoding before any cp call avoids it.
   t = performance.now()
-  const imageEncode = await scanImageEncodeOptions(context.srcDir, context.componentsDir)
+  const imageEncode = await scanImageEncodeOptions(context.srcDir, join(context.rootDir, 'content'), templates)
   const imageRoots = await imageSourceRoots(context.rootDir)
   const imagesDist = join(context.distDir, 'assets', 'images')
   // Build cache, not public output. Vercel keeps node_modules between builds, so this survives deploys.

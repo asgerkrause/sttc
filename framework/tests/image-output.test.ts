@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import { readdir, rm } from 'fs/promises'
 import { join } from 'path'
 import { crc32, deflateSync } from 'zlib'
-import { withSite, type Site } from './site'
+import { withSite, type Site, type SiteFiles } from './site'
 
 const IMAGE = '<figure>{{imgMain}}</figure>'
 const RED = [255, 0, 0]
@@ -47,7 +47,7 @@ async function longEdge(site: Site, file: string) {
 }
 
 describe('image encode plan', () => {
-  test('reads max and quality from pages, components, and content templates', async () => {
+  test('reads max and quality from pages, used components, and content templates', async () => {
     await withSite(
       {
         'src/images/hero.png': png(RED, 1700, 20),
@@ -55,7 +55,8 @@ describe('image encode plan', () => {
         'src/images/post.png': png(RED, 1700, 20),
         'src/components/Image.html': IMAGE,
         'src/components/Section.html': '<section id="{{id}}">{{slot}}</section>',
-        'src/components/Card.html': '<div><Image src="card" alt="Card" max="800" /></div>',
+        'src/components/Card.html': '<div><Inner /></div>',
+        'src/components/Inner.html': '<Image src="card" alt="Card" max="800" />',
         'src/components/Unused.html': '<div><Image src="hero" alt="Hero" max="1650" /></div>',
         'src/pages/index.html':
           '<h1>Home</h1><!-- <Image src="hero" alt="" max="1690" /> --><Image src="hero" alt="Hero" max="1600" quality="82" /><Card />',
@@ -64,11 +65,47 @@ describe('image encode plan', () => {
       },
       async (site) => {
         await site.build()
-        expect(await longEdge(site, 'hero.webp')).toBe(1650)
+        expect(await longEdge(site, 'hero.webp')).toBe(1600)
         expect(await longEdge(site, 'card.webp')).toBe(800)
         expect(await longEdge(site, 'post.webp')).toBe(1500)
       },
     )
+  })
+
+  test('a render with default options counts as 1200 and 82 wherever it comes from', async () => {
+    const small = '<Image src="hero" alt="" max="600" quality="70" />'
+    const each = '<script type="application/json" data-snz>{"items":[{"name":"hero"}]}</script>'
+    const uses = {
+      forwarded: {
+        'src/components/Card.html': '<div><Image src="{{img}}" alt="" /></div>',
+        'src/pages/index.html': `<h1>Home</h1><Card img="hero" />${small}`,
+      },
+      'forwarded max left out': {
+        'src/components/Card.html': '<div><Image src="hero" alt="" max="{{size}}" /></div>',
+        'src/pages/index.html': `<h1>Home</h1><Card />${small}`,
+      },
+      each: {
+        'src/pages/index.html': `${each}<h1>Home</h1>{#each items as item}<Image src="{{item.name}}" alt="" />{/each}${small}`,
+      },
+      block: {
+        'src/pages/index.html': `<h1>Home</h1><Image src="hero" alt="" {#if missing}max="600"{/if} />${small}`,
+      },
+      markdown: {
+        'src/components/Section.html': '<section id="{{id}}">{{slot}}</section>',
+        'src/templates/post.html': `<h1>{{title}}</h1>${small}{{body}}`,
+        'content/posts/a.md':
+          '---\ntitle: A\ndescription: First post.\ndate: 2026-01-01\n---\n`<!--`\n\n<Image src="hero" alt="" />\n',
+      },
+    } satisfies Record<string, SiteFiles>
+    const encoded = new Map<string, unknown>()
+    for (const [name, files] of Object.entries({ none: {}, ...uses })) {
+      const site = { 'src/images/hero.png': png(RED, 1700, 20), 'src/components/Image.html': IMAGE, ...files }
+      await withSite(site, async (built) => {
+        await built.build()
+        encoded.set(name, await images(built))
+      })
+    }
+    for (const name of Object.keys(uses)) expect(encoded.get(name), name).toEqual(encoded.get('none'))
   })
 
   test('still refuses a forwarded max', async () => {

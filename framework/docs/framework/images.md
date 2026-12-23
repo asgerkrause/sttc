@@ -16,7 +16,7 @@ The `Image` component is compiler-assisted. Build output includes:
 
 No wrapper, placeholder overlay, parallax, gradient, or image CSS ships. Projects control presentation.
 
-`max` caps the long edge and `quality` sets the WebP quality; the defaults are 1200 and 82. The build plans encoding before it composes pages, so it reads both from `<Image>` tags in the shell, pages, components, and content templates. One master is encoded once, with the largest `max` and `quality` found for its name. A value forwarded through a wrapper component, or written on an `<Image>` in Markdown, cannot be planned: the build fails unless a scanned tag already covers it.
+`max` caps the long edge and `quality` sets the WebP quality; the defaults are 1200 and 82. The build plans encoding before it composes pages, so it reads both from `<Image>` tags in the shell, pages, content templates, and the components they use. One master is encoded once, with the largest `max` and `quality` found for its name. A render without them counts as 1200 and 82, also in Markdown. When any `<Image>` takes its `src` from a placeholder and could show any image, the build therefore encodes no image below 1200 and 82. A `max` or `quality` forwarded through a wrapper component, or written on an `<Image>` in Markdown, cannot be planned: the build fails unless a scanned tag already covers it.
 
 Logical names are basenames without extension and must be unique across image source roots. `alt` is required; `alt=""` is valid for decorative images. `responsive="false"` omits srcset.
 
