@@ -2,7 +2,10 @@
 
 This project uses `@byak/sttc`, an HTML-first Bun renderer. Edit `src/` and optional `content/`. Never edit generated `dist/` or put source in `.snz/`.
 
-Use Bun only.
+Use Bun only. Start with `bun run new --help` for read-only examples.
+
+For a marketing site, follow [the brief and launch walkthrough](.agents/skills/snz-marketing/SKILL.md).
+For a focused task, open [components](.agents/skills/snz-component/SKILL.md), [collections](.agents/skills/snz-collection/SKILL.md), [diagnosis](.agents/skills/snz-diagnose/SKILL.md) or [launch](.agents/skills/snz-launch/SKILL.md).
 
 ```bash
 bun run dev
@@ -44,6 +47,8 @@ Use `<SEO title="…" description="…" image="…" />` inside an optional route
 Before composing a page, read the [component catalog](.snz/components-catalog.md) for this project's attributes, slots, and examples. Run `bun run build` to generate it on a fresh site or refresh it after changing a component.
 
 The [component authoring guide](node_modules/@byak/sttc/framework/docs/framework/components.md) ships with the installed renderer. Project workflows live in [.agents/skills/](.agents/skills/). After upgrading STTC, run `bun run skills sync` to refresh its managed skills.
+
+Reuse public facts from `src/site.json` in the shell, authored pages and components, for example `{{site.contact.email}}` when configured. Local data and declared component inputs named `site` take priority.
 
 Declare attrs in the leading comment. Use `{{attr}}`, `{{slot}}`, named slots, `{#if}` / `{:else if}` / `{:else}` (nesting allowed), optional build-time `{#each}`, optional lifecycle `<script>`, optional colocated `<style>`, and optional `@schema` metadata. Attribute values use double quotes; a single-quoted attribute fails the build and names the tag. Behavior required by a component belongs in that component's lifecycle script, not `src/app.ts`. Runtime scripts receive `el` and must return cleanup when they register listeners or active work.
 

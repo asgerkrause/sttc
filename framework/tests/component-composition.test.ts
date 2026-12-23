@@ -36,6 +36,57 @@ const where = (err: BuildError) => `${err.file}:${err.line}`
 const Card = '<article><h3>{{slot:title}}</h3>{{slot}}</article>'
 const Panel = '<div><h2>{{slot:title}}</h2>{{slot}}</div>'
 
+describe('shared site facts', () => {
+  test('one contact edit reaches the shell, nested components and discovery without double escaping', async () => {
+    const config = (email: string) =>
+      JSON.stringify({
+        name: 'North & South',
+        url: 'https://north.example',
+        description: 'Studio & exhibition design.',
+        contact: { email },
+      })
+    await withSite(
+      {
+        'src/site.json': config('hello@north.example'),
+        'src/pages/index.html': '<h1>{{site.name}}</h1><Inquiry />',
+        'src/components/Inquiry.html': '<a href="mailto:{{site.contact.email}}">Contact {{site.name}}</a>',
+        'src/components/Footer.html': '<footer><Inquiry /></footer>',
+      },
+      async (site) => {
+        const file = join(site.dir, 'src/shell.html')
+        const shell = (await Bun.file(file).text()).replace(
+          '</main>',
+          '</main><aside>{{site.description}}</aside><Footer />',
+        )
+        await site.write({ 'src/shell.html': shell })
+        for (const email of ['hello@north.example', 'studio@north.example']) {
+          await site.write({ 'src/site.json': config(email) })
+          await site.build()
+          const html = await site.dist('index.html')
+          expect(html).toContain('<aside>Studio &amp; exhibition design.</aside>')
+          expect(html.split(`href="mailto:${email}">Contact North &amp; South</a>`)).toHaveLength(3)
+          for (const path of ['index.md', 'llms-full.txt', 'site.jsonld']) {
+            const output = await site.dist(path)
+            expect(output).toContain(email)
+            if (email.startsWith('studio')) expect(output).not.toContain('hello@north.example')
+          }
+        }
+      },
+    )
+  })
+
+  test('explicit component data and optional site attributes keep their meaning', async () => {
+    const html = await main(
+      page('<Brand /><Local /><Local site="Local label" /><Loose /><Loose site="Loose label" />', {
+        Brand: '<script type="application/json" data-snz>{"site":{"name":"Brand data"}}</script><b>{{site.name}}</b>',
+        Local: '<!-- @attr site Alternative name. --><p>{#if site}{{site}}{:else}No label{/if}</p>',
+        Loose: '<p>{#if site}{{site}}{:else}None{/if}</p>',
+      }),
+    )
+    expect(html).toBe('<b>Brand data</b><p>No label</p><p>Local label</p><p>None</p><p>Loose label</p>')
+  })
+})
+
 describe('slots', () => {
   test('a nested component keeps the named slots written inside it', async () => {
     const html = await main(

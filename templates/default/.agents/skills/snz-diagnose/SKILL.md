@@ -1,10 +1,10 @@
 ---
 name: snz-diagnose
-description: Use when SANITIZE dev, build, check, doctor, content, media, routing, or optional style compilation fails.
+description: Use when STTC dev, build, check, doctor, content, media, routing, or optional style compilation fails.
 ---
-<!-- @snz-skill snz-diagnose ffe7a5126a99e157fe36cfd9fdb438c21a45eb19b2a1d86b850359e34244b1d4 -->
+<!-- @snz-skill snz-diagnose 1eea85773ba5d992c237f813348930eb049e41b8c4df8073d041d34f0c80bd29 -->
 
-# SANITIZE Diagnose
+# STTC Diagnose
 
 ## Principle
 

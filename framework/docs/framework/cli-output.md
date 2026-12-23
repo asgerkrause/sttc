@@ -1,5 +1,7 @@
 # JSON command output, version 1
 
+`sttc --help`, `sttc help check` and `bun run new --help` print the command guide and exit zero without building or writing. Help takes precedence over `--json` and `--force`. An unsupported option such as `--lauch` fails before a build starts. With `--json`, build, check and doctor report the argument error in the same version 1 format.
+
 `sttc build --json` and `sttc check --json` write exactly one JSON object and a newline to stdout on successful completion or caught failure. Human output remains the default. No global console methods are replaced.
 
 ```json

@@ -1,10 +1,10 @@
 ---
 name: snz-collection
-description: Use when deciding whether SANITIZE content belongs in authored pages, posts, or a custom PagesCMS-backed collection.
+description: Use when deciding whether STTC content belongs in authored pages, posts, or a custom PagesCMS-backed collection.
 ---
-<!-- @snz-skill snz-collection 93f2b5fad3dde56321d44f7fa892f9acdbde13eec5b6697b7e752bded7606e92 -->
+<!-- @snz-skill snz-collection 4a099a022d2d31ba04282a53180425efbd0c21be25c3fdfcd2504fc242988e1d -->
 
-# SANITIZE Collection
+# STTC Collection
 
 ## Principle
 

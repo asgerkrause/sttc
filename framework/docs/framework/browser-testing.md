@@ -21,6 +21,7 @@ Checks cover:
 - Every registered mount function running once per root, first states for late visibility subscribers, and nested page handlers running once.
 - Bundled external `@import` rules rendering like the unbundled source, layer order included.
 - Keyboard disclosure opening, Escape closing and focus return, same-page anchor closing and scrolling.
+- Visible keyboard focus on a native summary and a link inside the open panel, using both project CSS copies with JavaScript off.
 - Direct `/docs/` loading its script and CSS, full-document native link navigation, and the site's missing-page content with HTTP 404.
 - Dev reload recovery when an error document connects after its route has already been repaired.
 - Content and links with JavaScript disabled.

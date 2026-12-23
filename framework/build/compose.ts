@@ -406,6 +406,7 @@ export function createComposer(
     const context: TemplateContext = { ...componentData, ...attrs, slot: slotValue(rest) }
     for (const slot of templateSlotNames(template)) context[`slot:${slot}`] = slotValue(named.get(slot) ?? '')
     const rendered = renderTemplate(signLines(template, sources.push({ file, chain }) - 1), context, {
+      site: schemas.get(name)?.attrs?.site ? undefined : siteConfig,
       allowEach: !!componentData,
       placeholders: true,
       preserveUnknownPlaceholders: true,
@@ -708,7 +709,11 @@ export function createComposer(
       locale: site.locale ?? 'en',
       scroll,
     }
-    let substituted = renderPlaceholders(raw, shellVars, { placeholders: true, preserveUnknownPlaceholders: true })
+    let substituted = renderPlaceholders(raw, shellVars, {
+      site,
+      placeholders: true,
+      preserveUnknownPlaceholders: true,
+    })
     if (scroll === 'native') {
       substituted = substituted
         .replace(/\s+data-scroll=(['"])[^'"]*\1/i, '')

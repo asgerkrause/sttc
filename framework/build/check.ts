@@ -815,8 +815,23 @@ function inspectLaunchPage(page: Page) {
       )
   }
 
+  const ids = new Map<string, number>()
+  let templateDepth = 0
   for (const [index, link] of tokens.entries()) {
-    if (link.kind !== 'open' || link.name.toLowerCase() !== 'a') continue
+    const name = link.name.toLowerCase()
+    if (link.kind === 'close' && name === 'template') templateDepth = Math.max(0, templateDepth - 1)
+    if (link.kind !== 'open' && link.kind !== 'raw') continue
+    const id = templateDepth ? undefined : attrOf(link, 'id')
+    if (id) {
+      const first = ids.get(id)
+      if (first === undefined) ids.set(id, link.index)
+      else
+        warnings.push(
+          `${prettyFileLine(file, html, link.index)}: duplicate id "${id}" (first on line ${lineOf(html, first)})\n  hint: Choose distinct IDs for sections and headings. A heading without an ID gets one from its text.`,
+        )
+    }
+    if (name === 'template' && !link.selfClosing) templateDepth++
+    if (name !== 'a') continue
     const text = linkContent(page, index)?.toLowerCase()
     if (text === undefined) continue
     const aria = attrOf(link, 'aria-label')?.trim()

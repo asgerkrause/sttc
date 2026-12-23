@@ -19,6 +19,8 @@ The skill derives from upstream baseline `04e13db`, which lacks the v3 marker, p
 
 Both copied manifests record AK revision `1831f1b92b45e5d683e9b886cbe157c4188cb2d4` with `dirty: true`. The revision and dirty flag do not reconstruct the exact source snapshot. File hashes identify the copied payload, but reproducing the source also requires its local changes. This is recorded provenance with a limitation, not an immutable source pin. Compare actual source files and project-owned customizations before updating either copy.
 
+The project copies now keep keyboard focus visible on a disclosure summary and its open panel. Both manifests record the updated `crft.css` hash. The original imported file had SHA-256 `80da22a9cc328f2455dc55f070afbaa4122d3c0293387f424e89c9c4a7511b82`. The adoption revision, date and public API remain unchanged. Existing sites own their CSS and can apply the same change independently.
+
 ## Physical package and ownership
 
 Craft is the system name. The physical package retains `crft.css` and `crft-manifest.json` names:
@@ -42,7 +44,7 @@ The manifest uses semantic `contractVersion: 3` and physical `packagingVersion: 
 - `data-theme` accepts `invert`, `tone`, or `accent`; it and `data-accent` change color only. Document CSS `color-scheme` selects light, dark, or OS preference. Theme selectors do not rebind type, spacing, or radius.
 - Every direct `main > section` has a meaningful, nonempty, unique ID, including the 404 page. Sections have no classes. Other IDs need a fragment, relationship, behavior, integration, or stable identity purpose.
 
-Component demos retain a native section wrapper, add a distinct section ID, and avoid duplicate appends. New-route scaffolds and generated index fallbacks retain their existing `<Section>` call without new attributes: a project-owned replacement may not declare `id`. Their section identity remains project-owned rather than introducing a renderer-level component contract in this CSS migration. When authoring a Craft route, supply an ID supported by its component contract and distinct from the generated heading IDs.
+Component demos retain a native section wrapper, add a distinct section ID, and avoid duplicate appends. A new route now supplies a basename-derived section ID when the local `Section` declares a plain `id` input. It keeps the bare `<Section>` call for a missing, restricted or class-backed input. Generated index fallbacks retain their existing call. Keep authored IDs distinct from the generated heading IDs.
 
 Public tokens now describe semantic jobs, including `--canvas`, `--text`, `--border`, `--content-max`, `--bleed-x`, `--gap`, and `--h1-size`. Old abbreviated token names receive no aliases. Type, spacing, and radius foundations and derived recipes resolve at `:root` only. Local final-role sizes and metadata may override on semantic owners. Local spacing values do not recompute inherited scale members. The copied live CSS owns token values; this decision does not duplicate that catalog.
 

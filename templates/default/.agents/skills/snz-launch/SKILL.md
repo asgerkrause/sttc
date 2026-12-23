@@ -1,10 +1,10 @@
 ---
 name: snz-launch
-description: Use when preparing a SANITIZE site for preview, production deployment, or client handoff.
+description: Use when preparing an STTC site for preview, production deployment, or client handoff.
 ---
-<!-- @snz-skill snz-launch 5323166c782c7d9a3dc43447d8d82579240c58c8071676e39b87cda49db378cc -->
+<!-- @snz-skill snz-launch 63528e3dc0823b01f8b828a05122c7ec6483d5ea70a9b03d5dd20233a6792d00 -->
 
-# SANITIZE Launch
+# STTC Launch
 
 ## Principle
 
@@ -16,9 +16,9 @@ A passing build is not launch approval. Production readiness combines determinis
 2. Confirm the production HTTPS URL, locale, site description, OG source, page titles/descriptions, internal links, and intended canonical paths.
 3. Review image alternatives by meaning: informative images need useful alt text; decorative images use `alt=""`.
 4. Unset `SNZ_DEV`. Run `bun run typecheck` and `bun run check --json --launch` on the source being delivered. Require both commands to exit zero and one valid version 1 `check` result with `outcome: "success"`, empty errors and a warnings array. Never use `--skip-build` for handoff.
-   - Review warnings for missing author profiles and stale product paths. Check the same facts in the page, JSON-LD, route JSON, Markdown and applicable feeds.
+   - Review warnings for duplicate IDs, missing author profiles and stale product paths. Check the same facts in the page, JSON-LD, route JSON, Markdown and applicable feeds.
    - Verify draft exclusion, unlisted routes and truthful editorial dates. Leave business claims and crawler policy to the site owner.
-5. Measure Lighthouse against `bun run preview` or the production origin. Do not score `bun run dev` (HMR, no gzip, no cache).
+5. When Lighthouse is available, measure against `bun run preview` or an authorized production origin. Report a skipped measurement. Dev reloads, compression and caching affect the score.
 6. Fix source only and repeat the failing gate. Never patch `dist/`.
 7. Return a report grouped as blockers, warnings, and human-review items. Stop at readiness evidence unless deployment was explicitly requested through an approved deployment workflow.
 

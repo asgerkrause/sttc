@@ -6,7 +6,7 @@ import { syncSkills } from '../build/skills'
 
 const repoRoot = join(import.meta.dir, '..', '..')
 const canonicalRoot = join(repoRoot, 'templates', 'default', '.agents', 'skills')
-const skillNames = ['snz-collection', 'snz-component', 'snz-diagnose', 'snz-launch']
+const skillNames = ['snz-collection', 'snz-component', 'snz-diagnose', 'snz-launch', 'snz-marketing']
 
 async function fixture() {
   const root = await mkdtemp(join(tmpdir(), 'snz-skills-'))
@@ -94,7 +94,15 @@ describe('skill synchronization', () => {
       const result = await syncSkills({ sourceRoot, projectRoot, check: true })
 
       expect(result).toMatchObject({ code: 1, missing: ['snz-component'] })
-      expect(await Bun.file(join(projectRoot, '.agents', 'skills', 'snz-component', 'SKILL.md')).exists()).toBe(false)
+      const installed = Bun.file(join(projectRoot, '.agents', 'skills', 'snz-component', 'SKILL.md'))
+      expect(await installed.exists()).toBe(false)
+
+      await syncSkills({ sourceRoot, projectRoot })
+      const previous = await installed.text()
+      await writeManagedSkill(sourceRoot, '# Component v2\n')
+      const pending = await syncSkills({ sourceRoot, projectRoot, check: true })
+      expect(pending).toMatchObject({ code: 1, outdated: ['snz-component'], updated: [] })
+      expect(await installed.text()).toBe(previous)
     } finally {
       await rm(root, { recursive: true, force: true })
     }
@@ -122,8 +130,8 @@ describe('skill synchronization', () => {
   })
 })
 
-describe('canonical SANITIZE skills', () => {
-  test('ship four valid managed Agent Skills packages', async () => {
+describe('canonical STTC skills', () => {
+  test('ship valid managed Agent Skills packages', async () => {
     expect((await readdir(canonicalRoot)).sort()).toEqual(skillNames)
 
     for (const name of skillNames) {

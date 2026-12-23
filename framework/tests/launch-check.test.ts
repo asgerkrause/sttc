@@ -138,6 +138,24 @@ describe('launch doctor gate', () => {
     expect(short.stderr).toContain('weak meta description')
   })
 
+  test('reports both locations of duplicate IDs at launch, including generated headings', async () => {
+    const dir = await makeProject(`<h1>Home</h1>
+<section id="services"><h2>Services</h2></section>
+<p id="work">Work</p><a id="&#119;ork" href="/">Home</a>
+<!-- <i id="services"></i> -->
+<template><i id="services"></i></template><template><a id="work">Work</a></template>`)
+    const plain = await runCli(dir, 'check', '--json')
+    expect(plain.code).toBe(0)
+    expect(plain.stdout).not.toContain('duplicate id')
+    const result = await runCli(dir, 'check', '--json', '--launch')
+    expect(result.code).toBe(0)
+    const warnings: { message: string }[] = JSON.parse(result.stdout).warnings
+    const duplicates = warnings.filter((item) => item.message.includes('duplicate id'))
+    expect(duplicates).toHaveLength(2)
+    expect(duplicates[0].message).toMatch(/index\.html:\d+: duplicate id "services".*line \d+/)
+    expect(duplicates[1].message).toContain('duplicate id "work"')
+  })
+
   test('reports stale discovery paths while allowing external authors and unlisted pages', async () => {
     const dir = await makeProject('<h1>Home</h1>', {
       product: { path: '/guide/', name: 'Guide', description: 'Field guide.' },

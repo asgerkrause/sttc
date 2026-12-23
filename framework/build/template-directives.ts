@@ -34,6 +34,7 @@ type DirectiveToken =
   | { kind: 'close'; name: 'if' | 'each'; index: number; end: number }
 
 type RenderOptions = {
+  site?: TemplateValue
   placeholders?: boolean
   preserveUnknownPlaceholders?: boolean
   allowEach?: boolean
@@ -90,11 +91,12 @@ function applyFilter(value: TemplateValue, filter: string): TemplateValue {
   })
 }
 
-function getPath(context: TemplateContext, path: string): TemplateValue {
-  if (Object.prototype.hasOwnProperty.call(context, path)) return context[path]
-  const parts = path.split('.')
-  let value: TemplateValue = context[parts[0]!]
-  for (const part of parts.slice(1)) {
+function getPath(context: TemplateContext, path: string, site?: TemplateValue): TemplateValue {
+  if (Object.hasOwn(context, path)) return context[path]
+  const [name, ...parts] = path.split('.')
+  // Only dotted site fields fall back to config. A bare site can be an omitted component input.
+  let value = name === 'site' && parts.length && !Object.hasOwn(context, name) ? site : context[name]
+  for (const part of parts) {
     if (!value || typeof value !== 'object' || Array.isArray(value) || isSafeHtml(value)) return undefined
     value = value[part]
   }
@@ -220,7 +222,7 @@ export function renderPlaceholders(segment: string, context: TemplateContext, op
         hint: 'Use {{name}}, {{item.name}}, {{name | lower}}, or {{name | slug}}. No expressions yet.',
       })
     }
-    const value = getPath(context, path)
+    const value = getPath(context, path, options.site)
     if (value === undefined && options.preserveUnknownPlaceholders) return full
     const rendered = filterMatch ? applyFilter(value, filterMatch[2]!) : value
     return valueToString(rendered)
@@ -293,7 +295,7 @@ export function renderTemplate(template: string, context: TemplateContext, optio
         const ends = [...close.branches, close.token]
         let pickedAt = -1
         heads.forEach((head, b) => {
-          const taken = head.kind === 'else' || isTruthy(getPath(context, validatePath(head.expr)))
+          const taken = head.kind === 'else' || isTruthy(getPath(context, validatePath(head.expr), options.site))
           if (taken && pickedAt === -1) pickedAt = b
         })
         const picked = pickedAt === -1 ? '' : template.slice(heads[pickedAt]!.end, ends[pickedAt]!.index)
@@ -314,7 +316,7 @@ export function renderTemplate(template: string, context: TemplateContext, optio
           throw new BuildError('Unsupported component each branch', {
             hint: '{#each ...} does not support {:else} yet.',
           })
-        const source = getPath(context, token.source)
+        const source = getPath(context, token.source, options.site)
         if (!Array.isArray(source)) {
           throw new BuildError(`Component each source "${token.source}" is not an array`, {
             file: options.file,
