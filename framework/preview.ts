@@ -1,5 +1,6 @@
 import { stat } from 'fs/promises'
-import { extname, join, sep } from 'path'
+import { extname, join } from 'path'
+import { findDistFile, requestPath } from './build/dist-file'
 import { isAssetPath } from './runtime/lib/paths.js'
 
 const root = process.cwd()
@@ -39,11 +40,10 @@ function wantsGzip(req: Request, path: string, type: string | undefined) {
   return type.startsWith('text/') || type.includes('javascript') || type.includes('json') || type === 'image/svg+xml'
 }
 
-async function fileResponse(req: Request, urlPath: string, status = 200) {
-  const abs = join(dist, urlPath)
-  if (!abs.startsWith(dist + sep)) return null
-  const file = Bun.file(abs)
-  if (!(await file.exists())) return null
+async function fileResponse(req: Request, path: string, status = 200) {
+  const found = await findDistFile(dist, path)
+  if (!found) return null
+  const { path: urlPath, file } = found
   const type = typeOf(urlPath) ?? file.type
   const headers = new Headers({ 'Cache-Control': cacheControl(urlPath) })
   if (type) headers.set('Content-Type', type)
@@ -57,15 +57,9 @@ async function fileResponse(req: Request, urlPath: string, status = 200) {
 }
 
 async function handleRequest(req: Request) {
-  const url = new URL(req.url)
-  let path = decodeURIComponent(url.pathname)
-  if (path.endsWith('/')) path = path.slice(0, -1) || '/'
-  const filePath = path === '/' ? '/index.html' : path
-  const candidates = filePath.endsWith('.html') ? [filePath] : [filePath, `${filePath}.html`, `${filePath}/index.html`]
-  for (const candidate of candidates) {
-    const response = await fileResponse(req, candidate)
-    if (response) return response
-  }
+  const path = requestPath(req)
+  const response = await fileResponse(req, path)
+  if (response) return response
   if (isAssetPath(path)) return new Response('Not found', { status: 404 })
   const notFound = await fileResponse(req, '/404/index.html', 404)
   if (notFound) return notFound

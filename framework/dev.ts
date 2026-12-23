@@ -1,7 +1,8 @@
 import { watch } from 'fs'
 import { stat as fsStat } from 'fs/promises'
-import { basename, join, sep } from 'path'
+import { basename, join } from 'path'
 import { spawn } from 'bun'
+import { findDistFile, requestPath } from './build/dist-file'
 import { isAssetPath } from './runtime/lib/paths.js'
 
 const packageRoot = import.meta.dir
@@ -71,7 +72,7 @@ function scheduleBuild() {
 function shouldIgnoreWatch(filename: string | null) {
   if (!filename) return false
   const base = basename(filename)
-  if (base === '.DS_Store' || base === '.gitkeep' || base.startsWith('.')) return true
+  if (base.startsWith('.') && base !== '.pages.yml') return true
   if (base === 'dist' || base.startsWith('dist.__')) return true
   if (base === '__build-error.html') return true
   return false
@@ -141,13 +142,11 @@ await runBuild()
 const server = await startServer()
 
 async function handleRequest(req: Request) {
-  const url = new URL(req.url)
-  let path = decodeURIComponent(url.pathname)
-  if (path.endsWith('/')) path = path.slice(0, -1) || '/'
+  const path = requestPath(req)
 
   // SSE event stream
   if (path === '/__snz/events') {
-    const requestedBuild = url.searchParams.get('build')
+    const requestedBuild = new URL(req.url).searchParams.get('build')
     let client: ReadableStreamDefaultController | undefined
     const stream = new ReadableStream({
       start(controller) {
@@ -178,21 +177,10 @@ async function handleRequest(req: Request) {
   // If the most recent build failed, serve the error banner for all HTML requests.
   const requestedBuild = buildId // Capture before reading files across a possible rebuild.
   const errorPage = Bun.file(join(dist, '__build-error.html'))
-  const wantsHtml = !isAssetPath(path) || path.endsWith('.html') || path === '/'
+  const found = await findDistFile(dist, path)
+  const wantsHtml = found ? found.path.endsWith('.html') : !isAssetPath(path)
   if (wantsHtml && (await errorPage.exists())) return htmlResponse(await errorPage.text(), requestedBuild, 500)
-
-  const filePath = path === '/' ? '/index.html' : path
-
-  const candidates = filePath.endsWith('.html') ? [filePath] : [filePath, `${filePath}.html`, `${filePath}/index.html`]
-  for (const p of candidates) {
-    const abs = join(dist, p)
-    if (!abs.startsWith(dist + sep)) return new Response('Not found', { status: 404 })
-    const f = Bun.file(abs)
-    if (await f.exists()) {
-      if (p.endsWith('.html')) return htmlResponse(await f.text(), requestedBuild)
-      return new Response(f)
-    }
-  }
+  if (found) return wantsHtml ? htmlResponse(await found.file.text(), requestedBuild) : new Response(found.file)
 
   if (isAssetPath(path)) return new Response('Not found', { status: 404 })
 
