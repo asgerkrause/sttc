@@ -7,6 +7,7 @@ import { createComposer } from '../build/compose'
 import { extractRouteStyleBlocks } from '../build/extract-css'
 import { extractRouteTopScripts } from '../build/extract-js'
 import { extractTemplateData } from '../build/template-data'
+import { withSite } from './site'
 
 const frameworkRoot = join(import.meta.dir, '..')
 const repoRoot = join(import.meta.dir, '..', '..')
@@ -60,7 +61,7 @@ describe('collection scaffold', () => {
         route: 'work/{slug}',
         required: ['title'],
       })
-      expect(template).toContain('<SEO title="{{title}}" description="{{description}}" path="/work/{{basename}}/" />')
+      expect(template).toContain('<SEO title="{{title}}" description="{{description}}" />')
       expect(template).toContain('{{body}}')
       expect(pages).toContain('name: projects')
       expect(result.stdout).toContain('Collection scaffold ready.')
@@ -345,6 +346,31 @@ describe('authoring scaffold', () => {
     }
   })
 
+  test('lets scaffolds follow collection route and slug changes without editing SEO', async () => {
+    await withSite({ 'src/components/Section.html': '<section>{{slot}}</section>' }, async (site) => {
+      expect((await runScaffold(['cms'], site.dir)).code).toBe(0)
+      expect((await runScaffold(['collection', 'projects'], site.dir)).code).toBe(0)
+      await site.write({
+        'content/collections.json': JSON.stringify({
+          collections: [
+            { name: 'posts', route: 'journal/{slug}' },
+            { name: 'projects', path: 'content/projects', route: 'work/{slug}', template: 'project.html' },
+          ],
+        }),
+        'content/posts/story.md': '---\ntitle: Story\ndescription: A story.\ndate: 2026-01-15\n---\n\nBody.',
+        'content/projects/file.md': '---\ntitle: Case\nslug: study\ndescription: A case.\n---\n\nBody.',
+      })
+      await site.build()
+      for (const route of ['journal/story', 'work/study']) {
+        expect(await site.dist(`${route}/index.html`)).toContain(
+          `rel="canonical" href="https://fixture.test/${route}/"`,
+        )
+        expect(await site.dist('sitemap.xml')).toContain(`https://fixture.test/${route}/`)
+      }
+      expect(await site.dist('feed.xml')).toContain('https://fixture.test/journal/story/')
+    })
+  })
+
   test('cms scaffold remains opt-in', async () => {
     const dir = await tempProject()
     try {
@@ -353,7 +379,9 @@ describe('authoring scaffold', () => {
       expect(cms.code).toBe(0)
       expect(cms.stdout).toContain('CMS scaffold ready')
       expect(post.code).toBe(0)
-      expect(await readFile(join(dir, 'src', 'templates', 'post.html'), 'utf8')).toContain('/insights/{{basename}}/')
+      expect(await readFile(join(dir, 'src', 'templates', 'post.html'), 'utf8')).toContain(
+        '<SEO title="{{title}}" description="{{description}}" />',
+      )
       expect(await readFile(join(dir, 'content', 'posts', 'smoke-post.md'), 'utf8')).toContain('title: Smoke Post')
     } finally {
       await rm(dir, { recursive: true, force: true })

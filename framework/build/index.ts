@@ -357,18 +357,13 @@ function withDistDir(context: BuildContext, distDir: string): BuildContext {
 
 async function publishStagedDist(context: BuildContext, stageDir: string) {
   const backupDir = backupDistDir(context)
-  let backedUp = false
+  const backedUp = await exists(context.distDir)
+  if (backedUp) await rename(context.distDir, backupDir)
   try {
-    await rm(backupDir, { recursive: true, force: true })
-    if (await exists(context.distDir)) {
-      await rename(context.distDir, backupDir)
-      backedUp = true
-    }
     await rename(stageDir, context.distDir)
     return backupDir
   } catch (err) {
-    await rm(context.distDir, { recursive: true, force: true }).catch(() => {})
-    if (backedUp) await rename(backupDir, context.distDir).catch(() => {})
+    if (backedUp) await rename(backupDir, context.distDir)
     throw err
   }
 }
@@ -415,19 +410,23 @@ export async function build(options: BuildOptions = {}): Promise<BuildResult> {
     const linkSources = new Map<string, BuildErrorFrame | null>()
     result = await buildInto(stageContext, logger, linkSources)
     result.timings.lock = lockMs
+    // A dev request can arrive during validation. Never serve a build that may still fail checks.
     let t = performance.now()
-    backupDir = await publishStagedDist(context, stageDir)
-    result.timings.publish = Math.round(performance.now() - t)
-    t = performance.now()
     const report = await runChecks({
-      context,
+      context: stageContext,
       allowBrokenLinks: context.flags.allowBrokenLinks,
       launch: context.flags.launch,
       validatedBuildInputs: true,
       linkSources,
     })
+    const publicPath = (message: string) => message.replaceAll(stageDir, () => context.distDir)
+    report.errors = report.errors.map(publicPath)
+    report.warnings = report.warnings.map(publicPath)
     await failOnReport(report, logger)
     result.timings.check = Math.round(performance.now() - t)
+    t = performance.now()
+    backupDir = await publishStagedDist(context, stageDir)
+    result.timings.publish = Math.round(performance.now() - t)
     result.totalMs = Math.round(performance.now() - totalStarted)
     if (process.argv.includes('--profile')) {
       logger.log(
@@ -438,13 +437,14 @@ export async function build(options: BuildOptions = {}): Promise<BuildResult> {
     } else {
       logger.log(`built ${result.routes.length} routes in ${result.totalMs}ms`)
     }
+    // Delete only on success. A failed restore must leave the backup intact.
+    await rm(backupDir, { recursive: true, force: true }).catch(() => {})
     return result
   } catch (err) {
     if (backupDir) await restorePublishedDist(context, backupDir)
     throw err
   } finally {
     await rm(stageDir, { recursive: true, force: true }).catch(() => {})
-    if (backupDir) await rm(backupDir, { recursive: true, force: true }).catch(() => {})
     await releaseBuildLock()
   }
 }

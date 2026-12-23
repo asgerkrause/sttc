@@ -385,9 +385,12 @@ exit $code
     expect(dev.count(`[close] ${photos};`)).toBe(1)
 
     await writeFile(join(dir, '.pages.yml'), 'media:\n  input: ../outside\n')
-    await waitFor(async () => (await text(home)).body.includes('Invalid PagesCMS media.input'))
+    // An in-flight build can report the bad config before the watcher has rescanned it.
+    await waitFor(
+      async () =>
+        dev.count(`[close] ${photos};`) === 2 && (await text(home)).body.includes('Invalid PagesCMS media.input'),
+    )
     expect(await status('two')).toBe(200)
-    expect(dev.count(`[close] ${photos};`)).toBe(2)
     await writeFile(join(dir, '.pages.yml'), config)
     await waitFor(async () => dev.count(`[watch] ${photos};`) === 3 && (await text(home)).response.status === 200)
 

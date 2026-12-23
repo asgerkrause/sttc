@@ -24,6 +24,8 @@ To change the posts route, declare `posts` in `content/collections.json`; `route
 }
 ```
 
+New post and collection templates let the renderer derive the canonical URL from the route and slug. When moving a collection that uses an older template, remove the fixed `path` attribute from its `<SEO />` directive. Explicit paths must match the route.
+
 The generated index and tag pages use renderer markup unless the project supplies `src/templates/posts-index.html` or `src/templates/tags.html`. `posts-index.html` receives `title`, `path`, `items` (a rendered link list), and `posts` (front matter plus `slug`, `path`, and `tags`) for `{#each}`; `tags.html` receives `tag` in place of `title`. `{{tagsHtml}}` renders a tag as a plain link when its page exists, and as text when it does not. A tag that only drafts, unlisted posts, or custom records use gets no generated page. The `/tags/` index has no template override.
 
 `date` takes `YYYY-MM-DD`, an ISO date with a time and offset, or another date JavaScript can parse. A date without a time zone is UTC, on every build machine. The modified date is the first valid value of `dateModified`, `modified`, and `updated`. Sitemap `lastmod`, the route manifest, `article:modified_time`, and `BlogPosting` all use it. Without one, `lastmod` falls back to `date`. The build never reads file modification time.

@@ -216,7 +216,7 @@ Editors add files here via [Pages CMS](https://pagescms.org/). Paths match \`.pa
 
 ## Collections
 
-| Folder | CMS label | Live URL |
+| Folder | CMS label | Default URL |
 | ------ | --------- | -------- |
 | \`content/posts/\` | Insights | \`/insights/{slug}/\` |
 
@@ -232,7 +232,7 @@ Run \`bun run new collection projects --route work/{slug} --template project\` t
 `
 
 const postTemplate = `<head>
-  <SEO title="{{title}}" description="{{description}}" path="/insights/{{basename}}/" />
+  <SEO title="{{title}}" description="{{description}}" />
 </head>
 <article>
   <header>
@@ -244,9 +244,9 @@ const postTemplate = `<head>
 </article>
 `
 
-function collectionTemplate(collectionName: string, route: string) {
+function collectionTemplate(collectionName: string) {
   return `<head>
-  <SEO title="{{title}}" description="{{description}}" path="/${route.replace('{slug}', '{{basename}}')}/" />
+  <SEO title="{{title}}" description="{{description}}" />
 </head>
 <article data-collection="${collectionName}">
   <h1>{{title}}</h1>
@@ -469,7 +469,7 @@ Write here.
   await mkdir(join(root, 'content', requiredName), { recursive: true })
   if (!(await exists(join(root, 'content', requiredName, '.gitkeep'))))
     await writeFile(join(root, 'content', requiredName, '.gitkeep'), '')
-  await writeIfMissing(templatePath, collectionTemplate(requiredName, route))
+  await writeIfMissing(templatePath, collectionTemplate(requiredName))
   await upsertPagesCollection(requiredName, label)
 
   console.log('\nCollection scaffold ready.')

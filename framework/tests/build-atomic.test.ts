@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, test } from 'bun:test'
+import { existsSync } from 'fs'
 import { mkdir, mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from 'fs/promises'
 import { join } from 'path'
 import { tmpdir } from 'os'
+import { build } from '../build/index'
 
 const tempDirs: string[] = []
 const packageRoot = join(import.meta.dir, '..')
@@ -67,13 +69,16 @@ async function distSwapTemps(dir: string) {
   return (await readdir(dir)).filter((entry) => entry.startsWith('dist.__next-') || entry.startsWith('dist.__prev-'))
 }
 
-async function runBuild(dir: string, flags: string[] = []) {
-  const proc = Bun.spawn(['bun', join(packageRoot, 'build', 'index.ts'), ...flags], {
-    cwd: dir,
-    stdout: 'pipe',
-    stderr: 'pipe',
-    env: process.env,
-  })
+async function runBuild(dir: string, flags: string[] = [], preload?: string) {
+  const proc = Bun.spawn(
+    [process.execPath, ...(preload ? ['--preload', preload] : []), join(packageRoot, 'build', 'index.ts'), ...flags],
+    {
+      cwd: dir,
+      stdout: 'pipe',
+      stderr: 'pipe',
+      env: process.env,
+    },
+  )
   const [stdout, stderr, code] = await Promise.all([
     new Response(proc.stdout).text(),
     new Response(proc.stderr).text(),
@@ -94,7 +99,42 @@ describe('atomic dist build', () => {
     expect(await distSwapTemps(dir)).toEqual([])
   })
 
-  test('restores previous dist when strict check fails after swap', async () => {
+  test('keeps unchecked pages out of the live directory even during validation', async () => {
+    const dir = await makeProject({ body: '<a href="/missing/">Missing</a>' })
+    await writeFile(join(dir, '.pages.yml'), 'media:\n  input: src/images\n')
+    const visible: boolean[] = []
+    const logger = {
+      log: () => {},
+      warn(message: string) {
+        if (message.includes('media.output missing')) visible.push(existsSync(join(dir, 'dist', 'index.html')))
+      },
+    }
+    await expect(build({ rootDir: dir, logger })).rejects.toThrow('dist/index.html: broken route /missing/')
+    expect(visible).toEqual([false])
+  })
+
+  for (const step of ['backup', 'publish']) {
+    test(`keeps previous dist when the ${step} rename fails`, async () => {
+      const dir = await makeProject()
+      const probe = join(dir, 'rename.cjs')
+      await writeFile(
+        probe,
+        `const fs = require('fs/promises')
+const rename = fs.rename
+fs.rename = (from, to) => {
+  if (${step === 'backup' ? "to.includes('dist.__prev-')" : "from.includes('dist.__next-')"}) throw Error('rename failed')
+  return rename(from, to)
+}`,
+      )
+      const result = await runBuild(dir, ['--json'], probe)
+      expect(result.code).toBe(1)
+      expect(result.stdout).toContain('rename failed')
+      expect(await readFile(join(dir, 'dist', 'keep.txt'), 'utf8')).toBe('old dist')
+      expect(await distSwapTemps(dir)).toEqual([])
+    })
+  }
+
+  test('keeps previous dist on strict check failure', async () => {
     const dir = await makeProject({ body: '<h1>Home body</h1><a href="/missing/">Missing</a>' })
 
     const result = await runBuild(dir)
