@@ -40,11 +40,17 @@ Supported directives:
 
 An unknown `@tag` or a malformed `@attr` line fails the build with the component file and line. When a schema exists, unknown attributes fail except for renderer-owned global attributes such as `track`.
 
+Attribute names may contain hyphens. `@attr aria-label Name.` renders with `{{aria-label}}`, and works in conditions and filters.
+
 Every component can read `{{siteName}}` and `{{currentYear}}`. Set `SOURCE_DATE_EPOCH` to Unix seconds when reproducible timestamps and year output are required.
 
 ## Placeholders and escaping
 
-Attribute values are HTML attribute text: `title="Tom &amp; Jerry"` decodes once when the tag is parsed, and every `{{placeholder}}` escapes once when it renders. The output is `Tom &amp; Jerry` whether or not the component carries a data block. Slots and `Image` markup are inserted raw. Page titles follow the same rule: `<SEO title="Terms &amp; Conditions" />` yields `<title>Terms &amp; Conditions</title>` and `Terms & Conditions` in JSON-LD and `llms.txt`.
+Attribute values are HTML attribute text: `title="Tom &amp; Jerry"` decodes once when the tag is parsed, and every `{{placeholder}}` escapes once when it renders. The output is `Tom &amp; Jerry` whether or not the component carries a data block. Slots and `Image` markup are inserted raw. Slot text stays exactly as written, so a code sample passes through a component unchanged. JSON data is always escaped, whatever its shape. Page titles follow the same rule: `<SEO title="Terms &amp; Conditions" />` yields `<title>Terms &amp; Conditions</title>` and `Terms & Conditions` in JSON-LD and `llms.txt`.
+
+Spaces inside the braces do not matter in a component file: `{{ title }}` equals `{{title}}`. Pages, content templates, and the shell fill `{{ title }}` too when the name has a value. With no value it stays in the output as written there, and `check` does not report it; use `{{title}}` when a missing value must fail.
+
+An optional attribute with no value drops the HTML attribute that holds its placeholder. `class` and `style` keep their other parts. In a content template, an unset field written as `{{name}}` does the same inside a component's children.
 
 ## Slots and conditions
 
@@ -69,9 +75,9 @@ Conditions test an attribute, a slot, or a dotted data path for a non-empty valu
 {/if}
 ```
 
-A named slot's body may contain other components and their slots; the close tag matches by depth, so `<slot name="title"><Badge><slot name="label">LBL</slot></Badge></slot>` nests correctly. A `<slot>` tag left in the output fails the build.
+A named slot's body may contain other components and their slots; the close tag matches by depth, so `<slot name="title"><Badge><slot name="label">LBL</slot></Badge></slot>` nests correctly. A `<slot>` belongs to the closest component around it, so a parent never takes a slot written inside a nested component. A component can pass `{{slot}}` on to another component; named slots inside it then reach that component. A `<slot>` tag left in the output fails the build.
 
-Blocks nest: `{#if}` inside `{#each}` and `{#each}` inside `{#if}` both render per item. Expressions are unsupported.
+Blocks nest: `{#if}` inside `{#each}` and `{#each}` inside `{#if}` both render per item. Expressions are unsupported. Any `{:else...}` other than `{:else}` and `{:else if name}` fails the build.
 
 ## Build-time JSON
 
@@ -107,7 +113,7 @@ return () => el.removeEventListener('click', click)
 </script>
 ```
 
-The page runtime mounts lifecycle components once per document, on `DOMContentLoaded`. A scripted root is marked `data-snz-component="Name"`. Mounted state stays in memory, not in the DOM. Use `snz.onActive` or `snz.onVisible` for timers, animation frames, autoplay media, and scroll work. A syntax error in a component or shell `<script>` fails the build with that file named. See [Runtime](./runtime.md).
+The page runtime mounts lifecycle components once per document, on `DOMContentLoaded`. A scripted root is marked `data-snz-component="Name"`. The root is the first element of the rendered component; comments before it are skipped. When the root is itself a scripted component, both names are listed, inner first: `data-snz-component="Inner Outer"`. Mounted state stays in memory, not in the DOM. Use `snz.onActive` or `snz.onVisible` for timers, animation frames, autoplay media, and scroll work. A syntax error in a component or shell `<script>` fails the build with that file named. See [Runtime](./runtime.md).
 
 ## Component CSS
 
@@ -142,7 +148,7 @@ Craft `.s` handles vertical flow only. Header rows, wrapping, and alignment use 
 
 `Image` is compiler-assisted. Its template must render `{{imgMain}}` exactly once as element content. Image source names omit paths and extensions. Encode controls must be statically visible on a direct Image invocation; STTC fails instead of silently ignoring forwarded `max` or `quality` values. See [Images](./images.md).
 
-The renderer owns `<SEO />`. `src/components/SEO.html` is invalid, and `<SEO />` is valid only inside a route's leading `<head>` wrapper. See [SEO, AEO, and GEO](./seo-aeo-geo.md).
+The renderer owns `<SEO />`. `src/components/SEO.html` is invalid, and `<SEO />` is valid only inside a route's leading `<head>` wrapper. Other components in that wrapper fail the build. See [SEO, AEO, and GEO](./seo-aeo-geo.md).
 
 ## Generated catalog
 
@@ -156,4 +162,6 @@ The catalog is generated state and must not be edited by hand.
 
 ## Errors
 
-Builds fail for unknown or incorrectly cased components, malformed attribute lists, invalid attributes, missing required values, malformed blocks, unresolved placeholders, invalid contract comments, component cycles, and invalid Image bridges. Errors name the component file and the page that invoked it; nested failures include their source stack.
+Builds fail for unknown or incorrectly cased components, malformed attribute lists, invalid attributes, missing required values, malformed blocks, unresolved placeholders, invalid contract comments, component cycles, and invalid Image bridges. Errors name the file and line where the failing tag was written; nested failures include their source stack.
+
+A component may render itself when a condition ends the recursion. A component that still comes back inside itself 100 levels deep fails the build, and the error names the cycle. A page may hold any number of components.

@@ -1,6 +1,8 @@
 // Loud, structured build errors. All build-time throws go through BuildError so
 // dev.ts can render them as an in-page banner instead of a console log.
 
+import { dropLines } from './marks'
+
 export type BuildErrorFrame = {
   file?: string
   line?: number
@@ -27,11 +29,11 @@ export class BuildError extends Error {
   frames: BuildErrorFrame[]
 
   constructor(message: string, ctx: BuildErrorContext = {}) {
-    super(message, { cause: ctx.cause })
+    super(dropLines(message), { cause: ctx.cause })
     this.name = 'BuildError'
     this.file = ctx.file
     this.line = ctx.line
-    this.hint = ctx.hint
+    this.hint = ctx.hint && dropLines(ctx.hint)
     this.frames = ctx.frames ? [...ctx.frames] : []
   }
 
