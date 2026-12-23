@@ -6,7 +6,7 @@
 - Keep `$` sequences such as `$$` and `US$"` unchanged in page text, titles, and JSON-LD. They could insert other parts of the page or fail the build.
 - Accept attributes, line breaks, and comments in the shell's empty `<main>`. These published every page without its content. A shell with no empty `<main>` now fails the build.
 - Leave HTML comments, scripts, and styles alone: components, headings, and images inside them no longer expand, take ids, or fail the build, and a script inside a heading no longer adds its code to the heading's id.
-- Fail on a component tag whose attribute quote never closes, instead of publishing the raw tag. Text such as `title="List<String, Number>"` is not a component and no longer fails.
+- Fail on a component tag whose attribute quote never closes, instead of publishing the raw tag. Text such as `title="List<String, Number>"` is not a component and no longer fails. Inside `<textarea>`, `<iframe>`, and the page `<title>`, a component attribute that holds the element's own close tag must now write it as `&lt;/textarea&gt;`.
 - Read a heading's id only from its `id` attribute, not from similar text in another attribute.
 - Markdown: escape code, URLs, alt text, and titles once, render link and image titles, allow images and code inside links, keep emphasis out of code and URLs, and start a link at its own `[`.
 - Keep `style` attributes whole when a value contains an entity or `url(...)` with a semicolon.

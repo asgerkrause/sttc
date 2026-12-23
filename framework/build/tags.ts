@@ -15,11 +15,14 @@ const HTML_TOKEN_RE = new RegExp(
 const COMPONENT_TAG = `<(/?)([A-Z][^\\s/<>]*)(?=[\\s/>])(${ATTRS})>|<([A-Z][A-Za-z0-9]*)`
 const COMPONENT_TAG_RE = new RegExp(COMPONENT_TAG, 'g')
 const COMPONENT_HERE_RE = new RegExp(COMPONENT_TAG, 'y')
+const INERT_OR_COMPONENT_RE = new RegExp(`${COMMENT}|<(script|style)(?=[\\s/>])${ATTRS}>|(<)/?[A-Z]`, 'g')
 // <Script> and <TextArea> are component names, not the HTML elements.
 const RAW_NAME_RE = /^(?!Script$|Style$)(?i:script|style)$/
 const TEXT_NAME_RE = /^(?![A-Z]\w*[a-z])(?i:textarea|iframe|xmp|noembed|noframes)$/
 const ATTR_RE = /([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>][^\s>]*)))?/g
 
+// A single quote, the rest of a tag, and more markup.
+const VALUE_END_RE = /'(?:\s+[\w-]+(?:=[^\s>"']*)?)*\s*\/?>[^<]*</
 const ATTR_LIST_RE = /^(?:\s+[\w-]+(?:="[^"]*"|='[^']*')?)*\s+[\w-]+=/
 const STRICT_ATTRS_RE = /^(?:\s+[\w-]+(?:="[^"]*")?)*\s*$/
 const ATTR_PAIR_RE = /([\w-]+)(?:="([^"]*)")?/g
@@ -57,7 +60,10 @@ export function* htmlTokens(html: string, from = 0): Generator<HtmlToken> {
     if (!m) return
     pos = m.index + m[0].length
     if (m[0] === '<![CDATA[') {
-      pos = yield* textComponents(html, pos, '<![cdata[', (at) => html.indexOf(']]>', at))
+      const end = html.indexOf(']]>', pos)
+      if (end < 0) continue
+      yield* componentTags(html.slice(0, end), pos, end)
+      pos = end
       continue
     }
     let token = tagToken(m)
@@ -88,14 +94,17 @@ export function* htmlTokens(html: string, from = 0): Generator<HtmlToken> {
     // Only the page's own <title> is text. An SVG's holds markup, and outside <head> there is no other.
     const textOnly = TEXT_NAME_RE.test(token.name) || (inHead && !svgDepth && token.name === 'title')
     const close =
-      token.kind === 'open' && !token.selfClosing && (raw || textOnly) ? closeTag(html, name, pos, unclosed) : null
+      token.kind === 'open' && !token.selfClosing && (raw || textOnly)
+        ? closeTag(html, name, pos, unclosed, svgDepth > 0)
+        : null
     if (raw && close) {
       pos = close.index + close[0].length
       yield { ...token, kind: 'raw', body: html.slice(token.end, close.index), end: pos }
     } else yield token
     yield* inner
     if (textOnly && close) {
-      pos = yield* textComponents(html, pos, `<${name}`, (at) => closeTag(html, name, at, unclosed)?.index ?? -1)
+      yield* componentTags(html.slice(0, close.index), pos, close.index)
+      pos = close.index
     }
   }
 }
@@ -128,8 +137,9 @@ function readTag(html: string, from: number, unclosed: Set<string>, inner: HtmlT
     if (limit < 0) limit = html.length
     let token = componentHere(html, m.index)
     // A single-quoted value may hold `title="It's"`, but a missing quote must not swallow the end of the tag.
-    if (token && quote === "'" && /'\s*\/?>/.test(html.slice(limit, token.end))) {
-      token = componentHere(html.slice(0, limit), m.index)
+    if (token && quote === "'" && token.end > limit) {
+      const missing = html.indexOf(quote, token.end) < 0 || VALUE_END_RE.test(html.slice(limit, token.end))
+      if (missing) token = componentHere(html.slice(0, limit), m.index)
     }
     if (!token || !isComponent(html, token, limit)) continue
     const pair = token.kind === 'open' && !token.selfClosing ? throughClose(html, token, unclosed) : []
@@ -152,38 +162,21 @@ function throughClose(html: string, open: HtmlToken, unclosed: Set<string>) {
   const tags: HtmlToken[] = []
   if (unclosed.has(open.name)) return tags
   let depth = 1
-  for (const tag of componentTags(html, open.end, html.length)) {
-    tags.push(tag)
-    if (tag.name === open.name && !tag.selfClosing) depth += tag.kind === 'close' ? -1 : 1
-    if (depth === 0) return tags
+  INERT_OR_COMPONENT_RE.lastIndex = open.end
+  for (let m = INERT_OR_COMPONENT_RE.exec(html); m; m = INERT_OR_COMPONENT_RE.exec(html)) {
+    let pos = m.index + m[0].length
+    if (m[1]) pos = closeTag(html, m[1].toLowerCase(), pos, unclosed)?.index ?? pos
+    const tag = m[2] ? componentHere(html, m.index) : null
+    if (tag && isComponent(html, tag, html.length)) {
+      tags.push(tag)
+      if (tag.name === open.name && !tag.selfClosing) depth += tag.kind === 'close' ? -1 : 1
+      if (depth === 0) return tags
+      pos = tag.end
+    }
+    INERT_OR_COMPONENT_RE.lastIndex = pos
   }
   unclosed.add(open.name)
   return []
-}
-
-/** The components in text that ends at `findEnd` and began with `open`. Returns where it ends. */
-function* textComponents(html: string, from: number, open: string, findEnd: (at: number) => number) {
-  let pos = from
-  let end = findEnd(pos)
-  if (end < 0) return from
-  for (let tag = firstComponent(html, pos, end); tag; tag = firstComponent(html, pos, end)) {
-    if (tag.end > end) {
-      // An attribute may hold the end of the text, `title="</textarea>"`, but a missing quote must not swallow it.
-      const next = findEnd(tag.end)
-      if (next < 0 || html.slice(tag.end, next).toLowerCase().includes(open)) {
-        yield* componentTags(html.slice(0, end), tag.index, end)
-        return end
-      }
-      end = next
-    }
-    yield tag
-    pos = tag.end
-  }
-  return end
-}
-
-function firstComponent(html: string, from: number, to: number) {
-  for (const tag of componentTags(html, from, to)) return tag
 }
 
 /** Component tags that start between `from` and `to`; they may end after `to`. */
@@ -230,14 +223,50 @@ function endsInSlash(attrs: string) {
   return last?.[4] === undefined || last.index + last[0].length < attrs.length
 }
 
-/** Remembers names with no close tag left, so many unclosed tags do not each scan to the end. */
-function closeTag(html: string, name: string, from: number, unclosed: Set<string>) {
+/**
+ * The close tag of a text element, as a browser finds it. `unclosed` remembers names with no close tag left, so many
+ * unclosed tags do not each scan to the end.
+ */
+function closeTag(html: string, name: string, from: number, unclosed: Set<string>, inSvg = false) {
   if (unclosed.has(name)) return null
+  if (inSvg || name === 'script') {
+    const close = inSvg ? svgClose(html, name, from) : scriptClose(html, from, unclosed)
+    if (close) return close
+  }
   const re = new RegExp(`</${name}(?=[\\s/>])[^>]*>`, 'gi')
   re.lastIndex = from
   const close = re.exec(html)
   if (!close) unclosed.add(name)
   return close
+}
+
+/** In an SVG, a close tag inside CDATA or a comment does not count. */
+function svgClose(html: string, name: string, from: number) {
+  const re = new RegExp(`${COMMENT}|<!\\[CDATA\\[[\\s\\S]*?\\]\\]>|</${name}(?=[\\s/>])[^>]*>`, 'gi')
+  re.lastIndex = from
+  for (let m = re.exec(html); m; m = re.exec(html)) if (m[0].startsWith('</')) return m
+  return null
+}
+
+/** In a script, a `<script>` after `<!--` takes the next close tag with it, until `-->`. */
+function scriptClose(html: string, from: number, unclosed: Set<string>) {
+  if (unclosed.has('<!--')) return null
+  const re = /<!--|-->|<script(?=[\s/>])|<\/script(?=[\s/>])[^>]*>/gi
+  let comment = false
+  let nested = false
+  re.lastIndex = from
+  for (let m = re.exec(html); m; m = re.exec(html)) {
+    if (m[0] === '-->') comment = nested = false
+    else if (m[0] === '<!--') {
+      comment = true
+      // `<!-->` is already closed.
+      re.lastIndex = m.index + 2
+    } else if (!m[0].startsWith('</')) nested = comment
+    else if (nested) nested = false
+    else return m
+  }
+  unclosed.add('<!--')
+  return null
 }
 
 /** Source text of one attribute, entities not decoded. A bare attribute is `''`; a missing one is undefined. */

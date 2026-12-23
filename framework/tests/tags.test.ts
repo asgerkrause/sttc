@@ -93,7 +93,11 @@ describe('component tag parser', () => {
       `<textarea data-a='<b>' data-b="<Card title="y" /> > " data-c="<Card />"> <!-- </textarea>`,
       `<iframe srcdoc='<Card title="It's here" />'>Map<K, V></iframe><Card />`,
       `<script data-q="<Card q="?q='90s" />">"<Gone />"</script><Card />`,
-      '<textarea><Card title="</textarea>" /><!-- <Card /></textarea>',
+      `<iframe srcdoc='<Card><!-- </Card> --><style><Card></style>a</Card>'>Map<K, V></iframe><Card />`,
+      '<svg><script><![CDATA["</script><Gone />"]]></script><Card /></svg><Card />',
+      '<svg><style><!-- </style><Gone /> --></style><Card /></svg><Card />',
+      '<script>"<!--" + "<script></script><Gone />"</script><Card /><Card />',
+      '<script>"<!-->" + "<script>"</script><Card /><Card />',
       '<textarea <Card />>Map<K, V><!-- </textarea><Card />',
       '<textarea data-base=/docs/<Card />/>Map<K, V><!-- </textarea><Card />',
       '<script data-base=/docs/<Card />/>"<Gone />"</script><Card />',
@@ -131,6 +135,12 @@ describe('component tag parser', () => {
     expect(() => nextComponent('<textarea><Card title="bad /></textarea><p title="x">y</p>')).toThrow(
       '<Card /> has malformed attributes',
     )
+    for (const html of [
+      `<iframe srcdoc='<Card title="bad />' loading=lazy hidden></iframe><p>Type " /> here</p>`,
+      '<textarea><Card title="bad /></textarea><textarea>Type " /> here</textarea>',
+    ]) {
+      expect(() => nextComponent(html)).toThrow('<Card /> has malformed attributes')
+    }
     expect(() => nextComponent('<textarea><Card title="bad /></textarea><p>Type " /> here</p>')).toThrow(
       '<Card /> has malformed attributes',
     )
