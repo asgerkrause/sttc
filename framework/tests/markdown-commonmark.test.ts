@@ -23,6 +23,19 @@ describe('code in markdown', () => {
     expect(render('```\nopen\n\nstill')).toBe('<pre><code>open\n\nstill</code></pre>')
   })
 
+  test('a fence indented 4 or more spaces is text, and the rest of the post still renders', () => {
+    const rest = '<h2 id="next">Next</h2>\n<p>More <strong>text</strong>.</p>'
+    for (const indent of ['    ', '\t', '      '])
+      expect(render(`Run:\n\n${indent}\`\`\`sh\n${indent}bun i\n${indent}\`\`\`\n\n## Next\n\nMore **text**.`)).toMatch(
+        new RegExp(`^<p>Run:</p>\\n<p><code>sh\\s+bun i\\s+</code></p>\\n${rest.replace('.</p>', '\\.</p>')}$`),
+      )
+    expect(render('- a\n\n      ```js\n      x\n      ```\n\n  **b**\n- c')).toEndWith(
+      '<p><strong>b</strong></p></li><li><p>c</p></li></ul>',
+    )
+    // A fence of a nested list still ends the outer item's text.
+    expect(render('- a\n  - b\n    - c\n      ```\n      x\nend')).toEndWith('</li></ul>\n<p>end</p>')
+  })
+
   test('code and comparisons are not scanned for unsafe HTML or URLs', () => {
     expect(render('Stop when x < input holds.')).toBe('<p>Stop when x &lt; input holds.</p>')
     expect(render('```html\n<form action="/x"></form>\n<style>a{}</style>\n```')).toContain('&lt;form action')
@@ -58,6 +71,15 @@ describe('inline markdown', () => {
   test('URLs keep balanced parentheses', () => {
     expect(render('[w](https://en.wikipedia.org/wiki/Foo_(bar)) ![p](/p(2).jpg "t")')).toBe(
       '<p><a href="https://en.wikipedia.org/wiki/Foo_(bar)">w</a> <img src="/p(2).jpg" alt="p" title="t" loading="lazy"></p>',
+    )
+  })
+
+  test('a bracket closes the nearest one still open', () => {
+    expect(render('[a [b] *c*](/d) [e [f](/g) h](/i)')).toBe(
+      '<p><a href="/d">a [b] <em>c</em></a> [e <a href="/g">f</a> h](/i)</p>',
+    )
+    expect(render('[a](/b\\)c "say \\"hi\\"") ![`x` \\*](/d)')).toBe(
+      '<p><a href="/b)c" title="say &quot;hi&quot;">a</a> <img src="/d" alt="`x` *" loading="lazy"></p>',
     )
   })
 
@@ -129,6 +151,11 @@ describe('components in markdown', () => {
     ['<img src="x" onerror="alert(1)">', 'onerror'],
     ['<img src=x OnError=alert(1)>', 'onerror'],
     ['<p srcdoc="x">y</p>', 'srcdoc'],
+    ['<svg><animate attributeName="href" values="/x; javascript:alert(1)"/></svg>', 'URL'],
+    ['<blockquote cite="javascript:alert(1)">x</blockquote>', 'URL'],
+    ['<Button note="\tjavascript:alert(1)" />', 'URL'],
+    ['<!-- <a title="--><input x>">', 'input'],
+    ['<!--<![CDATA[--><select/>]]>', 'select'],
     ['<base href="https://other.test/">', 'base'],
     ['<iframe src="/x"></iframe>', 'iframe'],
     ['<IFRAME src="/x"></IFRAME>', 'iframe'],
@@ -152,6 +179,12 @@ describe('components in markdown', () => {
     '<!-- <slot name="top"><img src=x onerror=alert(1)></slot> -->',
     '<a href=\'java class=""script:alert(1)\'>y</a>',
     '< class=""img src=x onerror=alert(1)>',
+    // A component inside an attribute value prints markup there.
+    '<a title="<Card/>" x="><img src=x onerror=alert(1)>">y</a>',
+    '<a title="<Card><img src=x onerror=alert(1)></Card>">y</a>',
+    "<a href='<Empty/>javascript:alert(1)'>y</a>",
+    '<a hr{{x}}ef="javascript:alert(1)">y</a>',
+    '<svg><title><img src=x onerror=alert(1)></title></svg>',
   ])('rejects malformed markup inside a component: %s', (html) => {
     expect(failure(`<Card>${html}</Card>`).message).toBe('Malformed HTML in markdown')
   })
@@ -164,6 +197,26 @@ describe('components in markdown', () => {
   <a href="mailto:a@b.test">m</a> <a href="tel:+45">t</a> <a href="#top">u</a> <br/>
 </Card>`
     expect(render(html)).toBe(html)
+  })
+
+  test('text that looks like a script URL or a handler passes', () => {
+    for (const html of [
+      '<Image src="book" alt="JavaScript: The Good Parts" />',
+      '<Card title="JavaScript: a" note="Week 2: HTML; JavaScript: basics" />',
+      '<Card note="Java Script: a" onsale="true" online="yes" />',
+      '<Card><img src="/a.png" alt="JavaScript: a" title="VBScript: b"></Card>',
+    ])
+      expect(render(html)).toBe(html)
+  })
+
+  test('large blocks without complete tags render quickly', () => {
+    const started = process.cpuUsage()
+    render('if a <b '.repeat(4400))
+    render('<Card a="\n'.repeat(4000))
+    render('<Card>\n'.repeat(5000))
+    render('<Card a="b" />\nCaption *text* here\n'.repeat(1000))
+    // CPU time, so a busy machine does not fail it.
+    expect(process.cpuUsage(started).user / 1000).toBeLessThan(1500)
   })
 })
 

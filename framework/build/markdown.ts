@@ -21,6 +21,8 @@ export type MarkdownOptions = {
   file?: string
   /** Line of the file that holds the first source line. Defaults to 1. */
   line?: number
+  /** Gets the source of each code span and fence, and returns what to print. */
+  code?: (text: string) => string
 }
 
 /** One newline style and no byte order mark, so every later pattern can expect `\n`. */
@@ -95,26 +97,39 @@ const UNSAFE_TAGS = new Set([
   'select',
 ])
 
-/** Commented-out tags count too. Component names such as `Button` do not. */
+/** `text` up to its last tag. Looking for the end of a tag that has none takes `htmlTokens` quadratic time. */
+function throughLastTag(text: string) {
+  return text.slice(0, text.lastIndexOf('>') + 1)
+}
+
+/** Commented-out tags count too. */
 function assertSafeTags(src: string, opts: MarkdownOptions, line: (index: number) => number | undefined) {
-  for (const token of htmlTokens(src.replaceAll('<!--', '    '))) {
-    const lower = token.name.toLowerCase()
-    if (token.kind === 'broken' || !UNSAFE_TAGS.has(lower)) continue
-    if (COMPONENT_NAME_RE.test(token.name) && token.name !== token.name.toUpperCase()) continue
-    const code = lower === 'script' || lower === 'style'
-    throw new BuildError(`Unsafe <${lower}> tag in ${code ? 'CMS markdown' : 'markdown'}`, {
-      file: opts.file,
-      line: line(token.index),
-      hint: code
-        ? `Remove <${lower}> from markdown. Put scripts in src/app.ts and styles in component <style> blocks.`
-        : `Remove <${token.name}> from markdown. Use PascalCase components for interactive or styled behavior.`,
-    })
-  }
+  const text = throughLastTag(src).replace(/<!--|<!\[CDATA\[/g, (open) => ' '.repeat(open.length))
+  for (const token of htmlTokens(text)) assertSafeTag(token, opts, line)
+}
+
+/** Component names such as `Button` are fine. */
+function assertSafeTag(token: HtmlToken, opts: MarkdownOptions, line: (index: number) => number | undefined) {
+  const lower = token.name.toLowerCase()
+  if (token.kind === 'broken' || !UNSAFE_TAGS.has(lower)) return
+  if (COMPONENT_NAME_RE.test(token.name) && token.name !== token.name.toUpperCase()) return
+  const code = lower === 'script' || lower === 'style'
+  throw new BuildError(`Unsafe <${lower}> tag in ${code ? 'CMS markdown' : 'markdown'}`, {
+    file: opts.file,
+    line: line(token.index),
+    hint: code
+      ? `Remove <${lower}> from markdown. Put scripts in src/app.ts and styles in component <style> blocks.`
+      : `Remove <${token.name}> from markdown. Use PascalCase components for interactive or styled behavior.`,
+  })
 }
 
 // These load or redirect without a click. Outside a component they are escaped text, so only passthrough checks them.
 const PASSTHROUGH_UNSAFE_TAGS = new Set(['base', 'link', 'meta'])
 const URL_ATTRS = new Set(['href', 'src', 'srcset', 'action', 'formaction', 'poster', 'data', 'xlink:href'])
+// These hold a URL too, but only a script scheme is unsafe there. SVG animation writes the last four into an href.
+const SCRIPT_URL_ATTRS = new Set(['background', 'cite', 'ping', 'longdesc', 'from', 'to', 'by', 'values'])
+// Component attributes that are plain text by name. Any other one may end up in an href.
+const TEXT_ATTRS = new Set(['title', 'alt', 'label', 'caption', 'heading', 'description', 'summary', 'text'])
 // Only syntax that htmlTokens and a browser split the same way. Any other tag is malformed.
 const STRICT_ATTR_RE = /[\t\n\f\r /]+([^\s"'<>/=]+)(?:[\t\n\f\r ]*=[\t\n\f\r ]*(?:"([^"]*)"|'([^']*)'|([^\s"'<>`]+)))?/y
 // A `<` that starts no complete tag could swallow later markup, or join it once a slot or an empty attribute is removed.
@@ -147,6 +162,7 @@ function assertSafePassthrough(html: string, opts: MarkdownOptions) {
       continue
     }
     if (token.kind === 'broken') throw malformed(token.index)
+    assertSafeTag(token, opts, line)
     assertSafeAttrs(token, opts, line, malformed)
   }
   const rest = html.slice(end).search(OPEN_TEXT_RE)
@@ -160,7 +176,8 @@ function assertSafeAttrs(
   malformed: (index: number) => BuildError,
 ) {
   const tag = token.name.toLowerCase()
-  if (PASSTHROUGH_UNSAFE_TAGS.has(tag) && !COMPONENT_NAME_RE.test(token.name)) {
+  const isComponent = COMPONENT_NAME_RE.test(token.name)
+  if (PASSTHROUGH_UNSAFE_TAGS.has(tag) && !isComponent) {
     throw new BuildError(`Unsafe <${tag}> tag in markdown`, {
       file: opts.file,
       line: line(token.index),
@@ -173,10 +190,12 @@ function assertSafeAttrs(
   for (let m = STRICT_ATTR_RE.exec(token.attrs); m; m = STRICT_ATTR_RE.exec(token.attrs)) {
     const index = start + at + m[0].search(/[^\s/]/)
     at = STRICT_ATTR_RE.lastIndex
-    const name = (m[1] ?? '').toLowerCase()
+    const written = m[1] ?? ''
+    const name = written.toLowerCase()
     const value = m[2] ?? m[3] ?? m[4] ?? ''
-    if (HIDDEN_MARKUP_RE.test(value)) throw malformed(index)
-    if (name === 'srcdoc' || (/^on[a-z]{3,}$/.test(name) && value)) {
+    if (HIDDEN_MARKUP_RE.test(value) || (!isComponent && name.includes('{'))) throw malformed(index)
+    // A component attribute is a handler only if the project's template makes it one.
+    if (name === 'srcdoc' || (!isComponent && /^on[a-z]{3,}$/.test(name) && value)) {
       throw new BuildError(`Unsafe ${name} attribute in markdown`, {
         file: opts.file,
         line: line(index),
@@ -184,23 +203,26 @@ function assertSafeAttrs(
       })
     }
     // `data` is a URL only on HTML elements; a component may use the name for anything.
-    const isUrl = URL_ATTRS.has(name) && !(name === 'data' && COMPONENT_NAME_RE.test(token.name))
-    if (isUnsafeAttr(name, value, isUrl)) throw unsafeUrl(value, opts, line(index))
+    const isUrl = URL_ATTRS.has(name) && !(name === 'data' && isComponent)
+    const mayRun = isComponent ? !TEXT_ATTRS.has(written) : isUrl || SCRIPT_URL_ATTRS.has(name)
+    if (mayRun && isUnsafeAttr(name, value, isUrl, isComponent)) throw unsafeUrl(value, opts, line(index))
   }
   if (/[^\t\n\f\r /]/.test(token.attrs.slice(at))) throw malformed(start + at)
 }
 
-function isUnsafeAttr(name: string, value: string, isUrl: boolean) {
-  // Browsers drop control characters and whitespace while they read a URL scheme.
-  // oxlint-disable-next-line no-control-regex
-  const plain = decodeEntities(value).replace(/[\u0000-\u0020\u007f-\u009f\s]/g, '')
-  // `;` separates the values of an SVG animation.
-  if (/(?:^|;)(?:javascript|vbscript):/i.test(plain)) return true
-  if (!isUrl) return false
-  return plain.split(name === 'srcset' ? ',' : /$/).some((url) => {
-    if (name === 'src' && /^data:image\//i.test(url)) return false
-    const scheme = url.match(/^([a-z][a-z0-9+.-]*):/i)?.[1]
-    return !!scheme && !/^(?:https?|mailto|tel)$/i.test(scheme)
+function isUnsafeAttr(name: string, value: string, isUrl: boolean, isComponent: boolean) {
+  const separator = name === 'srcset' ? ',' : name === 'values' && !isComponent ? ';' : /$/
+  // As a browser reads a URL: tabs and line breaks go, and so do leading control characters and spaces.
+  const urls = decodeEntities(value)
+    .replace(/[\t\n\r]/g, '')
+    .split(separator)
+  return urls.some((url) => {
+    // oxlint-disable-next-line no-control-regex
+    const scheme = url.match(/^[\u0000-\u0020]*([a-z][a-z0-9+.-]*):/i)?.[1]?.toLowerCase()
+    if (!scheme) return false
+    if (scheme === 'javascript' || scheme === 'vbscript') return true
+    if (!isUrl || (name === 'src' && /^\s*data:image\//i.test(url))) return false
+    return !/^(?:https?|mailto|tel)$/.test(scheme)
   })
 }
 
@@ -210,7 +232,7 @@ const ESCAPE_RE = /\\([!-/:-@[-`{-~])/g
 const SPAN_RE = /\\([!-/:-@[-`{-~])|(`+)(?!`)([\s\S]*?[^`])\2(?!`)|`+|!?\[|\]/g
 // `(url "title")`. The URL has balanced parentheses, or ends at the first `)`.
 const TARGET_RE =
-  /\(((?:\\[!-/:-@[-`{-~]|[^()\s]|\((?:[^()\s]|\([^()\s]*\))*\))+|[^)\s]+)(?:\s+"((?:\\[\s\S]|[^\\])*?)")?\)/y
+  /\(((?:\\[!-/:-@[-`{-~]|[^()\s]|\((?:[^()\s]|\([^()\s]*\))*\))+|[^)\s]+)(?:\s+"([\s\S]*?)"(?<=(?<!\\)(?:\\\\)*"))?\)/y
 
 /**
  * Escapes once. Reads left to right as CommonMark does: a `]` closes the nearest open `[`, and its target is
@@ -243,7 +265,7 @@ function inline(raw: string, opts: MarkdownOptions): string {
     if (escaped) out += hold(esc(escaped), escaped)
     else if (ticks && code) {
       const text = ticks.length > 1 ? code.replace(/^ ([\s\S]*\S[\s\S]*) $/, '$1') : code
-      out += hold(`<code>${esc(text)}</code>`, match)
+      out += hold(`<code>${esc(opts.code?.(text) ?? text)}</code>`, match)
     } else if (match.endsWith('[')) {
       openers.push({ image: match === '![', index: m.index, at: out.length })
       out += match
@@ -262,7 +284,12 @@ function inline(raw: string, opts: MarkdownOptions): string {
       if (!isSafeUrl(url)) throw unsafeUrl(url, opts, lineAt(opts, src, opener.index))
       const title = target[2] ? ` title="${esc(target[2].replace(ESCAPE_RE, '$1'))}"` : ''
       const html = opener.image
-        ? `<img src="${esc(url)}" alt="${esc(restore(holdInlineHtml(label, () => ''), 'source'))}"${title} loading="lazy">`
+        ? `<img src="${esc(url)}" alt="${esc(
+            restore(
+              holdInlineHtml(label, () => ''),
+              'source',
+            ),
+          )}"${title} loading="lazy">`
         : `<a href="${esc(url)}"${title}>${finish(label, opener.index + mark)}</a>`
       out = out.slice(0, opener.at) + hold(html, src.slice(opener.index, cursor))
       // A link holds no other link.
@@ -347,7 +374,8 @@ function emphasis(text: string): string {
 type Block = { content: string; paragraph: boolean; spaced: boolean }
 
 const HR_RE = /^[-*_]{3,}\s*$/
-const FENCE_RE = /^\s*(`{3,})([^`]*)$/
+// Deeper indentation is text, for the closing line too.
+const FENCE_RE = /^ {0,3}(`{3,})([^`]*)$/
 const LIST_ITEM_RE = /^( {0,3})(?:[-*+]|(\d{1,9})\.)(\s+)(.*)$/
 
 function isTableStart(lines: string[], i: number) {
@@ -377,28 +405,25 @@ function renderTable(lines: string[], opts: MarkdownOptions, line: number) {
  * that is alone on its line. Other text starting with `<Name` is prose.
  */
 function componentLength(text: string) {
+  const tags = throughLastTag(text)
   let end = 0
-  let last: HtmlToken | undefined
-  let running = true
-  for (const token of htmlTokens(text)) {
-    last = token
-    if (!running || token.index < end) continue
-    running = COMPONENT_NAME_RE.test(token.name) && !text.slice(end, token.index).trim()
-    if (!running) continue
+  for (const token of htmlTokens(tags)) {
+    if (token.index < end) continue
+    if (!COMPONENT_NAME_RE.test(token.name) || text.slice(end, token.index).trim()) break
     if (token.kind === 'open' && !token.selfClosing) {
-      const close = closingToken(htmlTokens(text, token.end), token.name)
+      const closes = tags.includes(`</${token.name}`, token.end)
+      const close = closes && closingToken(htmlTokens(tags, token.end), token.name)
       if (close) end = close.end
       else if (/^[ \t]*(?:\n|$)/.test(text.slice(token.end))) end = token.end
-      else running = false
+      else break
     } else if (token.kind === 'broken') {
       // An unclosed quote: hand the tag over, so it fails as malformed instead of printing its source.
       if (text.trimEnd().endsWith('>')) return text.length
-      running = false
+      break
     } else end = token.end
   }
   // `<A>one</A> and <B>two</B>` is one block.
-  const closesBlock = last?.kind === 'close' && COMPONENT_NAME_RE.test(last.name) && !text.slice(last.end).trim()
-  return end && closesBlock ? text.length : end
+  return end && /<\/[A-Z][A-Za-z0-9]*\s*>$/.test(text.trimEnd()) ? text.length : end
 }
 
 function isListItem(line: string) {
@@ -443,7 +468,8 @@ function renderList(lines: string[], start: number, opts: MarkdownOptions) {
       }
       blank = empty
       body.push(next.slice(column))
-      const marks = next.match(FENCE_RE)
+      // The fence may belong to a list inside this item.
+      const marks = next.trimStart().match(FENCE_RE)
       if (!fence) fence = marks?.[1]
       else if (marks && !marks[2]?.trim() && (marks[1] ?? '').length >= fence.length) fence = undefined
       lazy = !fence && !marks
@@ -466,6 +492,7 @@ function tokenize(source: string[], opts: MarkdownOptions, inItem = false): Bloc
   const blocks: Block[] = []
   let spaced = false
   let i = 0
+  let end = 0
   const add = (content: string, paragraph = false) => {
     blocks.push({ content, paragraph, spaced: spaced && blocks.length > 0 })
     spaced = false
@@ -484,7 +511,8 @@ function tokenize(source: string[], opts: MarkdownOptions, inItem = false): Bloc
 
     const fence = line.match(FENCE_RE)
     if (fence) {
-      const lang = fence[2].trim().split(/\s/)[0]
+      const info = fence[2] ?? ''
+      const lang = (opts.code?.(info) ?? info).trim().split(/\s/)[0]
       const close = new RegExp(`^ {0,3}\`{${fence[1].length},}\\s*$`)
       const margin = new RegExp(`^ {0,${indent}}`)
       const buf: string[] = []
@@ -495,7 +523,8 @@ function tokenize(source: string[], opts: MarkdownOptions, inItem = false): Bloc
       }
       if (i < lines.length) i++
       const langClass = lang ? ` class="lang-${esc(lang)}"` : ''
-      add(`<pre><code${langClass}>${esc(buf.join('\n'))}</code></pre>`)
+      const code = buf.join('\n')
+      add(`<pre><code${langClass}>${esc(opts.code?.(code) ?? code)}</code></pre>`)
       continue
     }
 
@@ -544,8 +573,11 @@ function tokenize(source: string[], opts: MarkdownOptions, inItem = false): Bloc
     }
 
     if (line.startsWith('<')) {
-      let end = i + 1
-      while (end < lines.length && lines[end].trim() !== '') end++
+      // Kept for the next component of the same block, so many of them do not each scan to its end.
+      if (end <= i) {
+        end = i + 1
+        while (end < lines.length && lines[end].trim() !== '') end++
+      }
       const html = [line, ...lines.slice(i + 1, end)].join('\n')
       if (SAFE_HTML_RE.test(html.trim())) {
         add(html)
@@ -562,7 +594,7 @@ function tokenize(source: string[], opts: MarkdownOptions, inItem = false): Bloc
         else {
           // Text after a component is ordinary markdown.
           i += block.split('\n').length - 1
-          lines[i] = rest.split('\n')[0]
+          lines[i] = rest.slice(0, rest.search(/\n|$/))
           if (!lines[i].trim()) i++
         }
         continue

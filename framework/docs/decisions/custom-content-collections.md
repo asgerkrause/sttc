@@ -124,7 +124,7 @@ Rules:
 - `.pages.yml` may include custom fields for editing, but build does not infer route/template from it.
 - `fields` in `content/collections.json` should match `.pages.yml` fields to prevent author confusion.
 - relation/reference fields are editor data only in v1; compiler passes their front-matter value through as string/JSON placeholder data and does not join records.
-- media keeps current behavior: image refs from `/src/images/*` or `/assets/images/*` normalize to `/assets/images/*.webp`. Absolute URLs and code samples stay as written.
+- media keeps current behavior: image refs from `/src/images/*` or `/assets/images/*` normalize to `/assets/images/*.webp`. URLs on other hosts and code in the body stay as written.
 
 Scaffolder command:
 

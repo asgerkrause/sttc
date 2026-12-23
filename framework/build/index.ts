@@ -550,7 +550,11 @@ async function buildInto(context: BuildContext, logger: BuildLogger): Promise<Bu
   })
   scriptBlocks.push(...routeScripts.flat())
 
-  const contentRoutes = await compileContentFrom({ rootDir: context.rootDir, srcDir: context.srcDir })
+  const contentRoutes = await compileContentFrom({
+    rootDir: context.rootDir,
+    srcDir: context.srcDir,
+    siteUrl: site.url,
+  })
   const contentByslug = new Map<string, ContentRoute>()
   const contentStart = sourceRoutes.length
   for (const route of contentRoutes) {

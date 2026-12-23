@@ -58,6 +58,73 @@ describe('media references', () => {
   })
 })
 
+// Only the renderer knows where a code sample ends.
+test.each([
+  '```js\n- ```\n```',
+  '```md\n> ```\n> q\n```',
+  '```md\n    ```\n```',
+  '> ```\n> code',
+  '- a\n\n  ```\n  code',
+  '[A](/keys "Press `") ![C](/src/images/a.png) `x`',
+  '|https://a.b|![C](/src/images/a.png)|\n|---|---|\n|`|`|',
+])('images around a code sample are optimized: %s', async (sample) => {
+  const files = posts({ 'content/posts/one.md': post(`${sample}\n\n![B](/src/images/a.png)`) })
+  await withSite(files, async ({ dir }) => {
+    const [route] = await compileContentFrom({ rootDir: dir })
+    expect(route?.body).toContain('alt="B"')
+    expect(`${route?.body}${route?.markdown}`).not.toContain('/src/images/a.png')
+  })
+})
+
+test('code keeps its image paths in the page and the feed', async () => {
+  const code = '`` ![x](/src/images/a.png) ` ``, `a\n/src/images/b.svg`'
+  const files = posts({ 'content/posts/one.md': post(`${code} ![A](/src/images/a.png)`) })
+  await withSite(files, async ({ dir }) => {
+    const [route] = await compileContentFrom({ rootDir: dir })
+    expect(route?.body).toContain('<code>![x](/src/images/a.png) `</code>, <code>a /src/images/b.svg</code> <img')
+    expect(route?.markdown.trim()).toBe(`${code} ![A](/assets/images/a.webp)`)
+  })
+})
+
+describe('absolute image URLs', () => {
+  test('are optimized on the own host', async () => {
+    const files = posts({
+      'src/templates/post.html': '<article><img alt="" src="{{image}}">{{body}}</article>',
+      'content/posts/one.md': post(
+        '![A](https://fixture.test/src/images/pic.png) ![B](//fixture.test/assets/images/pic.png)',
+        'image: https://fixture.test/assets/images/pic.png\n',
+      ),
+      'src/images/pic.png': PNG,
+    })
+    await withSite(files, async (site) => {
+      await site.build()
+      const page = await site.dist('insights/one/index.html')
+      expect(page.match(/src="(?:https:)?\/\/fixture\.test\/assets\/images\/pic\.webp"/g)).toHaveLength(3)
+    })
+  })
+
+  test('stay as written on other hosts', async () => {
+    const body = [
+      '![C](https://fixture.test.example/assets/images/pic.png)',
+      '![D](https://cdn.test/?u=https://fixture.test/assets/images/pic.png)',
+    ].join('\n\n')
+    await withSite(posts({ 'content/posts/one.md': post(body) }), async ({ dir }) => {
+      const [route] = await compileContentFrom({ rootDir: dir, siteUrl: 'https://fixture.test' })
+      expect(route?.markdown.trim()).toBe(body)
+    })
+  })
+})
+
+test('an unsupported image outside code fails with its line', async () => {
+  const files = posts({ 'content/posts/one.md': post('`/src/images/a.svg`\n\n![x](/src/images/a.svg)') })
+  await withSite(files, async ({ dir }) => {
+    await expect(compileContentFrom({ rootDir: dir })).rejects.toMatchObject({
+      message: 'Unsupported CMS media reference "/src/images/a.svg"',
+      line: 8,
+    })
+  })
+})
+
 test('unsafe content errors count the front matter lines', async () => {
   const files = posts({ 'content/posts/one.md': post('one\n\nsee [x](javascript:alert)') })
   await withSite(files, async ({ dir }) => {
@@ -99,6 +166,10 @@ describe('dates', () => {
     ['2026-05-26T00:30:00+02', '2026-05-25T22:30:00.000Z'],
     ['Tue, 26 May 2026 10:00:00 GMT', '2026-05-26T10:00:00.000Z'],
     ['May 26 2026 10:00 +0200', '2026-05-26T08:00:00.000Z'],
+    ['2026-05-06 10:00 PM +0200', '2026-05-06T20:00:00.000Z'],
+    ['5/6/2026 9:05 AM -0500', '2026-05-06T14:05:00.000Z'],
+    ['2026-05T10:00', '2026-05-01T10:00:00.000Z'],
+    ['2026T10:00', '2026-01-01T10:00:00.000Z'],
     ['2026-02-31', undefined],
     ['2026-02-31T10:00:00+02:00', undefined],
     ['soon', undefined],
@@ -108,11 +179,11 @@ describe('dates', () => {
 
   test('a date without a zone is UTC on every build machine', async () => {
     const script = `import { isoDate } from '${import.meta.dir}/../build/content'
-console.log(['2026-05-26 00:30', '2026-05-26T00:30:00', 'May 26, 2026', '2026/05/26'].map((d) => isoDate(d)).join())`
+console.log(['2026-05-26 00:30', '2026-05-26T00:30:00', 'May 26, 2026', '2026/05/26', 'May 26, 2026 (UTC)'].map((d) => isoDate(d)).join())`
     for (const TZ of ['UTC', 'Europe/Copenhagen', 'America/New_York']) {
       const run = Bun.spawn(['bun', '-e', script], { env: { ...process.env, TZ } })
       expect((await new Response(run.stdout).text()).trim()).toBe(
-        '2026-05-26T00:30:00.000Z,2026-05-26T00:30:00.000Z,2026-05-26T00:00:00.000Z,2026-05-26T00:00:00.000Z',
+        '2026-05-26T00:30:00.000Z,2026-05-26T00:30:00.000Z,2026-05-26T00:00:00.000Z,2026-05-26T00:00:00.000Z,2026-05-26T00:00:00.000Z',
       )
     }
   })

@@ -6,7 +6,7 @@ import { dirname, join } from 'path'
 import { createBuildContext } from '../build/build-context'
 import { build } from '../build/index'
 
-type SiteFiles = Record<string, string | Uint8Array>
+export type SiteFiles = Record<string, string | Uint8Array>
 
 const MINIMAL = {
   'src/site.json': JSON.stringify({

@@ -44,4 +44,4 @@ A heading takes its id from its text, and a heading without Latin letters or dig
 
 ## Ownership
 
-All route owners share one slug registry. Duplicate authored, content, or generated URLs fail loudly. Media references are normalized through configured public image roots and unsafe paths are rejected. Only paths on this site change: absolute URLs and code samples stay as written. `feed.json` publishes the normalized paths.
+All route owners share one slug registry. Duplicate authored, content, or generated URLs fail loudly. Media references are normalized through configured public image roots and unsafe paths are rejected. Paths and absolute URLs on this site change; URLs on other hosts and code in the body stay as written. `feed.json` publishes the normalized paths.
