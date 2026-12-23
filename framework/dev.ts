@@ -1,6 +1,6 @@
 import { realpathSync, watch } from 'fs'
 import { lstat, readdir, stat } from 'fs/promises'
-import { basename, join, relative, sep } from 'path'
+import { basename, dirname, join, relative, sep } from 'path'
 import { spawn } from 'bun'
 import { loadContentCollections } from './build/content'
 import { findDistFile, requestPath } from './build/dist-file'
@@ -250,7 +250,7 @@ function watchFailed(path: string, error: unknown) {
   if (failedWatches.has(path)) return
   failedWatches.add(path)
   console.error(`watch failed for ${path}: ${error instanceof Error ? error.message : String(error)}`)
-  if (ready) return console.error('Edits there still rebuild, but about a second later.')
+  if (ready) return console.error('Edits there rebuild on the next scan. Large projects can take longer.')
   console.error('Dev stopped, because it would miss edits there. Fix the path or the system watch limit, then restart.')
   process.exit(1)
 }
@@ -293,17 +293,12 @@ async function watchTree(path: string, recursive: boolean, required = true) {
   return moved ? [] : fileStamps(real, recursive)
 }
 
-// A linked package can live in node_modules or ship its own dist. Only our own output would loop.
+// A package may supply both modules and images from its own dist. Never follow our output or cache.
 function isSourceFolder(path: string) {
-  const first = relative(root, path).split(sep, 1)[0]
-  return path.startsWith(root + sep) && first !== '.git' && !isBuildOutput(first)
-}
-
-function isMediaFolder(path: string) {
   if (!path.startsWith(root + sep)) return false
-  return !relative(root, path)
-    .split(sep)
-    .some((part) => part === '.git' || part === 'node_modules' || isBuildOutput(part))
+  const parts = relative(root, path).split(sep)
+  if (parts.includes('.git') || isBuildOutput(parts[0])) return false
+  return parts[0] !== 'node_modules' || (parts.length > 1 && parts[1] !== '.cache')
 }
 
 /** List a resolved directory, unless a link has taken its place since. */
@@ -334,6 +329,15 @@ async function fileStamps(dir: string, recursive: boolean, seen = new Set<string
   return stamps.flat()
 }
 
+// A configured folder may not exist yet. Its nearest existing parent can already be a link.
+function mediaTarget(path: string) {
+  for (let dir = path; dir.startsWith(root + sep); dir = dirname(dir)) {
+    const real = resolveNow(dir)
+    if (real) return join(real, relative(dir, path))
+  }
+  return path
+}
+
 /** Only ordinary sources can point outside the project. */
 async function sourceFolders(files: Map<string, string>) {
   const roots = await configuredImageRoots(root).catch((error: unknown) => {
@@ -349,7 +353,7 @@ async function sourceFolders(files: Map<string, string>) {
     const real = resolveNow(dir)
     // Moving an empty directory back inside the project must clear the build error.
     files.set(label, real)
-    if (!isMediaFolder(real)) continue
+    if (!isSourceFolder(real)) continue
     if (label.split('/').some((part) => part.startsWith('.'))) {
       for (const [file, stamp] of await fileStamps(real, true)) files.set(file, stamp)
     } else dirs.add(real)
@@ -360,14 +364,12 @@ async function sourceFolders(files: Map<string, string>) {
     const real = resolveNow(path)
     // Following the project root or an ancestor would pick up every build.
     if (!real || real === root || root.startsWith(join(real, sep))) return
-    if (real.startsWith(root + sep) && !isSourceFolder(real)) return
-    if (!isMediaFolder(real)) {
-      // A linked source can overlap a moved media folder through a different path.
-      for (const { dir } of roots) {
-        if (dir.startsWith(path + sep)) return
-        const media = resolveNow(dir)
-        if (media && (media === real || media.startsWith(real + sep) || real.startsWith(media + sep))) return
-      }
+    if (real.startsWith(root + sep)) return isSourceFolder(real) ? real : undefined
+    // A linked source outside the project can overlap a moved media folder through another path.
+    for (const { dir } of roots) {
+      if (dir.startsWith(path + sep)) return
+      const media = mediaTarget(dir)
+      if (media === real || media.startsWith(real + sep) || real.startsWith(media + sep)) return
     }
     return real
   }

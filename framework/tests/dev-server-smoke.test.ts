@@ -355,7 +355,7 @@ exit $code
 
   test('tracks linked and configured hidden image sources without watching outside the project', async () => {
     const dir = await makeDevProject()
-    const brand = join(dir, '.brand/images')
+    const brand = join(dir, '.brand/dist/images')
     const uploads = join(dir, '.uploads')
     const images = join(dir, 'src/images')
     await mkdir(brand, { recursive: true })
@@ -395,12 +395,13 @@ exit $code
       { name: 'src/uploads', input: 'src/uploads' },
       { name: 'src/uploads', input: 'src/uploads/photos' },
       { name: 'assets', input: 'assets/photos', alias: 'src/assets' },
+      { name: 'library', input: 'library/photos', alias: 'src/library', missing: true },
       { name: 'pictures', input: 'pictures', alias: 'src/portfolio', child: 'work' },
       { name: 'posts', input: 'posts', alias: 'content/posts' },
       { name: 'media' },
     ]
     await Promise.all(
-      cases.map(async ({ name, linked, alias, child = '', input = 'src/images', after = 'src' }) => {
+      cases.map(async ({ name, linked, alias, missing, child = '', input = 'src/images', after = 'src' }) => {
         const dir = await makeDevProject()
         const target = join(dir, name)
         const outside = await tempDir('snz-dev-outside-')
@@ -414,7 +415,7 @@ exit $code
           if (child) await Promise.all([mkdir(join(target, child)), mkdir(join(outside, child))])
           await symlink(join(target, child), join(dir, alias), 'dir')
         }
-        if (subdir) await mkdir(join(outside, subdir))
+        if (subdir && !missing) await mkdir(join(outside, subdir))
         await writeFile(join(dir, '.pages.yml'), `media:\n  input: ${input}\n`)
         const dev = spawnDev(dir, {
           preload: await watchProbe(),
@@ -459,6 +460,9 @@ exit $code
       const lib = join(dir, folder)
       await mkdir(lib, { recursive: true })
       if (folder !== 'src/lib') await symlink(lib, join(dir, 'src/lib'), 'dir')
+      const photos = join(lib, 'photos')
+      await mkdir(photos)
+      await writeFile(join(dir, '.pages.yml'), 'media:\n  input: src/lib/photos\n')
       const shared = join(dir, 'shared')
       await mkdir(shared)
       const more = join(lib, 'more')
@@ -483,6 +487,8 @@ exit $code
       await rename(module + '.next', module)
       await waitFor(async () => !!(await script())?.includes('later'))
       expect((await text(base + '/assets/js/lib/value.ts')).response.status).toBe(404)
+      await writeFile(join(photos, 'inside.png'), PNG)
+      await waitFor(async () => (await fetch(base + '/assets/images/inside.webp')).ok)
       await writeFile(linked, 'window.option = "edited"')
       await waitFor(async () => !!(await script())?.includes('edited'))
       expect((await text(base + '/assets/js/lib/more/option.ts')).response.status).toBe(404)
@@ -511,10 +517,14 @@ exit $code
     // A project link can lead back to the output, including through its parent.
     await symlink(join(dir, 'dist'), join(dir, 'src/latest'), 'dir')
     await symlink(dir, join(dir, 'src/project'), 'dir')
+    const cache = join(dir, 'node_modules/.cache/sttc')
+    await mkdir(cache, { recursive: true })
+    await symlink(cache, join(dir, 'src/cache'), 'dir')
     const dev = spawnDev(dir)
     const base = await dev.ready
     // Redirected dev output in the project root must not count as a change.
     await writeFile(join(dir, 'dev.log'), dev.output())
+    await writeFile(join(cache, 'image.json'), '{}')
     await untilQuiet(dev)
     expect(dev.count('built ')).toBe(1)
 
@@ -547,6 +557,7 @@ exit $code
     }
     expect(dev.count(`[watch] ${files};`)).toBeGreaterThan(1)
     expect(dev.count(`watch failed for ${files}: fixture watch limit`)).toBe(1)
+    expect(dev.count('Edits there rebuild on the next scan.')).toBe(1)
   }, 40_000)
 
   test('follows replaced directories and nested PagesCMS media through config errors', async () => {
