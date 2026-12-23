@@ -53,7 +53,7 @@ export function* htmlTokens(html: string, from = 0): Generator<HtmlToken> {
     if (m[0] === '<![CDATA[') {
       const end = html.indexOf(']]>', pos)
       if (end < 0) continue
-      yield* componentTags(html, pos, end)
+      yield* componentTags(html.slice(0, end), pos, end)
       pos = end
       continue
     }
@@ -81,12 +81,12 @@ export function* htmlTokens(html: string, from = 0): Generator<HtmlToken> {
       }
     }
     if (!close || close.index < pos) continue
-    yield* componentTags(html, pos, close.index)
+    yield* componentTags(html.slice(0, close.index), pos, close.index)
     pos = close.index
   }
 }
 
-/** Component tags that start in a stretch of text. Text like `Map<K, V` is not one; a tag with an attribute list is. */
+/** Component tags that start between `from` and `to`; they may end after `to`. Text like `Map<K, V` is not one; a tag with an attribute list is. */
 function* componentTags(html: string, from: number, to: number) {
   let pos = from
   while (true) {

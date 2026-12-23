@@ -28,6 +28,16 @@ const ok = true
     expect(render('![Q&A](/a.png)')).toContain('alt="Q&amp;A"')
   })
 
+  test('a backtick in a link title or URL does not start code', () => {
+    expect(render('[B](/keys "Press `") and ![T](/t.png "Shift + `") and [a `]` b](/c`d) `e`')).toBe(
+      '<p><a href="/keys" title="Press `">B</a> and <img src="/t.png" alt="T" title="Shift + `" loading="lazy"> and <a href="/c`d">a <code>]</code> b</a> <code>e</code></p>',
+    )
+    expect(render('Press [ then [Go](/go)')).toBe('<p>Press [ then <a href="/go">Go</a></p>')
+    expect(render('[![a](/a.png)](/keys "Press `") `x`')).toBe(
+      '<p><a href="/keys" title="Press `"><img src="/a.png" alt="a" loading="lazy"></a> <code>x</code></p>',
+    )
+  })
+
   test('titles, alt text, and URLs stay plain text when they hold code or an image', () => {
     expect(render('[Guide](/g "Try ![a](/i.png)")')).toBe('<p><a href="/g" title="Try ![a](/i.png)">Guide</a></p>')
     expect(render('![Run `a*b*c`](/x.png "`b`")')).toContain('alt="Run `a*b*c`" title="`b`"')

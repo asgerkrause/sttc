@@ -99,6 +99,8 @@ function assertNoUnsafeHtml(src: string, opts: MarkdownOptions) {
 }
 
 const HELD_RE = /\0(\d+)\0/g
+// Takes the `](url "title")` of a link first, so a backtick in a title never pairs with one after the link.
+const CODE_RE = /(?<=\[(?:[^\]`]|`[^`\n]+`|!\[[^\]]*\]\([^)]*\))*)\]\([^)\s]+(?:\s+&quot;.*?&quot;)?\)|`([^`\n]+)`/g
 
 /** Escapes once. Finished code, links, and images are held aside so emphasis never rewrites their URLs or text. */
 function inline(src: string, opts: MarkdownOptions, fullSource: string): string {
@@ -111,7 +113,7 @@ function inline(src: string, opts: MarkdownOptions, fullSource: string): string 
 
   const spans = (escaped: string): string =>
     escaped
-      .replace(/`([^`\n]+)`/g, (source, code) => hold(source, `<code>${code}</code>`))
+      .replace(CODE_RE, (source, code) => (code ? hold(source, `<code>${code}</code>`) : source))
       .replace(/!\[([^\]]*)\]\(([^)\s]+)(?:\s+&quot;(.*?)&quot;)?\)/g, (source, alt, url, title, offset) => {
         assertSafeUrl(restore(url, 'source'), opts.file, fullSource, offset)
         return hold(
@@ -119,7 +121,7 @@ function inline(src: string, opts: MarkdownOptions, fullSource: string): string 
           `<img${attr('src', url)}${attr('alt', alt)}${title ? attr('title', title) : ''} loading="lazy">`,
         )
       })
-      .replace(/\[([^\]]+)\]\(([^)\s]+)(?:\s+&quot;(.*?)&quot;)?\)/g, (source, text, url, title, offset) => {
+      .replace(/\[([^[\]]+)\]\(([^)\s]+)(?:\s+&quot;(.*?)&quot;)?\)/g, (source, text, url, title, offset) => {
         assertSafeUrl(restore(url, 'source'), opts.file, fullSource, offset)
         return hold(source, `<a${attr('href', url)}${title ? attr('title', title) : ''}>${spans(text)}</a>`)
       })
