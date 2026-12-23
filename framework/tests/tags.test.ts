@@ -84,9 +84,33 @@ describe('component tag parser', () => {
     expect(nextComponent('<sCript>"<Gone />"</sCript><Card />')?.name).toBe('Card')
     expect(nextComponent('<Script src="/a.js" />')?.name).toBe('Script')
     const started = performance.now()
-    for (const tail of ['x'.repeat(50_000), ' a'.repeat(25_000), ' a="b"'.repeat(8_000), '<a'.repeat(5_000)])
+    for (const tail of [
+      'x'.repeat(50_000),
+      ' a'.repeat(25_000),
+      ' a="b"'.repeat(8_000),
+      '<a'.repeat(5_000),
+      '><script>'.repeat(5_000),
+    ])
       expect(nextComponent(`<a${tail}`)).toBeNull()
     expect(performance.now() - started).toBeLessThan(500)
+  })
+
+  test('reads a self-closed SVG style and literal markup in a text element', () => {
+    for (const inert of [
+      '<svg><style/></svg><style>a{}</style>',
+      '<svg><script href="/graph.js" /></svg><script>1</script>',
+      '<textarea>Paste a <script> or <!-- tag, <b title=" </textarea><script>1</script>',
+      '<title>How <style> works</title><style>a{}</style>',
+      '<script data-base=/docs/>"<Gone />"</script>',
+    ])
+      expect(nextComponent(`${inert}<Card />`)?.name).toBe('Card')
+    expect(nextComponent('<textarea>a <!-- <Card /></textarea>')?.name).toBe('Card')
+    expect(nextComponent('<Title>a <!-- </Title> --></Title>')?.children).toBe('a <!-- </Title> -->')
+    expect([...htmlTokens('<img src=/a/><br/><hr class="x" />')].map((token) => token.selfClosing)).toEqual([
+      false,
+      true,
+      true,
+    ])
   })
 
   test('reports tags in order with their attributes', () => {

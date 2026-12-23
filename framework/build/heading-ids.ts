@@ -13,7 +13,7 @@ export function ensureHeadingIds(html: string, fileHint: string): string {
 
   for (const [i, token] of tokens.entries()) {
     const name = token.name.toLowerCase()
-    if (name === 'svg' && token.kind === 'open' && !token.attrs.endsWith('/')) svgDepth++
+    if (name === 'svg' && token.kind === 'open' && !token.selfClosing) svgDepth++
     else if (name === 'svg' && token.kind === 'close') svgDepth = Math.max(0, svgDepth - 1)
     if (svgDepth || token.kind !== 'open' || !/^h[1-6]$/.test(name)) continue
 

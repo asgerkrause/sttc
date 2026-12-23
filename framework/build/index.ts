@@ -216,7 +216,7 @@ function splitShell(shellHtml: string) {
   for (const token of htmlTokens(shellHtml)) {
     if (token.kind === 'comment') continue
     const name = token.name.toLowerCase()
-    const opens = token.kind === 'open' && !token.attrs.endsWith('/')
+    const opens = token.kind === 'open' && !token.selfClosing
     if (inert) {
       // Only templates nest; the others hold plain text.
       if (name === inert && token.kind === 'close') depth--
