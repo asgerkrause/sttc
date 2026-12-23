@@ -74,7 +74,7 @@ export function* htmlTokens(html: string, from = 0): Generator<HtmlToken> {
     }
     yield token
     if (!/^[A-Z]/.test(token.name) && /<[A-Z]/.test(token.attrs)) {
-      for (const inner of componentTags(html, token.index, token.end)) {
+      for (const inner of attrComponents(html, token)) {
         yield inner
         // `srcdoc="<Card title="x" />"` ends the outer tag at the component's `>`, or before it.
         pos = Math.max(pos, inner.end)
@@ -84,6 +84,27 @@ export function* htmlTokens(html: string, from = 0): Generator<HtmlToken> {
     yield* componentTags(html.slice(0, close.index), pos, close.index)
     pos = close.index
   }
+}
+
+/** Component tags in the attributes of an HTML tag. One in a single-quoted value ends inside that value. */
+function* attrComponents(html: string, { attrs, end }: HtmlToken) {
+  const start = end - 1 - attrs.length
+  let pos = start
+  for (const m of attrs.matchAll(ATTR_RE)) {
+    if (m[3] === undefined) continue
+    const to = start + m.index + m[0].length - 1
+    const from = to - m[3].length
+    for (const [source, stop] of [
+      [html, from],
+      [html.slice(0, to), to],
+    ] as const)
+      for (const inner of componentTags(source, pos, stop)) {
+        yield inner
+        pos = inner.end
+      }
+    pos = Math.max(pos, to)
+  }
+  yield* componentTags(html, pos, end)
 }
 
 /** Component tags that start between `from` and `to`; they may end after `to`. Text like `Map<K, V` is not one; a tag with an attribute list is. */

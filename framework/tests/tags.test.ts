@@ -119,6 +119,9 @@ describe('component tag parser', () => {
     expect(() => nextComponent('<svg><![CDATA[<Card title="bad />]]></svg><p>Type " /> here</p>')).toThrow(
       '<Card /> has malformed attributes',
     )
+    expect(() => nextComponent(`<iframe srcdoc='<Card title="bad />'></iframe><p>Type " /> here</p>`)).toThrow(
+      '<Card /> has malformed attributes',
+    )
     expect(() => nextComponent(`<iframe srcdoc='<Card open title="bad />'></iframe>`)).toThrow(
       '<Card /> has malformed attributes',
     )

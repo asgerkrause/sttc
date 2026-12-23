@@ -40,6 +40,9 @@ const ok = true
 
   test('titles, alt text, and URLs stay plain text when they hold code or an image', () => {
     expect(render('[Guide](/g "Try ![a](/i.png)")')).toBe('<p><a href="/g" title="Try ![a](/i.png)">Guide</a></p>')
+    expect(render('[Guide](/g "Try `![a](image.png)` *now*") `x`')).toBe(
+      '<p><a href="/g" title="Try `![a](image.png)` *now*">Guide</a> <code>x</code></p>',
+    )
     expect(render('![Run `a*b*c`](/x.png "`b`")')).toContain('alt="Run `a*b*c`" title="`b`"')
     expect(() => render('[x](`javascript:alert`)')).toThrow('Unsafe markdown URL')
   })
