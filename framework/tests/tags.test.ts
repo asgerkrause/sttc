@@ -83,6 +83,15 @@ describe('component tag parser', () => {
       '<svg><![CDATA[<Card />]]></svg>',
     ])
       expect(nextComponent(html)?.name).toBe('Card')
+    expect([...components('<script src="/<Card />/a.js">"<Gone />"</script><Card />')]).toHaveLength(2)
+    for (const html of [
+      '<script src="/<Card>a</Card>/a.js">"<Gone />"</script><Card />',
+      '<p <Card /> title="Map<K, V">m</p><Card />',
+      '<textarea <Card />>Map<K, V><!-- </textarea><Card />',
+      '<head><svg <Card />><title><!-- <Gone /> --></title></svg></head><Card />',
+    ]) {
+      expect([...components(html)].map(({ name }) => name)).toEqual(['Card', 'Card'])
+    }
     expect(nextComponent('<iframe srcdoc="<Card>a</Card>"></iframe>')?.children).toBe('a')
     expect(nextComponent('<Card title="<Card>">a</Card>')?.children).toBe('a')
     expect([...htmlTokens('<svg><![CDATA[<main></main><!--]]></svg>')]).toHaveLength(2)

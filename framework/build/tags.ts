@@ -11,6 +11,7 @@ const HTML_TOKEN_RE = new RegExp(
   `${COMMENT}|<!\\[CDATA\\[|<(/?)([A-Za-z][^\\s/<>]*)(?=[\\s/>])(${ATTRS})>|<([A-Z][A-Za-z0-9]*)`,
   'g',
 )
+const TAG_REST_RE = new RegExp(`(${ATTRS})>`, 'y')
 const COMPONENT_TAG_RE = new RegExp(`<(/?)([A-Z][^\\s/<>]*)(?=[\\s/>])(${ATTRS})>|<([A-Z][A-Za-z0-9]*)`, 'g')
 // <Script> and <TextArea> are component names, not the HTML elements.
 const RAW_NAME_RE = /^(?!Script$|Style$)(?i:script|style)$/
@@ -66,30 +67,37 @@ export function* htmlTokens(html: string, from = 0): Generator<HtmlToken> {
     }
     const name = token.name.toLowerCase()
     if (token.name === 'head' || token.name === 'body') inHead = token.name === 'head' && token.kind === 'open'
-    else if (token.name === 'svg' && !token.selfClosing) {
-      svgDepth = Math.max(0, svgDepth + (token.kind === 'open' ? 1 : -1))
+    let { selfClosing } = token
+    const inner: HtmlToken[] = []
+    if (!/^[A-Z]/.test(token.name)) {
+      // The `>` of a component inside the tag ends the match early, so read on to the tag's own `>`.
+      for (let part = token; /<\/?[A-Z]/.test(part.attrs);) {
+        const found = [...attrComponents(html, part)]
+        inner.push(...found)
+        pos = Math.max(pos, found.at(-1)?.end ?? 0)
+        TAG_REST_RE.lastIndex = pos
+        const rest = pos === found.at(-1)?.end ? TAG_REST_RE.exec(html) : null
+        if (!rest) break
+        pos += rest[0].length
+        part = { ...part, attrs: rest[1] ?? '', end: pos }
+        selfClosing = part.attrs.endsWith('/')
+      }
     }
+    if (token.name === 'svg' && !selfClosing) svgDepth = Math.max(0, svgDepth + (token.kind === 'open' ? 1 : -1))
     const raw = RAW_NAME_RE.test(token.name)
     // Only the page's own <title> is text. An SVG's holds markup, and outside <head> there is no other.
     const textOnly = TEXT_NAME_RE.test(token.name) || (inHead && !svgDepth && token.name === 'title')
     const close =
-      token.kind === 'open' && !token.selfClosing && (raw || textOnly) ? closeTag(html, name, pos, unclosed) : null
-    if (raw && close) {
-      pos = close.index + close[0].length
-      yield { ...token, kind: 'raw', body: html.slice(token.end, close.index), end: pos }
-      continue
+      token.kind === 'open' && !selfClosing && (raw || textOnly) ? closeTag(html, name, pos, unclosed) : null
+    const end = close && close.index + close[0].length
+    if (raw && close && end) yield { ...token, kind: 'raw', body: html.slice(pos, close.index), end }
+    else yield token
+    yield* inner
+    if (raw && end) pos = end
+    else if (close) {
+      yield* componentTags(html.slice(0, close.index), pos, close.index)
+      pos = close.index
     }
-    yield token
-    if (!/^[A-Z]/.test(token.name) && /<[A-Z]/.test(token.attrs)) {
-      for (const inner of attrComponents(html, token)) {
-        yield inner
-        // `srcdoc="<Card title="x" />"` ends the outer tag at the component's `>`, or before it.
-        pos = Math.max(pos, inner.end)
-      }
-    }
-    if (!close || close.index < pos) continue
-    yield* componentTags(html.slice(0, close.index), pos, close.index)
-    pos = close.index
   }
 }
 

@@ -100,8 +100,9 @@ function assertNoUnsafeHtml(src: string, opts: MarkdownOptions) {
 
 const HELD_RE = /\0(\d+)\0/g
 const INLINE_RE = /`([^`\n]+)`|!?\[|\]/g
-// A title may hold quotes, but no parenthesis after one, so it never runs into the next link.
-const LINK_TAIL_RE = /\(\s*([^)\s]+)(?:\s+&quot;((?:(?!&quot;).)*(?:&quot;(?:(?!&quot;)[^()\n])*)*)&quot;)?\s*\)/y
+// A double-quoted title may hold quotes, but no parenthesis after one, so it never runs into the next link.
+const LINK_TAIL_RE =
+  /\(\s*([^)\s]+)(?:\s+(?:&quot;((?:(?!&quot;).)*(?:&quot;(?:(?!&quot;)[^()\n])*)*)&quot;|'([^'\n]*)'|\(([^()\n]*)\)))?\s*\)/y
 
 /**
  * Escapes once and reads left to right, so nothing inside code, a URL, or a title is read as markup. Finished
@@ -137,7 +138,8 @@ function inline(src: string, opts: MarkdownOptions, fullSource: string): string 
       parts.push(mark)
       continue
     }
-    const [whole, url = '', title] = tail
+    const [whole, url = '', ...titles] = tail
+    const title = titles.find(Boolean)
     INLINE_RE.lastIndex = cursor += whole.length
     assertSafeUrl(url, opts.file, fullSource, opener.index)
     const inner = parts
