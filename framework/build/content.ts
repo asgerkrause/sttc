@@ -78,8 +78,8 @@ export function isoDate(value: string | undefined) {
   const written = text.match(/^\d{4}-\d{2}-\d{2}/)?.[0]
   if (written && toIso(new Date(written))?.slice(0, 10) !== written) return undefined
   const iso = text.match(ISO_DATE_RE)
-  // Not `0001-01-01 UTC`, which `new Date` reads as 2001.
-  if (iso && !iso[2]) return toIso(new Date(text))
+  // Not `0001-01 UTC`, which `new Date` reads as 2001.
+  if (/^\d{4}(?:-\d{2}){0,2}$/.test(text)) return toIso(new Date(text))
   if (iso?.[2]) return toIso(new Date(`${iso[1]}T${iso[2]}${iso[3] ? `${iso[3]}:${iso[4] ?? '00'}` : 'Z'}`))
   // `new Date` skips text in parentheses.
   if (ZONE_RE.test(text.replace(/\(.*?\)/g, ''))) return toIso(new Date(text))

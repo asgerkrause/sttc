@@ -198,7 +198,9 @@ export async function writeAppJs(srcAppPath: string, distAppDir: string, blocks:
     if (output) {
       const path = `'./app/${basename(output.path)}'`
       const { exports } = new Bun.Transpiler().scan(await output.text())
-      appImport = exports.length ? `export { ${exports.join(', ')} } from ${path}\n` : `import ${path}\n`
+      // `*` keeps every name, also a quoted one, but leaves out the default.
+      appImport = `${exports.length ? 'export * from' : 'import'} ${path}\n`
+      if (exports.includes('default')) appImport += `export { default } from ${path}\n`
     }
   }
 

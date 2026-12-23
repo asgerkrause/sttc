@@ -280,12 +280,22 @@ describe('dates', () => {
     ['2026-05T10:00', '2026-05-01T10:00:00.000Z'],
     ['2026T10:00', '2026-01-01T10:00:00.000Z'],
     ['0001-01-01', '0001-01-01T00:00:00.000Z'],
+    ['0099-12', '0099-12-01T00:00:00.000Z'],
+    ['0001', '0001-01-01T00:00:00.000Z'],
     ['2026-02-31', undefined],
     ['2026-05-26T10:20+01:', undefined],
     ['2026-02-31T10:00:00+02:00', undefined],
     ['soon', undefined],
   ])('%s', (written, iso) => {
     expect(isoDate(written)).toBe(iso)
+  })
+
+  test('the posts index writes 24:00 as the next day', async () => {
+    const files = { 'content/posts/one.md': post('Body', '', '2025-01-02T24:00') }
+    await withSite(posts(files), async (site) => {
+      await site.build()
+      expect(await site.dist('insights/index.html')).toContain('datetime="2025-01-03">2025-01-02T24:00<')
+    })
   })
 
   test('a date without a zone is UTC on every build machine', async () => {

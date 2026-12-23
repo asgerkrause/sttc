@@ -616,14 +616,18 @@ async function buildInto(
   if (posts.length) for (const name of ['feed.xml', 'feed.json']) routeGraph.reserve(name)
   await autoGenerateIndexes(routeGraph, posts, { srcDir: context.srcDir, route: postsRoute })
   const imageOptions = renderedImageOptions(instancesByRoute, writtenImages)
-  // A forwarded or Markdown value below the default shows only here. The images made so far are too large.
-  const oversized =
-    !encodePlan &&
-    Object.values(imageOptions).some(
-      ({ max, quality }) => max !== DEFAULT_IMAGE_MAX || quality !== DEFAULT_IMAGE_QUALITY,
-    )
+  // A forwarded or Markdown value below the default shows only here, and those images are too large by now.
+  const isOversized = (name: string) => {
+    const { max, quality } = imageOptions[name] ?? { max: DEFAULT_IMAGE_MAX, quality: DEFAULT_IMAGE_QUALITY }
+    return max !== DEFAULT_IMAGE_MAX || quality !== DEFAULT_IMAGE_QUALITY
+  }
+  const images = Object.keys(imageMeta)
+  const oversized = !encodePlan && !planOnly && images.some(isOversized)
   if (planOnly || oversized) {
-    if (!planOnly) await rm(imagesDist, { recursive: true, force: true })
+    if (oversized) {
+      const right = images.filter((name) => !isOversized(name))
+      await pruneStaleImages(imagesDist, join(imageCacheRoot, 'images'), right)
+    }
     const result = await buildInto(context, logger, imageOptions)
     result.timings['image-plan'] = Math.round(performance.now() - t0 - result.totalMs)
     return result

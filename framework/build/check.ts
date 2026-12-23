@@ -890,12 +890,15 @@ function isPrivateHost(hostname: string) {
   return /(?:^|\.)localhost$|\.local$/.test(host)
 }
 
-// Without a scheme only at the start of a value, so the path `a//localhost` is not a URL.
-const URL_HOST_RE = /(?:https?:|(?<=["'=(\s]))\/\/(?:[^\s"'<>/@]*@)?(\[[\da-f:.]+\]|[\p{L}\p{M}\p{N}._-]+)/giu
+// Without a scheme only at the start of a value, so `?host=//localhost` and `a//localhost` are not URLs of their own.
+const URL_HOST_RE =
+  /(?:https?:|(?<=["']|\s[\w:-]+\s*=\s*|url\(\s*))\/\/(?:[^\s"'<>/@]*@)?(\[[\da-f:.]+\]|[\p{L}\p{M}\p{N}._%-]+)/giu
 
 function privateOutputUrl(file: string, text: string) {
   for (const match of text.matchAll(URL_HOST_RE)) {
-    const url = URL.parse(`http://${match[1]}`)
+    const host = match[1] ?? ''
+    // A `%` can spell a letter of the host, or a `/` after it in an encoded address.
+    const url = URL.parse(`http://${host}`) ?? URL.parse(`http://${host.replace(/%.*/, '')}`)
     if (!url || !isPrivateHost(url.hostname)) continue
     return `${prettyFileLine(file, text, match.index)}: private URL in output\n  hint: Replace localhost/private URLs with production URLs before launch.`
   }

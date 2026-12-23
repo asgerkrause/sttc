@@ -206,9 +206,14 @@ export function cases(browser: Browser, url: string) {
               enter: () => void window.snz.onVisible(box, { change: ({ visible }) => void seen.push(visible) }),
             })
             await new Promise((resolve) => setTimeout(resolve, 300))
+            // Both observers see this change in the same frame.
+            window.snz.onVisible(box, { change: ({ visible }) => void seen.push(visible) })
+            window.snz.onActive(box, { change: ({ visible }) => void seen.push(visible) })
+            box.style.display = 'none'
+            await new Promise((resolve) => setTimeout(resolve, 300))
             return seen
           })
-          assert.deepEqual(log, [true])
+          assert.deepEqual(log, [true, false, false, false])
         }),
     ],
     [

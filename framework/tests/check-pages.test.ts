@@ -394,8 +394,15 @@ describe('page names', () => {
 })
 
 test('the launch check finds a private host without a scheme', async () => {
-  expect(await launch('<a href="//localhost:3000/">Demo</a>')).toContain('private URL')
-  expect(await launch('<p>See a//localhost and https://cdn.example.org//10.0.0.1</p>')).toBe('')
+  for (const url of ['//localhost:3000/', '//%6cocalhost:4000', '//127%2E0%2E0%2E1/', 'http://localhost%2Fx'])
+    expect(await launch(`<a href="${url}">Demo</a>`), url).toContain('private URL')
+  expect(await launch('<a href=//localhost:3000/>Demo</a>')).toContain('private URL')
+  for (const url of [
+    'https://a.example.org/x(//localhost)/y',
+    'https://a.example.org/?host=//10.1.2.3',
+    '//a.example.org',
+  ])
+    expect(await launch(`<a href="${url}">Demo</a>`), url).toBe('')
 })
 
 test('content_text is prose in the feed only', async () => {

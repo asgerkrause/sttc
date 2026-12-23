@@ -133,7 +133,9 @@ function reportFirstState(sub) {
   const observer = new IntersectionObserver(
     ([entry]) => {
       observer.disconnect()
-      if (visibilitySubscriptions.has(sub)) updateVisibilitySubscription(sub, isVisibleEntry(entry, threshold), entry)
+      // The shared observer may have reported a change first.
+      if (sub.lastState !== undefined || !visibilitySubscriptions.has(sub)) return
+      updateVisibilitySubscription(sub, isVisibleEntry(entry, threshold), entry)
     },
     { rootMargin, threshold },
   )
