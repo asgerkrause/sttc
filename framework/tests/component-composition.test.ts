@@ -77,12 +77,13 @@ describe('shared site facts', () => {
 
   test('explicit component data and optional site attributes keep their meaning', async () => {
     const html = await main(
-      page('<Brand /><Local /><Local site="Local label" />', {
+      page('<Brand /><Local /><Local site="Local label" /><Loose /><Loose site="Loose label" />', {
         Brand: '<script type="application/json" data-snz>{"site":{"name":"Brand data"}}</script><b>{{site.name}}</b>',
         Local: '<!-- @attr site Alternative name. --><p>{#if site}{{site}}{:else}No label{/if}</p>',
+        Loose: '<p>{#if site}{{site}}{:else}None{/if}</p>',
       }),
     )
-    expect(html).toBe('<b>Brand data</b><p>No label</p><p>Local label</p>')
+    expect(html).toBe('<b>Brand data</b><p>No label</p><p>Local label</p><p>None</p><p>Loose label</p>')
   })
 })
 

@@ -53,7 +53,7 @@ async function writeIfMissing(path: string, content: string) {
 const options = new Map<string, string>()
 for (let i = kind === 'cms' ? 1 : 2; i < args.length; i++) {
   const flag = args[i]
-  if (flag === '--force' || (flag === '--demo' && kind === 'component')) continue
+  if (flag === '--' || flag === '--force' || (flag === '--demo' && kind === 'component')) continue
   if (kind !== 'collection' || !['--route', '--template', '--label'].includes(flag) || options.has(flag)) {
     console.error(`Unexpected argument "${flag}" for sttc new ${kind}. Run sttc new --help.`)
     process.exit(1)

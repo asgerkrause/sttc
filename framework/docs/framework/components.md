@@ -44,7 +44,7 @@ Attribute names may contain hyphens. `@attr aria-label Name.` renders with `{{ar
 
 Every component can read `{{siteName}}` and `{{currentYear}}`. Set `SOURCE_DATE_EPOCH` to Unix seconds when reproducible timestamps and year output are required.
 
-The shell, authored pages and components can reuse public facts from `src/site.json`. With `contact.email` set, a shared component can render `<a href="mailto:{{site.contact.email}}">Start a project</a>`. Put that component in the page body when its text and target belong in the route Markdown. You can also pass a fact explicitly, for example `<Inquiry email="{{site.contact.email}}" />` with an `@attr email!` contract. A component’s own data or declared attribute named `site` takes priority. Component `{#each}` still requires a data block.
+The shell, authored pages and components can reuse public facts from `src/site.json`. With `contact.email` set, a shared component can render `<a href="mailto:{{site.contact.email}}">Start a project</a>`. Put that component in the page body when its text and target belong in the route Markdown. You can also pass a fact explicitly, for example `<Inquiry email="{{site.contact.email}}" />` with an `@attr email!` contract. In the shell and components, use dotted fields. A bare `{{site}}` does not expose the configuration. Local data and component inputs named `site` take priority. Component `{#each}` still requires a data block.
 
 ## Placeholders and escaping
 

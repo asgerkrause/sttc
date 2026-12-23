@@ -15,6 +15,7 @@ type SyncResult = {
   updated: string[]
   unchanged: string[]
   missing: string[]
+  outdated: string[]
   conflicts: string[]
 }
 
@@ -45,6 +46,7 @@ export async function syncSkills({ sourceRoot, projectRoot, check = false }: Syn
     updated: [],
     unchanged: [],
     missing: [],
+    outdated: [],
     conflicts: [],
   }
   const writes: Array<{ name: string; path: string; content: string; kind: 'created' | 'updated' }> = []
@@ -82,6 +84,7 @@ export async function syncSkills({ sourceRoot, projectRoot, check = false }: Syn
       result.conflicts.push(name)
       continue
     }
+    if (check) result.outdated.push(name)
     writes.push({ name, path: destinationPath, content: source, kind: 'updated' })
   }
 
@@ -104,7 +107,7 @@ export async function syncSkills({ sourceRoot, projectRoot, check = false }: Syn
 
 async function main() {
   const args = process.argv.slice(2)
-  if (args[0] !== 'sync' || args.some((arg) => !['sync', '--check'].includes(arg))) {
+  if (args[0] !== 'sync' || args.slice(1).some((arg) => arg !== '--check')) {
     console.error('Usage: sttc skills sync [--check]')
     process.exit(1)
   }
@@ -115,7 +118,7 @@ async function main() {
     check: args.includes('--check'),
   })
 
-  for (const key of ['created', 'updated', 'unchanged', 'missing', 'conflicts'] as const) {
+  for (const key of ['created', 'updated', 'unchanged', 'missing', 'outdated', 'conflicts'] as const) {
     if (result[key].length > 0) console.log(`${key}: ${result[key].join(', ')}`)
   }
   process.exit(result.code)

@@ -2,7 +2,7 @@
 name: snz-marketing
 description: Use when building or revising an STTC marketing site or landing page from a brief, from approved facts and a visitor action through launch checks.
 ---
-<!-- @snz-skill snz-marketing 544e21bdc44e90b53a66f70aa1ff8b1163173f39956724cbee137dcc1cbc1348 -->
+<!-- @snz-skill snz-marketing 252346af8674a9086ae5f2604ab289336a2ce03574853fe7e0b5690813ba2487 -->
 
 # From a brief to a marketing site
 
@@ -17,6 +17,19 @@ Run `bun run build` and read `.snz/components-catalog.md` before composing. Use 
 - Put shared public facts in the supported fields of `src/site.json`. Use them in the shell, pages and [components](../snz-component/SKILL.md). For example, with `contact.email` set, one reusable component can render `<a href="mailto:{{site.contact.email}}">Start a project</a>`. Put a local event on it with `track="Project inquiry"` on the component call if requested.
 - Start at `src/pages/index.html`. Use the visitor’s language for one visible H1, the answer to their main question and a specific reason to believe it. Put the action in the page body. The shell’s navigation and footer are absent from route Markdown. Add [collections](../snz-collection/SKILL.md) only for repeated records.
 - Give each public page a distinct `title` and `description` on `<SEO />` in its leading `<head>`. Keep section IDs distinct from heading slugs. Reuse project styles, responsive `Image` and meaningful alternatives. Replace starter branding and the sharing image with approved material.
+
+To reuse one fact in a page’s description and body, put route JSON after `</head>`. Replace the example with approved copy.
+
+```html
+<head>
+  <SEO title="Work" description="{{summary}}" />
+</head>
+<script type="application/json" data-snz>{ "summary": "Field notes on the signs, maps and website for a public archive." }</script>
+<Section id="selected-work">
+  <h1>Work</h1>
+  <p>{{summary}}</p>
+</Section>
+```
 
 ## Prove the result
 

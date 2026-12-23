@@ -94,7 +94,15 @@ describe('skill synchronization', () => {
       const result = await syncSkills({ sourceRoot, projectRoot, check: true })
 
       expect(result).toMatchObject({ code: 1, missing: ['snz-component'] })
-      expect(await Bun.file(join(projectRoot, '.agents', 'skills', 'snz-component', 'SKILL.md')).exists()).toBe(false)
+      const installed = Bun.file(join(projectRoot, '.agents', 'skills', 'snz-component', 'SKILL.md'))
+      expect(await installed.exists()).toBe(false)
+
+      await syncSkills({ sourceRoot, projectRoot })
+      const previous = await installed.text()
+      await writeManagedSkill(sourceRoot, '# Component v2\n')
+      const pending = await syncSkills({ sourceRoot, projectRoot, check: true })
+      expect(pending).toMatchObject({ code: 1, outdated: ['snz-component'], updated: [] })
+      expect(await installed.text()).toBe(previous)
     } finally {
       await rm(root, { recursive: true, force: true })
     }

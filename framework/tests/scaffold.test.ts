@@ -72,6 +72,22 @@ describe('CLI exploration', () => {
     }
   })
 
+  test('accepts Bun’s option separator before scaffold flags', async () => {
+    const dir = await tempProject()
+    try {
+      for (const args of [
+        ['route', 'work', '--', '--force'],
+        ['collection', 'projects', '--', '--route', 'work/{slug}'],
+      ]) {
+        const result = await runBun(binPath, ['new', ...args], dir)
+        expect(result.code, result.stderr).toBe(0)
+      }
+      expect(await readFile(join(dir, 'content/collections.json'), 'utf8')).toContain('work/{slug}')
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
   test('refuses unsupported arguments before writing any source', async () => {
     const dir = await tempProject()
     try {
@@ -84,6 +100,7 @@ describe('CLI exploration', () => {
         ['new', 'collection', 'work', '--rouet', 'news/{slug}'],
         ['new', 'post', 'hello', 'world'],
         ['new', 'cms', 'help'],
+        ['skills', 'sync', 'sync'],
       ]) {
         const result = await runBun(binPath, args, dir)
         expect(result.code, args.join(' ')).not.toBe(0)
