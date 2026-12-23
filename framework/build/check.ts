@@ -914,16 +914,29 @@ function privateOutputUrl(file: string, text: string) {
   }
 }
 
-const URL_ATTRS = new Set(
-  'href src srcset imagesrcset action formaction poster data xlink:href background cite longdesc ping'.split(' '),
-)
+/** Attributes that hold a URL, and the tags they do so on. Elsewhere, as on a custom element, they may be prose. */
+const URL_ATTRS = new Map([
+  ['href', /^/],
+  ['xlink:href', /^/],
+  ['src', /^(?:audio|embed|frame|iframe|img|input|script|source|track|video)$/i],
+  ['srcset', /^(?:img|source)$/i],
+  ['imagesrcset', /^link$/i],
+  ['poster', /^video$/i],
+  ['data', /^object$/i],
+  ['action', /^form$/i],
+  ['formaction', /^(?:button|input)$/i],
+  ['ping', /^(?:a|area)$/i],
+  ['cite', /^(?:blockquote|del|ins|q)$/i],
+  ['longdesc', /^(?:frame|iframe|img)$/i],
+  ['background', /^(?:body|table|tbody|td|tfoot|th|thead|tr)$/i],
+])
 
 /** Finds what the text search cannot: a URL without a scheme, or one spelled with entities. */
 function privateAttrUrl({ file, html, tokens }: Page) {
-  for (const { attrs, index } of tokens) {
+  for (const { name: tag, attrs, index } of tokens) {
     if (!attrs) continue
     for (const [name, source] of readAttrs(attrs)) {
-      if (!URL_ATTRS.has(name)) continue
+      if (!URL_ATTRS.get(name)?.test(tag)) continue
       const value = decodeEntities(source)
       const urls = name.endsWith('srcset') ? srcsetUrls(value) : name === 'ping' ? value.split(/[\t\n\f\r ]+/) : [value]
       for (const url of urls) {
