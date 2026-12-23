@@ -75,77 +75,100 @@ export type HtmlToken = {
  * With `wanted`, a tag without attributes may be left out when its name does not match.
  */
 export function* htmlTokens(html: string, from = 0, wanted?: RegExp, inText = false): Generator<HtmlToken> {
-  const textTokens = (to: number) =>
-    inText ? htmlTokens(html.slice(0, to), pos, wanted, inText) : componentTags(html.slice(0, to), pos, to)
-  const unclosed = new Set<string>()
-  let inHead = false
-  let svgDepth = 0
-  let endless = 0
-  let pos = from
+  const scan: Scan = { html, pos: from, wanted, inText, unclosed: new Set(), inHead: false, svgDepth: 0, endless: 0 }
   while (true) {
-    const index = html.indexOf('<', pos)
+    const index = html.indexOf('<', scan.pos)
     if (index < 0) return
     const kind = html.charCodeAt(index + 1) === 47 ? 'close' : 'open'
     const nameAt = index + (kind === 'close' ? 2 : 1)
     const plain = plainTagName(html, nameAt)
     if (plain && !STATEFUL_RE.test(plain)) {
-      pos = nameAt + plain.length + 1
+      scan.pos = nameAt + plain.length + 1
       if (!wanted || wanted.test(plain))
-        yield { kind, name: plain, attrs: '', selfClosing: false, body: '', index, end: pos }
+        yield { kind, name: plain, attrs: '', selfClosing: false, body: '', index, end: scan.pos }
       continue
     }
     HTML_TOKEN_RE.lastIndex = index
     const m = HTML_TOKEN_RE.exec(html)
     if (!m) return
-    pos = m.index + m[0].length
-    if (m[0] === '<![CDATA[') {
-      const end = html.indexOf(']]>', pos)
-      if (end < 0) continue
-      yield* textTokens(end)
-      pos = end
-      continue
+    scan.pos = m.index + m[0].length
+    const token = tagToken(m)
+    const { name, attrs } = token
+    // An HTML tag may have components in its attributes.
+    const nested = !!m[6] || (attrs.includes('<') && !COMPONENT_NAME_RE.test(name))
+    if (name && !nested && !STATEFUL_RE.test(name.toLowerCase())) yield token
+    else yield* otherTokens(scan, m, token)
+  }
+}
+
+/** Where `htmlTokens` stands in its source, and what it has seen that changes how it reads on. */
+type Scan = {
+  html: string
+  pos: number
+  wanted?: RegExp
+  inText: boolean
+  unclosed: Set<string>
+  inHead: boolean
+  svgDepth: number
+  endless: number
+}
+
+/**
+ * The tokens of a match that is no ordinary tag. On its own because these are rare: inside the loop above, the
+ * JavaScript engine spends more time optimizing this code than a build spends running it.
+ */
+function* otherTokens(scan: Scan, m: RegExpExecArray, first: HtmlToken): Generator<HtmlToken> {
+  const { html, unclosed } = scan
+  const textTokens = (to: number) =>
+    scan.inText
+      ? htmlTokens(html.slice(0, to), scan.pos, scan.wanted, scan.inText)
+      : componentTags(html.slice(0, to), scan.pos, to)
+  if (m[0] === '<![CDATA[') {
+    const end = html.indexOf(']]>', scan.pos)
+    if (end < 0) return
+    yield* textTokens(end)
+    scan.pos = end
+    return
+  }
+  let token = first
+  if (token.kind === 'comment' || token.kind === 'broken') {
+    yield token
+    return
+  }
+  const name = token.name.toLowerCase()
+  const inner: HtmlToken[] = []
+  if (m[6] || (!/^[A-Z]/.test(token.name) && /<\/?[A-Z]/.test(token.attrs))) {
+    const nameEnd = html.indexOf(token.name, m.index) + token.name.length
+    // Each tag that never ends is read to the end of the source, so stop trying after a few.
+    const tag = scan.endless < 20 ? readTag(html, nameEnd, unclosed, inner) : null
+    if (!tag) {
+      scan.endless++
+      if (!m[6]) yield token
+      scan.pos = nameEnd
+      return
     }
-    let token = tagToken(m)
-    const name = token.name.toLowerCase()
-    const plainTag = !m[6] && /^[a-z]/.test(token.name) && !STATEFUL_RE.test(name) && !token.attrs.includes('<')
-    if (token.kind === 'comment' || token.kind === 'broken' || plainTag) {
-      yield token
-      continue
-    }
-    const inner: HtmlToken[] = []
-    if (m[6] || (!/^[A-Z]/.test(token.name) && /<\/?[A-Z]/.test(token.attrs))) {
-      const nameEnd = html.indexOf(token.name, m.index) + token.name.length
-      // Each tag that never ends is read to the end of the source, so stop trying after a few.
-      const tag = endless < 20 ? readTag(html, nameEnd, unclosed, inner) : null
-      if (!tag) {
-        endless++
-        if (!m[6]) yield token
-        pos = nameEnd
-        continue
-      }
-      token = { ...token, ...tag }
-      pos = token.end
-    }
-    if (token.name === 'head' || token.name === 'body') inHead = token.name === 'head' && token.kind === 'open'
-    if (token.name === 'svg' && !token.selfClosing) {
-      svgDepth = Math.max(0, svgDepth + (token.kind === 'open' ? 1 : -1))
-    }
-    const raw = RAW_NAME_RE.test(token.name)
-    // Only the page's own <title> is text. An SVG's holds markup, and outside <head> there is no other.
-    const textOnly = TEXT_NAME_RE.test(token.name) || (inHead && !svgDepth && token.name === 'title')
-    const close =
-      token.kind === 'open' && !token.selfClosing && (raw || textOnly)
-        ? closeTag(html, name, pos, unclosed, svgDepth > 0)
-        : null
-    if (raw && close) {
-      pos = close.index + close[0].length
-      yield { ...token, kind: 'raw', body: html.slice(token.end, close.index), end: pos }
-    } else yield token
-    yield* inner
-    if (textOnly && close) {
-      yield* textTokens(close.index)
-      pos = close.index
-    }
+    token = { ...token, ...tag }
+    scan.pos = token.end
+  }
+  if (token.name === 'head' || token.name === 'body') scan.inHead = token.name === 'head' && token.kind === 'open'
+  if (token.name === 'svg' && !token.selfClosing) {
+    scan.svgDepth = Math.max(0, scan.svgDepth + (token.kind === 'open' ? 1 : -1))
+  }
+  const raw = RAW_NAME_RE.test(token.name)
+  // Only the page's own <title> is text. An SVG's holds markup, and outside <head> there is no other.
+  const textOnly = TEXT_NAME_RE.test(token.name) || (scan.inHead && !scan.svgDepth && token.name === 'title')
+  const close =
+    token.kind === 'open' && !token.selfClosing && (raw || textOnly)
+      ? closeTag(html, name, scan.pos, unclosed, scan.svgDepth > 0)
+      : null
+  if (raw && close) {
+    scan.pos = close.index + close[0].length
+    yield { ...token, kind: 'raw', body: html.slice(token.end, close.index), end: scan.pos }
+  } else yield token
+  yield* inner
+  if (textOnly && close) {
+    yield* textTokens(close.index)
+    scan.pos = close.index
   }
 }
 
