@@ -50,20 +50,20 @@ function launch(body: string, url = 'https://fixture.test') {
 }
 
 describe('internal links', () => {
-  test('a missing route fails with a fragment, a query, any quoting, or an entity', async () => {
+  test('a missing route fails with a fragment, a query, either quote, or an entity', async () => {
     const error = await buildError(
-      page(`<a href="/one/#team">1</a><a href="/two/?x=1">2</a><a href='/three/'>3</a><a href=/four/>4</a>
+      page(`<a href="/one/#team">1</a><a href="/two/?x=1">2</a><a href='/three/' title="href=x">3</a>
 <a HREF="/f&#105;ve/">5</a><map><area href="/six/" alt="6"></map>`),
     )
     const missing = [...error.matchAll(/: broken route (\S+)/g)].map((match) => match[1])
-    expect(missing).toEqual(['/five/', '/four/', '/one/', '/six/', '/three/', '/two/'])
+    expect(missing).toEqual(['/five/', '/one/', '/six/', '/three/', '/two/'])
   })
 
-  test('comments, code samples, data attributes, and other hosts are not links', async () => {
+  test('comments, code samples, data attributes, other hosts, and unquoted values are not checked links', async () => {
     expect(
       await buildError(
         page(`<!-- <a href="/old/">Old</a> --><pre><code>&lt;a href="/pricing/"&gt;</code></pre><div data-href="/x/">x</div>
-<a href="//example.org/x">Ext</a><a href="https://example.org/y">Ext</a><a href="#top">Top</a>`),
+<a href="//example.org/x">Ext</a><a href="https://example.org/y">Ext</a><a href="#top">Top</a><a href=/bare/>B</a>`),
       ),
     ).toBe('')
   })

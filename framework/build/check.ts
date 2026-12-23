@@ -200,8 +200,9 @@ function siteRelative(value: string, siteUrl?: string) {
   return value.slice(origin.length)
 }
 
-/** The path of a root-relative link. Relative and absolute URLs are not checked. */
+/** The path of a root-relative link. Relative and absolute URLs are not checked, and neither is an unquoted href. */
 function rootLinks(link: HtmlToken) {
+  if (/\shref\s*=\s*[^\s"]/i.test(link.attrs.replace(/"[^"]*"|'[^']*'/g, '""'))) return []
   const href = attrOf(link, 'href')?.trim() ?? ''
   return /^\/(?!\/)/.test(href) ? [href.replace(/[?#][\s\S]*$/, '')] : []
 }
