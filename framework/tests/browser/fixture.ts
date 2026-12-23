@@ -50,6 +50,12 @@ export async function createFixture() {
         `<section id="intro"><h1>${title}</h1><Probe /><a href="/">Home</a><a href="/docs/">Read docs</a><a href="#target">Go to target</a></section><section id="target"><h2>Target</h2></section>`,
       )
     }
+    // Inner is the root of Outer, so one element carries both components.
+    const mount = (name: string) =>
+      `<script>el.dataset.${name} = String(Number(el.dataset.${name} || 0) + 1); return () => { el.dataset.${name} = 'cleaned' }</script>`
+    await write('components/Inner.html', `<p>Shared root</p>\n${mount('inner')}`)
+    await write('components/Outer.html', `<Inner />\n${mount('outer')}`)
+    await write('pages/shared.html', '<section id="shared"><h1>Shared</h1><Outer /><Inner /></section>')
     await write('pages/404.html', '<section id="missing"><h1>Fixture not found</h1><a href="/">Home</a></section>')
     await write('app.ts', 'export {}\n')
     await write(

@@ -103,6 +103,19 @@ export function cases(browser: Browser, url: string) {
         }),
     ],
     [
+      'two scripted components on one root both mount once',
+      () =>
+        inPage(browser, url, async (page) => {
+          await page.goto(url + '/shared/')
+          await page.waitForFunction(() => window.browserProbe.pages.length > 0)
+          const roots = await page.locator('p').evaluateAll((els) => els.map((el) => ({ ...el.dataset })))
+          assert.deepEqual(roots, [
+            { snzComponent: 'Inner Outer', inner: '1', outer: '1' },
+            { snzComponent: 'Inner', inner: '1' },
+          ])
+        }),
+    ],
+    [
       'every mount function runs once per root',
       () =>
         inPage(
