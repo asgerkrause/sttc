@@ -1,6 +1,6 @@
 import { readFile } from 'fs/promises'
 import { join } from 'path'
-import type { ContentRoute } from './content'
+import { isoDate, type ContentRoute } from './content'
 import { slugify } from './markdown'
 import type { RouteGraph } from './route-graph'
 import { escapeHtml } from './html'
@@ -14,8 +14,21 @@ export type GeneratedRouteOptions = {
   route?: string
 }
 
+const HTML_DATE_RE = /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/
+
+function postDate(post: ContentRoute) {
+  return post.date ?? isoDate(post.data.date) ?? ''
+}
+
 function sortedPosts(posts: ContentRoute[]) {
-  return [...posts].sort((a, b) => (b.data.date ?? '').localeCompare(a.data.date ?? ''))
+  return [...posts].sort((a, b) => postDate(b).localeCompare(postDate(a)))
+}
+
+/** The written date when HTML accepts it, else the normalized one. */
+function postTime(post: ContentRoute) {
+  const written = post.data.date ?? ''
+  const datetime = HTML_DATE_RE.test(written) ? written : postDate(post).replace('T00:00:00.000Z', '')
+  return `<time datetime="${datetime}">${escapeHtml(written)}</time>`
 }
 
 function postLinkList(posts: ContentRoute[]) {
@@ -24,7 +37,7 @@ function postLinkList(posts: ContentRoute[]) {
       (p) => `
   <article class="post-item">
     <h2 class="post-item-title"><a href="/${p.slug}/">${escapeHtml(p.data.title)}</a></h2>
-    <p class="post-item-meta"><time datetime="${p.data.date ?? ''}">${p.data.date ?? ''}</time></p>
+    <p class="post-item-meta">${postTime(p)}</p>
     <p class="post-item-desc">${escapeHtml(p.data.description ?? '')}</p>
   </article>`,
     )

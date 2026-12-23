@@ -1,0 +1,183 @@
+import { describe, expect, test } from 'bun:test'
+import { compileContentFrom, isoDate } from '../build/content'
+import { withSite, type SiteFiles } from './site'
+
+const POST_TEMPLATE = '<article><h1>{{title}}</h1><p>{{tagsHtml}}</p>{{body}}</article>'
+const PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+  'base64',
+)
+
+function post(body: string, extra = '', date = '2026-01-02', title = 'One') {
+  return `---\ntitle: ${title}\ndescription: A post.\ndate: ${date}\n${extra}---\n${body}\n`
+}
+
+function posts(files: SiteFiles) {
+  return {
+    'src/components/Section.html': '<section>{{slot}}</section>',
+    'src/templates/post.html': POST_TEMPLATE,
+    ...files,
+  }
+}
+
+function boats(frontMatter: string, required = ['title']) {
+  const collection = { name: 'boats', path: 'content/boats', template: 'boat.html', route: 'fleet/{slug}', required }
+  return {
+    'content/collections.json': JSON.stringify({ collections: [collection] }),
+    'content/boats/solo.md': `---\ntitle: Solo\n${frontMatter}---\nBody\n`,
+    'src/templates/boat.html': POST_TEMPLATE,
+  }
+}
+
+describe('media references', () => {
+  test('page and feed publish the same optimized path', async () => {
+    const body = '![A](/assets/images/pic.png)\n\n![B](/src/images/pic.png)\n\n`/src/images/pic.png`'
+    await withSite(posts({ 'content/posts/one.md': post(body), 'src/images/pic.png': PNG }), async (site) => {
+      await site.build()
+      const page = await site.dist('insights/one/index.html')
+      expect(page.match(/src="\/assets\/images\/pic\.webp"/g)).toHaveLength(2)
+      const feed = await site.dist('feed.json')
+      expect(feed.match(/\(\/assets\/images\/pic\.webp\)/g)).toHaveLength(2)
+      expect(feed).toContain('`/src/images/pic.png`')
+    })
+  })
+
+  test('absolute URLs and code samples stay as written', async () => {
+    const kept = [
+      '![P](https://cdn.test/assets/images/photo.jpg)',
+      '![L](//cdn.test/src/images/logo.svg)',
+      '![Q](https://cdn.test/resize?src=/assets/images/photo.jpg)',
+      '```md\n![x](/src/images/logo.svg)\n![x](/src/images/a.png)\n```',
+    ].join('\n\n')
+    const files = posts({ 'content/posts/one.md': post(`${kept}\n\n![R](../../src/images/a.png)`) })
+    await withSite(files, async ({ dir }) => {
+      const [route] = await compileContentFrom({ rootDir: dir })
+      expect(route?.markdown.trim()).toBe(`${kept}\n\n![R](../../assets/images/a.webp)`)
+      expect(route?.body).toContain('src="https://cdn.test/assets/images/photo.jpg"')
+    })
+  })
+})
+
+test('unsafe content errors count the front matter lines', async () => {
+  const files = posts({ 'content/posts/one.md': post('one\n\nsee [x](javascript:alert)') })
+  await withSite(files, async ({ dir }) => {
+    await expect(compileContentFrom({ rootDir: dir })).rejects.toMatchObject({ file: 'content/posts/one.md', line: 8 })
+  })
+})
+
+test('a post with Windows line endings and a byte order mark builds', async () => {
+  const source = `\ufeff${post('Body').replaceAll('\n', '\r\n')}`
+  await withSite(posts({ 'content/posts/one.md': source }), async ({ dir }) => {
+    const [route] = await compileContentFrom({ rootDir: dir })
+    expect(route?.data.title).toBe('One')
+    expect(route?.body).toContain('<p>Body</p>')
+  })
+})
+
+test('required fields accept lists and objects, not empty ones', async () => {
+  for (const seats of ['[Bow, Stern]', '{count: 6}', 'false']) {
+    await withSite(boats(`seats: ${seats}\n`, ['title', 'seats']), async ({ dir }) => {
+      expect(await compileContentFrom({ rootDir: dir })).toHaveLength(1)
+    })
+  }
+  for (const [frontMatter, field] of [
+    ['seats: []\n', 'seats'],
+    ['seats: ""\n', 'seats'],
+    ['description: [a]\n', 'description'],
+  ]) {
+    await withSite(boats(frontMatter ?? '', ['title', field ?? '']), async ({ dir }) => {
+      await expect(compileContentFrom({ rootDir: dir })).rejects.toThrow(`missing "${field}"`)
+    })
+  }
+})
+
+describe('dates', () => {
+  test.each([
+    ['2026-05-26', '2026-05-26T00:00:00.000Z'],
+    ['2026-05-26T00:30:00+02:00', '2026-05-25T22:30:00.000Z'],
+    ['2026-05-26 23:30:00 -0300', '2026-05-27T02:30:00.000Z'],
+    ['2026-05-26T00:30:00+02', '2026-05-25T22:30:00.000Z'],
+    ['Tue, 26 May 2026 10:00:00 GMT', '2026-05-26T10:00:00.000Z'],
+    ['May 26 2026 10:00 +0200', '2026-05-26T08:00:00.000Z'],
+    ['2026-02-31', undefined],
+    ['2026-02-31T10:00:00+02:00', undefined],
+    ['soon', undefined],
+  ])('%s', (written, iso) => {
+    expect(isoDate(written)).toBe(iso)
+  })
+
+  test('a date without a zone is UTC on every build machine', async () => {
+    const script = `import { isoDate } from '${import.meta.dir}/../build/content'
+console.log(['2026-05-26 00:30', '2026-05-26T00:30:00', 'May 26, 2026', '2026/05/26'].map((d) => isoDate(d)).join())`
+    for (const TZ of ['UTC', 'Europe/Copenhagen', 'America/New_York']) {
+      const run = Bun.spawn(['bun', '-e', script], { env: { ...process.env, TZ } })
+      expect((await new Response(run.stdout).text()).trim()).toBe(
+        '2026-05-26T00:30:00.000Z,2026-05-26T00:30:00.000Z,2026-05-26T00:00:00.000Z,2026-05-26T00:00:00.000Z',
+      )
+    }
+  })
+
+  test.each(['dateModified', 'modified', 'updated'])('%s is the modified date in every output', async (key) => {
+    const files = posts({ 'content/posts/one.md': post('Body', `${key}: 2026-02-03\n`) })
+    await withSite(files, async (site) => {
+      await site.build()
+      expect(await site.dist('insights/one/index.html')).toContain('modified_time" content="2026-02-03T00:00:00.000Z"')
+      expect(await site.dist('sitemap.xml')).toContain('<lastmod>2026-02-03T00:00:00.000Z</lastmod>')
+    })
+  })
+
+  test('the posts index sorts by date and emits a valid datetime', async () => {
+    const files = posts({
+      'content/posts/old.md': post('Body', '', 'May 5, 2020', 'Old'),
+      'content/posts/new.md': post('Body', '', '2026-01-02', 'New'),
+    })
+    await withSite(files, async (site) => {
+      await site.build()
+      const index = await site.dist('insights/index.html')
+      expect(index.indexOf('>New<')).toBeLessThan(index.indexOf('>Old<'))
+      expect(index).toContain('<time datetime="2020-05-05">May 5, 2020</time>')
+      expect(index).toContain('<time datetime="2026-01-02">2026-01-02</time>')
+    })
+  })
+})
+
+test('the RSS feed drops characters XML forbids', async () => {
+  const files = posts({ 'content/posts/one.md': post('Body', '', '2026-01-02', '"Line\\vone\\u0000 \\U0001F600"') })
+  await withSite(files, async (site) => {
+    await site.build()
+    expect(await site.dist('feed.xml')).toContain('<title>Lineone \u{1f600}</title>')
+  })
+})
+
+describe('tag links', () => {
+  test('only tags with a page become links', async () => {
+    const files = {
+      ...posts({
+        'content/posts/one.md': post('Body', 'tags: [Shared]\n'),
+        'content/posts/wip.md': post('Body', 'draft: true\ntags: [Shared, Launch]\n', '2026-01-02', 'Wip'),
+      }),
+      ...boats('tags: [Shared, "R&D", Own]\n'),
+      'src/pages/tags/own.html': '<h1>Own</h1>',
+    }
+    await withSite(files, async (site) => {
+      await site.build()
+      const shared = '<a href="/tags/shared/">Shared</a>'
+      expect(await site.dist('fleet/solo/index.html')).toContain(
+        `<p>${shared} R&amp;D <a href="/tags/own/">Own</a></p>`,
+      )
+      const routes = await compileContentFrom({ rootDir: site.dir, includeDrafts: true })
+      expect(routes.find((route) => route.draft)?.body).toContain(`<p>${shared} Launch</p>`)
+    })
+  })
+
+  test('an unlisted post does not count', async () => {
+    const files = posts({
+      'src/templates/post.html': `<head><SEO title="{{title}}" unlisted /></head>${POST_TEMPLATE}`,
+      'content/posts/one.md': post('Body', 'tags: [Snow]\n'),
+    })
+    await withSite(files, async (site) => {
+      await site.build()
+      expect(await site.dist('insights/one/index.html')).toContain('<p>Snow</p>')
+    })
+  })
+})

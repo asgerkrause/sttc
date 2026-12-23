@@ -24,9 +24,9 @@ To change the posts route, declare `posts` in `content/collections.json`; `route
 }
 ```
 
-The generated index and tag pages use renderer markup unless the project supplies `src/templates/posts-index.html` or `src/templates/tags.html`. `posts-index.html` receives `title`, `path`, `items` (a rendered link list), and `posts` (front matter plus `slug`, `path`, and `tags`) for `{#each}`; `tags.html` receives `tag` in place of `title`. Tag links in a post render as plain anchors through `{{tagsHtml}}`. The `/tags/` index has no template override.
+The generated index and tag pages use renderer markup unless the project supplies `src/templates/posts-index.html` or `src/templates/tags.html`. `posts-index.html` receives `title`, `path`, `items` (a rendered link list), and `posts` (front matter plus `slug`, `path`, and `tags`) for `{#each}`; `tags.html` receives `tag` in place of `title`. `{{tagsHtml}}` renders a tag as a plain link when its page exists, and as text when it does not. A tag that only drafts, unlisted posts, or custom records use gets no generated page. The `/tags/` index has no template override.
 
-Sitemap `lastmod` comes from front matter `dateModified`, else `date`; the build never reads file modification time.
+`date` takes `YYYY-MM-DD`, an ISO date with a time and offset, or another date JavaScript can parse. A date without a time zone is UTC, on every build machine. The modified date is the first valid value of `dateModified`, `modified`, and `updated`. Sitemap `lastmod`, the route manifest, `article:modified_time`, and `BlogPosting` all use it. Without one, `lastmod` falls back to `date`. The build never reads file modification time.
 
 ## Custom collections
 
@@ -34,12 +34,14 @@ Sitemap `lastmod` comes from front matter `dateModified`, else `date`; the build
 
 ## Markdown
 
-Front matter is YAML. Malformed YAML fails the build with the file and the line that breaks the block; a line numbered 1 is the opening `---`.
+Front matter is YAML. Files may use Windows line endings and start with a byte order mark. Malformed YAML fails the build with the file and the line that breaks the block; a line numbered 1 is the opening `---`.
 
 Front matter may set `slug` to override the filename as the URL slug. Use lowercase letters, digits, and single hyphens (`acme-project`); any other value fails with the file and line. A duplicate slug fails like any duplicate route.
 
-Markdown renders at build time through `framework/build/markdown.ts`. Unsafe HTML, unsafe URL protocols, and unsupported media references fail with source context. Write spaces in media file names as `%20` (`/assets/files/my%20doc.pdf`, `image: /src/images/my%20photo.png`); raw spaces are not parsed as URLs. `<Image src="...">` still takes a logical name without spaces. The route Markdown mirrors that discovery emits keep links inside list items and table cells.
+Markdown renders at build time through `framework/build/markdown.ts`. Unsafe HTML, unsafe URL protocols, and unsupported media references fail with the file and line. HTML inside a component meets the same rules. See [Markdown rendering](../decisions/markdown-rendering.md) for the supported syntax and the rules.
+
+A heading takes its id from its text, and a heading without Latin letters or digits gets no id. Two headings with the same text fail the build; reword one of them. Write spaces in media file names as `%20` (`/assets/files/my%20doc.pdf`, `image: /src/images/my%20photo.png`); raw spaces are not parsed as URLs. `<Image src="...">` still takes a logical name without spaces. The route Markdown mirrors that discovery emits keep links inside list items and table cells.
 
 ## Ownership
 
-All route owners share one slug registry. Duplicate authored, content, or generated URLs fail loudly. Media references are normalized through configured public image roots and unsafe paths are rejected.
+All route owners share one slug registry. Duplicate authored, content, or generated URLs fail loudly. Media references are normalized through configured public image roots and unsafe paths are rejected. Only paths on this site change: absolute URLs and code samples stay as written. `feed.json` publishes the normalized paths.
