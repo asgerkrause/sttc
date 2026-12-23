@@ -343,3 +343,41 @@ describe('tag links', () => {
     })
   })
 })
+
+describe('a component error in a post', () => {
+  const template = '<article>\n\n\n\n\n\n<h1>{{title}}</h1>\n{{body}}\n</article>'
+  const frontMatter = post('').split('\n').length - 2
+
+  test.each([
+    ['Text\n\n- a\n- b\n\n<Nope />', 6, undefined],
+    ['Text `<Nope />`\n\n```\n<Nope />\n```\n<Nope />', 6, undefined],
+    ['<Tip title="a" />\n\n\n\n<Tip\n  title="b"\n  size="1" />', 5, undefined],
+    ['Text\n\n<Tip title="a">\n<Nope />\n</Tip>', 4, 3],
+  ])('names the line of the post: %s', async (body, line, frame) => {
+    const files = posts({
+      'src/templates/post.html': template,
+      'src/components/Tip.html': '<!-- @attr title Title -->\n<b title="{{title}}">{{slot}}</b>',
+      'content/posts/one.md': post(body),
+    })
+    await withSite(files, async (site) => {
+      const error = await site.build().catch((err: unknown) => err)
+      expect(error).toMatchObject({ file: 'content/posts/one.md', line: frontMatter + line })
+      const frames = frame ? [{ file: 'content/posts/one.md', line: frontMatter + frame, label: '<Tip />' }] : []
+      expect(error).toMatchObject({ frames })
+    })
+  })
+
+  test('names no line when the template holds the component', async () => {
+    for (const body of ['Text', 'Text `<Nope />`']) {
+      const files = posts({
+        'src/templates/post.html': `${template}<Nope />`,
+        'content/posts/one.md': post(body),
+      })
+      await withSite(files, async (site) => {
+        const error = await site.build().catch((err: unknown) => err)
+        expect(error).toMatchObject({ message: 'Unknown component <Nope />', file: 'content/posts/one.md' })
+        expect(error).toHaveProperty('line', undefined)
+      })
+    }
+  })
+})

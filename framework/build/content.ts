@@ -13,7 +13,7 @@ import {
   render as renderMarkdown,
   slugify,
 } from './markdown'
-import { htmlTokens, readAttr } from './tags'
+import { htmlTokens, isComponentOpen, readAttr } from './tags'
 import { exists, root } from './paths'
 import { discoverSourceRoutes } from './source-files'
 import { escapeHtml } from './html'
@@ -51,6 +51,8 @@ export type ContentRoute = {
   collection: string
   /** Markdown body with site image paths normalized, for feed.json. */
   markdown: string
+  /** The line of the source file that `markdown` starts on. */
+  markdownLine?: number
   /** Display labels parsed from front-matter `tags: [a, b]`; route slugs are derived with slugify. */
   tags: string[]
   /** Draft flag — excluded from prod. Always built in dev with a banner. */
@@ -547,10 +549,33 @@ async function compileFile(
     date,
     collection: collection.name,
     markdown,
+    markdownLine: lineOf(raw, raw.length - body.length),
     tags,
     draft,
   }
   return { route, compose }
+}
+
+/** The line of the source file for a line of `route.body`, or undefined when its tags may come from the template. */
+function sourceLine(route: ContentRoute, line: number | undefined) {
+  const lines = [...htmlTokens(route.body)]
+    .filter((token) => isComponentOpen(token) && lineOf(route.body, token.index) === line)
+    .map(({ name, index }) => {
+      // A code sample holds the same name, escaped. Any tag of the template makes the counts differ.
+      const places = (text: string) => [...text.matchAll(new RegExp(`(?:<|&lt;)${name}\\b`, 'g'))].map((m) => m.index)
+      const rendered = places(route.body)
+      const written = places(route.markdown)
+      const at = rendered.length === written.length ? written[rendered.indexOf(index)] : undefined
+      return at === undefined ? undefined : (route.markdownLine ?? 1) - 1 + lineOf(route.markdown, at)
+    })
+  return lines.every((other) => other === lines[0]) ? lines[0] : undefined
+}
+
+/** Composing counts the lines of the rendered template. Makes an error from it name the lines of the source file. */
+export function withSourceLines(error: unknown, route: ContentRoute) {
+  if (!(error instanceof BuildError)) return error
+  for (const at of [error, ...error.frames]) if (at.file === route.source) at.line = sourceLine(route, at.line)
+  return error
 }
 
 function parseTags(raw: string | undefined): string[] {
