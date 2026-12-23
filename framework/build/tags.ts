@@ -25,6 +25,7 @@ const RAW_NAME_RE = /^(?!Script$|Style$)(?i:script|style)$/
 const TEXT_NAME_RE = /^(?![A-Z]\w*[a-z])(?i:textarea|iframe|xmp|noembed|noframes)$/
 // Names that change how the text after them is read.
 const STATEFUL_RE = /^(?:head|body|svg|title|script|style|textarea|iframe|xmp|noembed|noframes)$/
+const COMPONENT_NAME_RE = /^[A-Z]/
 const ATTR_RE = /([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>][^\s>]*)))?/g
 // Its own copy, because a loop that stops early leaves a position behind.
 const READ_ATTR_RE = new RegExp(ATTR_RE)
@@ -37,10 +38,11 @@ const ATTR_PAIR_RE = /([\w-]+)(?:="([^"]*)")?/g
 
 /** Puts its line before each component tag, so the line survives stripped blocks, branches, loops, and slots. */
 export function markLines(source: string) {
+  if (!/<[A-Z]/.test(source)) return source
   let line = 1
   let cursor = 0
   let out = ''
-  for (const token of htmlTokens(source)) {
+  for (const token of htmlTokens(source, 0, COMPONENT_NAME_RE)) {
     if (!isComponentOpen(token)) continue
     const before = source.slice(cursor, token.index)
     line += before.split('\n').length - 1
@@ -145,6 +147,12 @@ export function* htmlTokens(html: string, from = 0, wanted?: RegExp, inText = fa
       pos = close.index
     }
   }
+}
+
+/** The <script> and <style> elements of an HTML source, `raw` tokens all. Most sources have none. */
+export function* rawElements(html: string, inText = false) {
+  if (!/<(?:script|style)/i.test(html)) return
+  for (const token of htmlTokens(html, 0, RAW_NAME_RE, inText)) if (token.kind === 'raw') yield token
 }
 
 /**
@@ -390,7 +398,7 @@ export function* components(
 ): Generator<ComponentMatch, undefined> {
   if (!/<[A-Z]/.test(html)) return
   // One stream for the whole source, so text after a component inside a <textarea> is still text.
-  const tokens = htmlTokens(html)
+  const tokens = htmlTokens(html, 0, COMPONENT_NAME_RE)
   for (let next = tokens.next(); !next.done; next = tokens.next()) {
     const token = next.value
     if (!isComponentOpen(token)) continue

@@ -7,7 +7,7 @@ import { emitFont, emitStyleFonts, fontFormat, fontMime, fontPreloadsFromCss, is
 import { assetHash } from './hash'
 import { decodeEntities } from './html'
 import { exists } from './paths'
-import { htmlTokens, readAttr } from './tags'
+import { rawElements, readAttr } from './tags'
 
 const COMPONENTS_LINK = '<link rel="stylesheet" href="/assets/css/components.css">'
 const COMPONENTS_MARKER = '<!-- @snz-components-css -->'
@@ -83,8 +83,8 @@ export function stripStyleBlocks(html: string): StyleBlocks {
 export { prepareComponents } from './components'
 
 export function rejectStyleInRoute(html: string, file: string) {
-  for (const token of htmlTokens(html)) {
-    if (token.kind !== 'raw' || token.name.toLowerCase() !== 'style') continue
+  for (const token of rawElements(html)) {
+    if (token.name.toLowerCase() !== 'style') continue
     throw buildErrorAt(`<style> not allowed in routes`, html, token.index, {
       file,
       hint: 'Route <style> blocks are only allowed in authored static routes. Put content styles in component <style> blocks or src/styles.css.',

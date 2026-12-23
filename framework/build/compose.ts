@@ -348,6 +348,7 @@ export function createComposer(
   function readSlots(children: string, template: string) {
     const ownSlots = templateSlotNames(template)
     const named = new Map<string, string>()
+    if (!ownSlots.size) return { rest: children.trim(), named }
     let rest = ''
     let pos = 0
     const tokens = htmlTokens(children)

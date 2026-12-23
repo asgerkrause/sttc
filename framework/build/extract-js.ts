@@ -2,7 +2,7 @@ import { mkdir, readdir, readFile, rm, writeFile } from 'fs/promises'
 import { basename, dirname, join } from 'path'
 import { buildErrorAt, BuildError } from './errors'
 import { assetHash } from './hash'
-import { htmlTokens, readAttr, type HtmlToken } from './tags'
+import { htmlTokens, rawElements, readAttr, type HtmlToken } from './tags'
 
 // The JavaScript MIME types of the HTML standard. Any other type marks data, such as speculation rules.
 const JAVASCRIPT_TYPE_RE =
@@ -23,8 +23,8 @@ export function cutRawElements(html: string, take: (element: HtmlToken) => boole
   const kept: string[] = []
   let cursor = 0
   // Elements shown in a <textarea> are taken too, as they always were.
-  for (const token of htmlTokens(html, 0, undefined, true)) {
-    if (token.kind !== 'raw' || !take(token)) continue
+  for (const token of rawElements(html, true)) {
+    if (!take(token)) continue
     kept.push(html.slice(cursor, token.index))
     cursor = token.end
   }
@@ -87,7 +87,7 @@ export function extractRouteTopScripts(body: string, filename: string): RouteTop
 }
 
 function rejectScriptInRouteBody(html: string, file: string) {
-  for (const token of htmlTokens(html)) {
+  for (const token of rawElements(html)) {
     if (!isJavaScript(token)) continue
     throw buildErrorAt(`<script> only allowed at top of route file`, html, token.index, {
       file,
