@@ -231,8 +231,9 @@ const ESCAPE_RE = /\\([!-/:-@[-`{-~])/g
 // A backslash escape, a code span, a backtick run that opens no code span, or a bracket.
 const SPAN_RE = /\\([!-/:-@[-`{-~])|(`+)(?!`)([\s\S]*?[^`])\2(?!`)|`+|!?\[|\]/g
 // `(url "title")`. The URL has balanced parentheses, or ends at the first `)`.
+// A title may hold quotes, but no parenthesis after one, so it never runs into the next link.
 const TARGET_RE =
-  /\(((?:\\[!-/:-@[-`{-~]|[^()\s]|\((?:[^()\s]|\([^()\s]*\))*\))+|[^)\s]+)(?:\s+"([\s\S]*?)"(?<=(?<!\\)(?:\\\\)*"))?\)/y
+  /\(((?:\\[!-/:-@[-`{-~]|[^()\s]|\((?:[^()\s]|\([^()\s]*\))*\))+|[^)\s]+)(?:\s+"((?:\\[\s\S]|[^"\\])*(?:"(?:\\[\s\S]|[^"\\()\n])*)*)")?\s*\)/y
 
 /**
  * Escapes once. Reads left to right as CommonMark does: a `]` closes the nearest open `[`, and its target is

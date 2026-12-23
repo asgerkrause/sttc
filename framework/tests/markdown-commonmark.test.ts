@@ -83,6 +83,15 @@ describe('inline markdown', () => {
     )
   })
 
+  test('a title ends at its own quote', () => {
+    expect(render('![a](/b "[" ) ![c](/d "e)")')).toBe(
+      '<p><img src="/b" alt="a" title="[" loading="lazy"> <img src="/d" alt="c" title="e)" loading="lazy"></p>',
+    )
+    expect(render('[a](/b "c" x) [d](/e "f "g" h")')).toBe(
+      '<p>[a](/b &quot;c&quot; x) <a href="/e" title="f &quot;g&quot; h">d</a></p>',
+    )
+  })
+
   test('bare allowlisted tags render inline when they pair up', () => {
     expect(render('E = mc<sup>2</sup>, <kbd>K</kbd>, one<br>two')).toBe(
       '<p>E = mc<sup>2</sup>, <kbd>K</kbd>, one<br>two</p>',
