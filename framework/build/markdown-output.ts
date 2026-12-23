@@ -144,7 +144,7 @@ function find(element: Element, names: string[], found: Element[] = []) {
   for (const child of element.children) {
     if (typeof child === 'string') continue
     if (names.includes(child.name)) found.push(child)
-    else find(child, names, found)
+    else if (!SKIPPED_TAGS.has(child.name)) find(child, names, found)
   }
   return found
 }
@@ -172,6 +172,7 @@ function preText(element: Element): string {
     .map((child) => {
       if (typeof child === 'string') return child
       if (child.name === 'br') return '\n'
+      if (SKIPPED_TAGS.has(child.name)) return ''
       return BLOCK_TAGS.has(child.name) ? `\n${preText(child)}\n` : preText(child)
     })
     .join('')

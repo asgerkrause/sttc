@@ -222,3 +222,12 @@ describe('app bundle scopes', () => {
     )
   })
 })
+
+test('a data script in the route head keeps its text', async () => {
+  const json = '{"icon":"<svg><title>Home</title></svg>"}'
+  const head = `<head><SEO title="Home" /><script type="application/json">${json}</script></head>`
+  await withSite({ 'src/pages/index.html': `${head}<h1>Hi</h1>` }, async (site) => {
+    await site.build()
+    expect(await site.dist('index.html')).toContain(`<script type="application/json" data-snz-head>${json}</script>`)
+  })
+})

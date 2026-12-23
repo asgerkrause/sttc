@@ -2,7 +2,7 @@ import { mkdir, readdir, readFile, rm, writeFile } from 'fs/promises'
 import { basename, dirname, join } from 'path'
 import { buildErrorAt, BuildError } from './errors'
 import { assetHash } from './hash'
-import { htmlTokens, readAttr, type HtmlToken } from './tags'
+import { htmlTokens, rawElements, readAttr, type HtmlToken } from './tags'
 
 // The JavaScript MIME types of the HTML standard. Any other type marks data, such as speculation rules.
 const JAVASCRIPT_TYPE_RE =
@@ -23,8 +23,8 @@ export function cutRawElements(html: string, take: (element: HtmlToken) => boole
   const kept: string[] = []
   let cursor = 0
   // Elements shown in a <textarea> are taken too, as they always were.
-  for (const token of htmlTokens(html, 0, undefined, true)) {
-    if (token.kind !== 'raw' || !take(token)) continue
+  for (const token of rawElements(html, true)) {
+    if (!take(token)) continue
     kept.push(html.slice(cursor, token.index))
     cursor = token.end
   }
@@ -87,7 +87,7 @@ export function extractRouteTopScripts(body: string, filename: string): RouteTop
 }
 
 function rejectScriptInRouteBody(html: string, file: string) {
-  for (const token of htmlTokens(html)) {
+  for (const token of rawElements(html)) {
     if (!isJavaScript(token)) continue
     throw buildErrorAt(`<script> only allowed at top of route file`, html, token.index, {
       file,
@@ -195,7 +195,13 @@ export async function writeAppJs(srcAppPath: string, distAppDir: string, blocks:
     }
     // The app stays a module of its own: its minified names and the scripts below cannot capture each other.
     const output = result.outputs.find((file) => file.path.endsWith('.js'))
-    if (output) appImport = `import './app/${basename(output.path)}'\n`
+    if (output) {
+      const path = `'./app/${basename(output.path)}'`
+      const { exports } = new Bun.Transpiler().scan(await output.text())
+      // `*` keeps every name, also a quoted one, but leaves out the default.
+      appImport = `${exports.length ? 'export * from' : 'import'} ${path}\n`
+      if (exports.includes('default')) appImport += `export { default } from ${path}\n`
+    }
   }
 
   // Shields the app from a project package.json with "sideEffects": false, which would drop the import.

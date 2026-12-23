@@ -122,6 +122,15 @@ i{content:"a\\
     }
   })
 
+  test('writes a folder name with spaces as a valid unquoted url()', async () => {
+    const css = await projectCss({
+      'src/styles.css': '@import "./styles/my icons (1)/icons.css";',
+      'src/styles/my icons (1)/icons.css': 'i{background:url(bg.svg)}',
+      'src/styles/my icons (1)/bg.svg': SVG,
+    })
+    expect(css).toContain('url(./my%20icons%20%281%29/bg.svg)')
+  })
+
   test('points a relative url() of an inlined file at the copied asset', async () => {
     const css = await projectCss({
       'src/styles.css': '@import "./styles/card/card.css"; b{background:url(card/bg.svg)}',

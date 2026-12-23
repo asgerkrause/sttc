@@ -121,7 +121,11 @@ describe('absolute image URLs', () => {
   ])('are optimized on %s when written as %s', async (siteUrl, host) => {
     const written = (path: string) => `![A](${host}${path}) https://cdn.test/a.png,${host}${path}`
     const files = posts({
-      'src/site.json': JSON.stringify({ name: 'Fixture', url: siteUrl, description: 'A small site.' }),
+      'src/site.json': JSON.stringify({
+        name: 'Fixture',
+        url: siteUrl,
+        description: 'A small site.',
+      }),
       'src/templates/post.html': '<img alt="" src="{{image}}">{{body}}',
       'content/posts/one.md': post(written('/src/images/a.png'), `image: ${host}/src/images/a.png\n`),
       'src/images/a.png': PNG,
@@ -196,6 +200,22 @@ test('an image path in angle brackets is optimized', async () => {
   })
 })
 
+test('an image name may hold parentheses', async () => {
+  const files = posts({
+    'content/posts/one.md': post('![A](</src/images/a(1).png>) ![B](/src/images/b(2).png) (see /src/images/c.png)'),
+    'src/images/a(1).png': PNG,
+    'src/images/b(2).png': PNG,
+    'src/images/c.png': PNG,
+  })
+  await withSite(files, async (site) => {
+    await site.build()
+    const page = await site.dist('insights/one/index.html')
+    expect(page).toContain('<img src="/assets/images/a(1).webp" alt="A"')
+    expect(page).toContain('<img src="/assets/images/b(2).webp" alt="B"')
+    expect(page).toContain('(see /assets/images/c.webp)')
+  })
+})
+
 test('an unsafe URL error shows the image path as written', async () => {
   for (const [url, body] of [
     ['@/src/images/a.png', '![x](@/src/images/a.png)'],
@@ -259,11 +279,23 @@ describe('dates', () => {
     ['5/6/2026 9:05 AM -0500', '2026-05-06T14:05:00.000Z'],
     ['2026-05T10:00', '2026-05-01T10:00:00.000Z'],
     ['2026T10:00', '2026-01-01T10:00:00.000Z'],
+    ['0001-01-01', '0001-01-01T00:00:00.000Z'],
+    ['0099-12', '0099-12-01T00:00:00.000Z'],
+    ['0001', '0001-01-01T00:00:00.000Z'],
     ['2026-02-31', undefined],
+    ['2026-05-26T10:20+01:', undefined],
     ['2026-02-31T10:00:00+02:00', undefined],
     ['soon', undefined],
   ])('%s', (written, iso) => {
     expect(isoDate(written)).toBe(iso)
+  })
+
+  test('the posts index writes 24:00 as the next day', async () => {
+    const files = { 'content/posts/one.md': post('Body', '', '2025-01-02T24:00') }
+    await withSite(posts(files), async (site) => {
+      await site.build()
+      expect(await site.dist('insights/index.html')).toContain('datetime="2025-01-03">2025-01-02T24:00<')
+    })
   })
 
   test('a date without a zone is UTC on every build machine', async () => {
@@ -375,7 +407,10 @@ describe('a component error in a post', () => {
       })
       await withSite(files, async (site) => {
         const error = await site.build().catch((err: unknown) => err)
-        expect(error).toMatchObject({ message: 'Unknown component <Nope />', file: 'content/posts/one.md' })
+        expect(error).toMatchObject({
+          message: 'Unknown component <Nope />',
+          file: 'content/posts/one.md',
+        })
         expect(error).toHaveProperty('line', undefined)
       })
     }

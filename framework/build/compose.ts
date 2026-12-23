@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'async_hooks'
 import { buildErrorAt, BuildError, lineOf, type BuildErrorFrame } from './errors'
 import { resolveImageAttrs, type ImageMeta } from './images'
 import { rejectStyleInRoute } from './extract-css'
@@ -119,7 +120,8 @@ export function createComposer(
   options: { siteFile?: string } = {},
 ) {
   let siteConfig: SiteConfig | null = null
-  let currentRoute: string | undefined
+  // Routes compose at the same time, so each one carries its own slug.
+  const currentRoute = new AsyncLocalStorage<string>()
   const sources: Omit<Origin, 'line'>[] = []
 
   async function loadSiteConfig(): Promise<SiteConfig> {
@@ -348,6 +350,7 @@ export function createComposer(
   function readSlots(children: string, template: string) {
     const ownSlots = templateSlotNames(template)
     const named = new Map<string, string>()
+    if (!ownSlots.size) return { rest: children.trim(), named }
     let rest = ''
     let pos = 0
     const tokens = htmlTokens(children)
@@ -422,7 +425,7 @@ export function createComposer(
         hint: err instanceof BuildError ? err.hint : 'Check the component attributes and referenced source files.',
       })
     }
-    if (onInstance) onInstance({ name: m.name, attrs: rawAttrs, route: currentRoute })
+    if (onInstance) onInstance({ name: m.name, attrs: rawAttrs, route: currentRoute.getStore() })
 
     const template = loadComponent(m.name, at)
     try {
@@ -613,44 +616,43 @@ export function createComposer(
 <script type="application/ld+json">${schemaJson}</script>`
   }
 
-  async function prepareRoute(raw: string, route: RouteComposeInput) {
+  function prepareRoute(raw: string, route: RouteComposeInput) {
+    return currentRoute.run(route.slug, () => composeRoute(raw, route))
+  }
+
+  async function composeRoute(raw: string, route: RouteComposeInput) {
     const { slug, fileHint, headLinks = [], data = {} } = route
-    currentRoute = slug
-    try {
-      const routedRaw = Object.keys(data).length
-        ? renderTemplate(raw, data, {
-            allowEach: true,
-            placeholders: true,
-            preserveUnknownPlaceholders: true,
-            file: fileHint,
-          })
-        : raw
-      rejectStyleInRoute(routedRaw, fileHint)
-
-      const { seoAttrs, extraHead: seoHead, body } = stripHeadWrapper(routedRaw, fileHint)
-      const inlineSeo = blankComments(body).search(/<SEO\b/i)
-      if (inlineSeo !== -1) {
-        throw buildErrorAt('<SEO /> is only accepted inside the route <head>', body, inlineSeo, {
+    const routedRaw = Object.keys(data).length
+      ? renderTemplate(raw, data, {
+          allowEach: true,
+          placeholders: true,
+          preserveUnknownPlaceholders: true,
           file: fileHint,
-          hint: 'Keep exactly one self-closing <SEO ... /> inside the route <head>.',
         })
-      }
-      const seoOverrides = { ...seoAttrs }
-      validateSeoAttrs(seoOverrides, fileHint)
-      const unlisted = seoBooleanAttr(seoOverrides, 'unlisted', fileHint)
-      delete seoOverrides.unlisted
+      : raw
+    rejectStyleInRoute(routedRaw, fileHint)
 
-      const seoMarkup = await expandSeoMarkup(
-        await mergeSeoAttrs(slug, seoOverrides, fileHint),
-        unlisted || slug === '404',
-      )
-      const composedBody = ensureHeadingIds(await composeAuthored(body, fileHint), fileHint).trimStart()
-      const headExtras = [seoHead, ...headLinks].filter(Boolean)
-      const extraHead = headExtras.length ? `\n${headExtras.join('\n')}` : ''
-      return { html: `<head>\n${seoMarkup}${extraHead}\n</head>\n${composedBody}`, unlisted }
-    } finally {
-      currentRoute = undefined
+    const { seoAttrs, extraHead: seoHead, body } = stripHeadWrapper(routedRaw, fileHint)
+    const inlineSeo = blankComments(body).search(/<SEO\b/i)
+    if (inlineSeo !== -1) {
+      throw buildErrorAt('<SEO /> is only accepted inside the route <head>', body, inlineSeo, {
+        file: fileHint,
+        hint: 'Keep exactly one self-closing <SEO ... /> inside the route <head>.',
+      })
     }
+    const seoOverrides = { ...seoAttrs }
+    validateSeoAttrs(seoOverrides, fileHint)
+    const unlisted = seoBooleanAttr(seoOverrides, 'unlisted', fileHint)
+    delete seoOverrides.unlisted
+
+    const seoMarkup = await expandSeoMarkup(
+      await mergeSeoAttrs(slug, seoOverrides, fileHint),
+      unlisted || slug === '404',
+    )
+    const composedBody = ensureHeadingIds(await composeAuthored(body, fileHint), fileHint).trimStart()
+    const headExtras = [seoHead, ...headLinks].filter(Boolean)
+    const extraHead = headExtras.length ? `\n${headExtras.join('\n')}` : ''
+    return { html: `<head>\n${seoMarkup}${extraHead}\n</head>\n${composedBody}`, unlisted }
   }
 
   async function prepareRouteSource(raw: string, route: RouteComposeInput) {

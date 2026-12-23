@@ -7,7 +7,7 @@ import { emitFont, emitStyleFonts, fontFormat, fontMime, fontPreloadsFromCss, is
 import { assetHash } from './hash'
 import { decodeEntities } from './html'
 import { exists } from './paths'
-import { htmlTokens, readAttr } from './tags'
+import { rawElements, readAttr } from './tags'
 
 const COMPONENTS_LINK = '<link rel="stylesheet" href="/assets/css/components.css">'
 const COMPONENTS_MARKER = '<!-- @snz-components-css -->'
@@ -34,21 +34,30 @@ const PAGES_LAYER_ROOT = 'snz.pages'
 const cssText = (tokens: CssToken[]) => tokens.map((token) => token.text).join('')
 
 /** Drops comments, with a space where the tokens on both sides would become one. */
-function stripComments(css: string) {
-  const kept: string[] = []
-  let before: CssToken | undefined
+function withoutComments(css: string) {
+  const kept: CssToken[] = []
   let commented = false
   for (const token of cssTokens(css)) {
     if (token.kind === 'comment') {
       commented = true
       continue
     }
-    if (commented && before && wouldJoin(before, token)) kept.push(' ')
-    kept.push(token.text)
-    before = token
+    const before = commented ? kept.at(-1) : undefined
     commented = false
+    if (before?.kind === 'space' && token.kind === 'space') {
+      before.text += token.text
+      continue
+    }
+    if (before && wouldJoin(before, token)) kept.push({ kind: 'space', text: ' ' })
+    kept.push(token)
   }
-  return kept.join('')
+  // Without its comment, a `url(` that was malformed may be one token.
+  const broken = kept.some(({ text }, i) => text === '(' && kept[i - 1]?.text.toLowerCase() === 'url')
+  return broken ? cssTokens(cssText(kept)) : kept
+}
+
+function stripComments(css: string) {
+  return css.includes('/*') ? cssText(withoutComments(css)) : css
 }
 
 function wouldJoin(before: CssToken, after: CssToken) {
@@ -60,7 +69,7 @@ function wouldJoin(before: CssToken, after: CssToken) {
 
 function minifyCss(css: string) {
   // Keep nesting intact — aggressive minify broke nested selectors in component bundles.
-  return cssTokens(stripComments(css))
+  return withoutComments(css)
     .map(({ kind, text }) => (kind === 'space' && text.includes('\n') ? '\n' : text))
     .join('')
     .trim()
@@ -83,8 +92,8 @@ export function stripStyleBlocks(html: string): StyleBlocks {
 export { prepareComponents } from './components'
 
 export function rejectStyleInRoute(html: string, file: string) {
-  for (const token of htmlTokens(html)) {
-    if (token.kind !== 'raw' || token.name.toLowerCase() !== 'style') continue
+  for (const token of rawElements(html)) {
+    if (token.name.toLowerCase() !== 'style') continue
     throw buildErrorAt(`<style> not allowed in routes`, html, token.index, {
       file,
       hint: 'Route <style> blocks are only allowed in authored static routes. Put content styles in component <style> blocks or src/styles.css.',
@@ -160,7 +169,9 @@ async function rebaseUrl(token: string, fromFile: string, context: FlattenContex
   if (posix.normalize(target) === posix.normalize(path)) return token
   if (!(await exists(join(context.distCssDir, decodePath(target))))) return token
   const start = token.lastIndexOf(spec)
-  return token.slice(0, start) + target + token.slice(start + path.length)
+  // The name of a folder can hold characters that end an unquoted url().
+  const address = target.replace(/[\t\n\f\r "'()\\]/g, (char) => `%${char.charCodeAt(0).toString(16).padStart(2, '0')}`)
+  return token.slice(0, start) + address + token.slice(start + path.length)
 }
 
 function decodePath(path: string) {
@@ -194,6 +205,8 @@ async function flattenCss(
       hint: 'Point @import at a file under src/styles, or use @import "/assets/css/..." for that tree.',
     })
   }
+
+  if (!/@import|url\(/i.test(source)) return source
 
   const tokens = cssTokens(source)
   const parts: string[] = []
@@ -302,6 +315,7 @@ function externalImport(token: string, target: string, own: string, conditions: 
  * Layers rank by first appearance, so the layers of the rules an import moves over are declared before it.
  */
 function hoistImports(css: string, external: string[]) {
+  if (!external.length) return css
   const tokens = cssTokens(css)
   const importAt = (token: CssToken) => external[Number(token.text.match(/^\/\*sttc-import-(\d+)\*\/$/)?.[1])]
   const last = tokens.findLastIndex((token) => importAt(token) !== undefined)

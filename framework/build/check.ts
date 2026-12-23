@@ -2,7 +2,7 @@
 // --allow-broken-links). Also runnable as `bun run check` for an out-of-band scan.
 
 import { readdir, readFile, stat } from 'fs/promises'
-import { BlockList, isIP } from 'net'
+import type { BlockList } from 'net'
 import { basename, join, normalize, sep } from 'path'
 import { packageRoot, root } from './paths'
 import { discoverSourceRoutes } from './source-files'
@@ -215,7 +215,7 @@ const ASSET_REF_RE = new RegExp(`(?:https?:)?//${URL_TEXT}|${ASSET_FOLDER}${URL_
 const ASSET_PATH_RE = new RegExp(`^${ASSET_FOLDER}[^{}]+$`)
 const CSS_QUOTED_URL_RE = /url\(\s*(["'])(.*?)\1\s*\)/gis
 // As in a browser: white space ends a URL, a comma at its end too, and a comma outside parentheses ends its descriptors.
-const SRCSET_URL_RE = /([^\s,]\S*)(?:(?<=,)|(?:[^,(]|\([^)]*(?:\)|$))*)/g
+const SRCSET_URL_RE = /([^\t\n\f\r ,][^\t\n\f\r ]*)(?:(?<=,)|(?:[^,(]|\([^)]*(?:\)|$))*)/g
 const ASSET_VALUE_RE = new RegExp(`^${ASSET_FOLDER}[^"\`\\s<>{}\\\\]+$`)
 
 /** Takes a page with its comments blanked: what stands in a comment is not live. */
@@ -293,7 +293,7 @@ async function checkBuiltFiles(
   ].sort()
   const otherRefs = await mapConcurrent(otherFiles, IO_CONCURRENCY, async (file) => {
     const text = await readFile(file, 'utf8').catch(() => '')
-    if (file.endsWith('.json')) return { file, refs: jsonAssetRefs(text, siteUrl) }
+    if (file.endsWith('.json')) return { file, refs: jsonAssetRefs(text, siteUrl, file === join(distDir, 'feed.json')) }
     return { file, refs: (file.endsWith('.css') ? cssAssetRefs : extractBuiltPublicAssetRefs)(text, siteUrl) }
   })
   for (const { file, refs } of otherRefs) {
@@ -342,14 +342,14 @@ function cssAssetRefs(css: string, siteUrl?: string) {
   return [...quoted, ...extractBuiltPublicAssetRefs(css.replace(CSS_QUOTED_URL_RE, ''), siteUrl)]
 }
 
-function jsonAssetRefs(json: string, siteUrl?: string) {
+function jsonAssetRefs(json: string, siteUrl?: string, feed = false) {
   if (!json.includes('/assets/')) return []
   const refs: string[] = []
   try {
     JSON.parse(json, (key, value: unknown) => {
       refs.push(...valueAssetRefs(key, siteUrl))
       // Feed text is prose. The post's page has the same references as elements.
-      if (typeof value === 'string' && key !== 'content_text') refs.push(...valueAssetRefs(value, siteUrl))
+      if (typeof value === 'string' && !(feed && key === 'content_text')) refs.push(...valueAssetRefs(value, siteUrl))
       return value
     })
     return refs
@@ -358,13 +358,21 @@ function jsonAssetRefs(json: string, siteUrl?: string) {
   }
 }
 
+function srcsetUrls(value: string) {
+  return [...value.matchAll(SRCSET_URL_RE)].map(([, url = '']) => {
+    let end = url.length
+    while (url[end - 1] === ',') end--
+    return url.slice(0, end)
+  })
+}
+
 /** References in one attribute. */
 function attrAssetRefs(name: string, source: string, siteUrl?: string) {
   const value = decodeEntities(source.trim())
   if (!value.includes('/assets/')) return []
   if (name === 'style') return cssAssetRefs(value, siteUrl)
   if (!name.endsWith('srcset')) return valueAssetRefs(value, siteUrl)
-  return [...value.matchAll(SRCSET_URL_RE)].flatMap(([, url = '']) => valueAssetRefs(url.replace(/,+$/, ''), siteUrl))
+  return srcsetUrls(value).flatMap((url) => valueAssetRefs(url, siteUrl))
 }
 
 /** References in attributes, scripts, and styles. Comments and visible text hold none. */
@@ -815,7 +823,7 @@ function inspectLaunchPage(page: Page) {
     warnings,
     title: titles[0] ?? '',
     desc: descriptions[0] ?? '',
-    privateUrl: privateOutputUrl(file, html),
+    privateUrl: privateOutputUrl(file, html) ?? privateAttrUrl(page),
   }
 }
 
@@ -865,31 +873,78 @@ async function checkLaunchSiteConfig(context: BuildContext, fail: (m: string) =>
   }
 }
 
-const PRIVATE_ADDRESSES = new BlockList()
-PRIVATE_ADDRESSES.addAddress('0.0.0.0')
-PRIVATE_ADDRESSES.addSubnet('10.0.0.0', 8)
-PRIVATE_ADDRESSES.addSubnet('127.0.0.0', 8)
-PRIVATE_ADDRESSES.addSubnet('169.254.0.0', 16)
-PRIVATE_ADDRESSES.addSubnet('172.16.0.0', 12)
-PRIVATE_ADDRESSES.addSubnet('192.168.0.0', 16)
-PRIVATE_ADDRESSES.addAddress('::1', 'ipv6')
-PRIVATE_ADDRESSES.addSubnet('fc00::', 7, 'ipv6')
-PRIVATE_ADDRESSES.addSubnet('fe80::', 10, 'ipv6')
+let privateAddresses: BlockList | undefined
+
+function privateAddressList() {
+  const list = new (process.getBuiltinModule('net').BlockList)()
+  list.addAddress('0.0.0.0')
+  list.addSubnet('10.0.0.0', 8)
+  list.addSubnet('127.0.0.0', 8)
+  list.addSubnet('169.254.0.0', 16)
+  list.addSubnet('172.16.0.0', 12)
+  list.addSubnet('192.168.0.0', 16)
+  list.addAddress('::1', 'ipv6')
+  list.addSubnet('fc00::', 7, 'ipv6')
+  list.addSubnet('fe80::', 10, 'ipv6')
+  return list
+}
 
 /** Takes the hostname of a parsed URL, so an address is already in its standard form. */
 function isPrivateHost(hostname: string) {
   const host = hostname.replace(/^\[|\]$|\.$/g, '')
-  if (isIP(host)) return PRIVATE_ADDRESSES.check(host, isIP(host) === 6 ? 'ipv6' : 'ipv4')
+  // Only the launch check gets here, and no other build should wait for `net` to load.
+  const version = process.getBuiltinModule('net').isIP(host)
+  if (version) return (privateAddresses ??= privateAddressList()).check(host, version === 6 ? 'ipv6' : 'ipv4')
   return /(?:^|\.)localhost$|\.local$/.test(host)
 }
 
-const URL_HOST_RE = /https?:\/\/(?:[^\s"'<>/@]*@)?(\[[\da-f:.]+\]|[\p{L}\p{M}\p{N}._-]+)/giu
+const URL_HOST_RE = /https?:\/\/(?:[^\s"'<>/@]*@)?(\[[\da-f:.]+\]|[\p{L}\p{M}\p{N}._%-]+)/giu
+
+function privateUrlError(file: string, text: string, index: number) {
+  return `${prettyFileLine(file, text, index)}: private URL in output\n  hint: Replace localhost/private URLs with production URLs before launch.`
+}
 
 function privateOutputUrl(file: string, text: string) {
   for (const match of text.matchAll(URL_HOST_RE)) {
-    const url = URL.parse(`http://${match[1]}`)
+    const host = match[1] ?? ''
+    // A `%` can spell a letter of the host, or a `/` after it in an encoded address.
+    const url = URL.parse(`http://${host}`) ?? URL.parse(`http://${host.replace(/%.*/, '')}`)
     if (!url || !isPrivateHost(url.hostname)) continue
-    return `${prettyFileLine(file, text, match.index)}: private URL in output\n  hint: Replace localhost/private URLs with production URLs before launch.`
+    return privateUrlError(file, text, match.index)
+  }
+}
+
+/** Attributes that hold a URL, and the tags they do so on. Elsewhere, as on a custom element, they may be prose. */
+const URL_ATTRS = new Map([
+  ['href', /^/],
+  ['xlink:href', /^/],
+  ['src', /^(?:audio|embed|frame|iframe|img|input|script|source|track|video)$/i],
+  ['srcset', /^(?:img|source)$/i],
+  ['imagesrcset', /^link$/i],
+  ['poster', /^video$/i],
+  ['data', /^object$/i],
+  ['action', /^form$/i],
+  ['formaction', /^(?:button|input)$/i],
+  ['ping', /^(?:a|area)$/i],
+  ['cite', /^(?:blockquote|del|ins|q)$/i],
+  ['longdesc', /^(?:frame|iframe|img)$/i],
+  ['background', /^(?:body|table|tbody|td|tfoot|th|thead|tr)$/i],
+])
+
+/** Finds what the text search cannot: a URL without a scheme, or one spelled with entities. */
+function privateAttrUrl({ file, html, tokens }: Page) {
+  for (const { name: tag, attrs, index } of tokens) {
+    if (!attrs) continue
+    for (const [name, source] of readAttrs(attrs)) {
+      if (!URL_ATTRS.get(name)?.test(tag)) continue
+      const value = decodeEntities(source)
+      const urls = name.endsWith('srcset') ? srcsetUrls(value) : name === 'ping' ? value.split(/[\t\n\f\r ]+/) : [value]
+      for (const url of urls) {
+        const { protocol, hostname } = URL.parse(url, 'https://public.invalid') ?? {}
+        if (hostname && /^https?:$/.test(protocol ?? '') && isPrivateHost(hostname))
+          return privateUrlError(file, html, index)
+      }
+    }
   }
 }
 

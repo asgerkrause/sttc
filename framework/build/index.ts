@@ -124,7 +124,15 @@ function withHashedScripts(shellHtml: string, appJsFile: string, routerJsFile: s
 }
 
 function markRouteHead(routeHead: string) {
-  return routeHead.replace(/<(title|meta|link|script)(\s[^>]*?)?>/gi, (tag) => tag.replace(/>$/, ' data-snz-head>'))
+  let out = ''
+  let cursor = 0
+  for (const { kind, name, attrs, index } of htmlTokens(routeHead)) {
+    if ((kind !== 'open' && kind !== 'raw') || !/^(?:title|meta|link|script)$/i.test(name)) continue
+    const end = index + 1 + name.length + attrs.length
+    out += `${routeHead.slice(cursor, end)} data-snz-head`
+    cursor = end
+  }
+  return out + routeHead.slice(cursor)
 }
 
 function applyRouteHead(shellHtml: string, routeHead: string) {
@@ -608,7 +616,18 @@ async function buildInto(
   if (posts.length) for (const name of ['feed.xml', 'feed.json']) routeGraph.reserve(name)
   await autoGenerateIndexes(routeGraph, posts, { srcDir: context.srcDir, route: postsRoute })
   const imageOptions = renderedImageOptions(instancesByRoute, writtenImages)
-  if (planOnly) {
+  // A forwarded or Markdown value below the default shows only here, and those images are too large by now.
+  const isOversized = (name: string) => {
+    const { max, quality } = imageOptions[name] ?? { max: DEFAULT_IMAGE_MAX, quality: DEFAULT_IMAGE_QUALITY }
+    return max !== DEFAULT_IMAGE_MAX || quality !== DEFAULT_IMAGE_QUALITY
+  }
+  const images = Object.keys(imageMeta)
+  const oversized = !encodePlan && !planOnly && images.some(isOversized)
+  if (planOnly || oversized) {
+    if (oversized) {
+      const right = images.filter((name) => !isOversized(name))
+      await pruneStaleImages(imagesDist, join(imageCacheRoot, 'images'), right)
+    }
     const result = await buildInto(context, logger, imageOptions)
     result.timings['image-plan'] = Math.round(performance.now() - t0 - result.totalMs)
     return result

@@ -69,7 +69,8 @@ export async function scanWrittenImages(srcDir: string, components: Map<string, 
     ...(await readTemplates(srcDir)),
     ...components.values(),
   ]
-  for (const token of html.flatMap((source) => [...htmlTokens(source)])) {
+  const withImages = html.filter((source) => source.includes('<Image'))
+  for (const token of withImages.flatMap((source) => [...htmlTokens(source)])) {
     if (token.kind !== 'open' || token.name !== 'Image') continue
     const attrs = parseAttrs(token.attrs)
     try {

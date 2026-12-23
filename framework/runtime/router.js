@@ -15,7 +15,7 @@ const DEFAULT_MEDIA_THRESHOLD = 0.2
 const pageHandlers = new Map() // slug | '*' -> Set<fn>
 const componentRegistry = new Map() // name -> Set<fn>
 const componentMounts = new WeakMap() // el -> Map<fn, cleanup>
-const visibilityObservers = new Map() // options key -> { observer, counts, reported }
+const visibilityObservers = new Map() // options key -> { observer, counts, last }
 const visibilitySubscriptions = new Set()
 const activeMediaCleanups = new WeakMap()
 const activeMediaPaused = new WeakMap()
@@ -77,13 +77,15 @@ function getVisibilityObserver(options) {
 
   const bucket = {
     counts: new Map(),
-    reported: new WeakSet(), // elements whose first state has arrived
+    last: new WeakMap(), // the last entry of each element
     observer: new IntersectionObserver(
       (entries) => {
         for (const entry of entries) {
-          bucket.reported.add(entry.target)
-          for (const sub of visibilitySubscriptions) {
-            if (sub.el !== entry.target || sub.key !== key) continue
+          bucket.last.set(entry.target, entry)
+          // A copy: a subscription made in one of these callbacks gets this entry from reportLastEntry.
+          const subs = [...visibilitySubscriptions].filter((sub) => sub.el === entry.target && sub.key === key)
+          for (const sub of subs) {
+            if (!visibilitySubscriptions.has(sub)) continue
             updateVisibilitySubscription(sub, isVisibleEntry(entry, sub.threshold), entry)
           }
         }
@@ -112,30 +114,28 @@ function notifyVisibilitySubscription(sub, entry) {
 }
 
 function updateVisibilitySubscription(sub, visible, entry) {
+  sub.reported = true
   sub.visible = visible
   sub.active = visible && !document.hidden
   notifyVisibilitySubscription(sub, entry)
 }
 
 function updateActiveSubscriptions() {
-  for (const sub of visibilitySubscriptions) {
-    if (!sub.activeMode) continue
+  // A subscription without a first state gets the new `document.hidden` along with that state.
+  for (const sub of [...visibilitySubscriptions].filter(({ activeMode, reported }) => activeMode && reported)) {
+    if (!visibilitySubscriptions.has(sub)) continue
     sub.active = sub.visible && !document.hidden
     notifyVisibilitySubscription(sub)
   }
 }
 
-/** The shared observer only reports changes from now on; a new observer always reports the current state once. */
-function reportFirstState(sub) {
-  const { rootMargin, threshold } = sub
-  const observer = new IntersectionObserver(
-    ([entry]) => {
-      observer.disconnect()
-      if (visibilitySubscriptions.has(sub)) updateVisibilitySubscription(sub, isVisibleEntry(entry, threshold), entry)
-    },
-    { rootMargin, threshold },
-  )
-  observer.observe(sub.el)
+/** The shared observer only reports changes from now on, so a late subscription starts with the last entry. */
+function reportLastEntry(sub, bucket) {
+  queueMicrotask(() => {
+    if (sub.reported || !visibilitySubscriptions.has(sub)) return
+    const entry = bucket.last.get(sub.el)
+    updateVisibilitySubscription(sub, isVisibleEntry(entry, sub.threshold), entry)
+  })
 }
 
 function observeVisibility(el, handlers = {}, activeMode = false) {
@@ -153,6 +153,7 @@ function observeVisibility(el, handlers = {}, activeMode = false) {
     visible: false,
     active: false,
     lastState: undefined,
+    reported: false,
   }
   visibilitySubscriptions.add(sub)
 
@@ -165,14 +166,14 @@ function observeVisibility(el, handlers = {}, activeMode = false) {
   const count = bucket.counts.get(el) ?? 0
   bucket.counts.set(el, count + 1)
   if (count === 0) bucket.observer.observe(el)
-  else if (bucket.reported.has(el)) reportFirstState(sub)
+  else if (bucket.last.has(el)) reportLastEntry(sub, bucket)
 
   return () => {
-    visibilitySubscriptions.delete(sub)
+    if (!visibilitySubscriptions.delete(sub)) return
     const next = (bucket.counts.get(el) ?? 1) - 1
     if (next <= 0) {
       bucket.counts.delete(el)
-      bucket.reported.delete(el)
+      bucket.last.delete(el)
       bucket.observer.unobserve(el)
     } else {
       bucket.counts.set(el, next)

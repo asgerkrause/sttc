@@ -205,6 +205,23 @@ describe('image encode plan', () => {
     for (const other of encoded) expect(other).toEqual(encoded[0])
   })
 
+  test('a forwarded value below the default is used when no written tag sets one', async () => {
+    const small = '<h1>Home</h1><Card size="480" />'
+    for (const files of [
+      { 'src/pages/index.html': small },
+      { 'src/pages/index.html': `${small}{#if missing}<Image src="hero" alt="x" max="1200" quality="82" />{/if}` },
+    ]) {
+      const card = '<div><Image src="hero" alt="Card" max="{{size}}" /></div>'
+      const site = { 'src/images/hero.png': png(RED, 1700, 20), 'src/components/Image.html': IMAGE, ...files }
+      const unused = { 'src/components/Unused.html': '<div><Image src="hero" alt="" /></div>' }
+      await withSite({ ...site, ...unused, 'src/components/Card.html': card }, async (built) => {
+        await built.build()
+        expect(await longEdge(built, 'hero.webp')).toBe(480)
+        expect(Object.keys(await images(built)).some((file) => file.includes('640'))).toBe(false)
+      })
+    }
+  })
+
   test('still refuses a forwarded max', async () => {
     await withSite(
       {
