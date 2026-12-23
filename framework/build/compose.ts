@@ -37,7 +37,7 @@ const UNSET_RE = new RegExp(UNSET)
 const UNSET_ATTR_RE = new RegExp(`\\s[\\w:-]+="${UNSET}"`, 'g')
 const UNSET_VALUE_RE = new RegExp(`^(["']?)${UNSET}\\1$`)
 const CLASS_TOKEN_RE = new RegExp(`(?:${UNSET}|\\S)+`, 'g')
-const TAG_ATTR_RE = new RegExp(`\\s+([^\\s"'<>/=]+)(?:(\\s*=\\s*)("[^"]*"|'[^']*'|(?:${UNSET}|[^\\s"'>])+))?`, 'g')
+const TAG_ATTR_RE = new RegExp(`([\\s/]+)([^\\s"'<>/=]+)(?:(\\s*=\\s*)("[^"]*"|'[^']*'|(?:${UNSET}|[^\\s"'>])+))?`, 'g')
 // An HTML tag up to its end, or to a component in one of its attributes.
 const TAG_START_RE = new RegExp(`^<[a-z][^\\s/>]*(?:${TAG_ATTR_RE.source})*`)
 const SEO_ATTRS = new Set(['title', 'description', 'image', 'ogImage', 'path', 'unlisted'])
@@ -78,19 +78,31 @@ type Origin = {
   chain: string[]
 }
 
-/** Rewrites tags, comments, scripts, and styles with `change`, and what is between them with `text`. */
-function mapTokens(html: string, change: (token: string) => string, text = (between: string) => between) {
+/**
+ * Rewrites tags, comments, scripts, and styles with `change`, and what is between them with `text`. `nested` says that
+ * an attribute of the tag holds a component.
+ */
+function mapTokens(
+  html: string,
+  change: (token: string, nested: boolean) => string,
+  text = (between: string) => between,
+) {
   let out = ''
   let start = 0
   let end = 0
+  let nested = false
   for (const token of htmlTokens(html, 0, true)) {
     // A component inside an attribute belongs to the tag around it.
-    if (token.index < end) continue
-    out += change(html.slice(start, end)) + text(html.slice(end, token.index))
+    if (token.index < end) {
+      nested = true
+      continue
+    }
+    out += change(html.slice(start, end), nested) + text(html.slice(end, token.index))
     start = token.index
     end = token.end
+    nested = false
   }
-  return out + change(html.slice(start, end)) + text(html.slice(end))
+  return out + change(html.slice(start, end), nested) + text(html.slice(end))
 }
 
 export type Composer = ReturnType<typeof createComposer>
@@ -160,9 +172,15 @@ export function createComposer(
     return out
   }
 
-  /** Cleans one tag of a rendered template: attributes, classes, and styles with no value go. */
-  function pruneOptionalPlaceholders(tag: string) {
-    return tag
+  /**
+   * Cleans one tag of a rendered template: attributes, classes, and styles with no value go. The plain spelling is
+   * found anywhere in a comment and in a tag with a component in an attribute, whose quotes do not pair up. In any
+   * other tag that would take text inside a value for an attribute.
+   */
+  function pruneOptionalPlaceholders(tag: string, nested: boolean) {
+    const start = nested ? '' : (tag.match(TAG_START_RE)?.[0] ?? '')
+    const rest = tag
+      .slice(start.length)
       .replace(/\sclass="([^"]*)"/g, (_, value: string) => {
         const cleaned = cleanClassAttr(value)
         return cleaned ? ` class="${cleaned}"` : ''
@@ -172,18 +190,23 @@ export function createComposer(
         return cleaned ? ` style="${cleaned}"` : ''
       })
       .replace(UNSET_ATTR_RE, '')
-      .replace(TAG_START_RE, (start) => start.replace(TAG_ATTR_RE, pruneAttr))
+    return (start + rest).replace(TAG_START_RE, (attrs) => attrs.replace(TAG_ATTR_RE, pruneAttr))
   }
 
-  /** The same for an attribute in any other spelling, such as `style = '...'`. */
-  function pruneAttr(attr: string, name: string, equals: string, value = '') {
-    if (!UNSET_RE.test(value)) return attr
-    if (UNSET_VALUE_RE.test(value)) return ''
+  /** The same for one attribute in any spelling, such as `style = '...'`. */
+  function pruneAttr(attr: string, lead: string, name: string, equals: string, value = '') {
+    // The plain spelling keeps the space before it, and its class or style is always tidied.
+    const plain = equals === '=' && value.startsWith('"') && /\s$/.test(lead)
+    const space = plain ? lead.slice(0, -1) : ''
+    if (!UNSET_RE.test(value) && !(plain && /^(?:class|style)$/.test(name))) return attr
+    if (UNSET_VALUE_RE.test(value)) return space
     const clean = { class: cleanClassAttr, style: cleanStyleAttr }[name.toLowerCase()]
     if (!clean) return attr
-    const quote = value.match(/^["']/)?.[0] ?? ''
+    const quote = value.match(/^["']/)?.[0]
     const cleaned = clean(quote ? value.slice(1, -1) : value)
-    return cleaned ? ` ${name}${equals}${quote}${cleaned}${quote}` : ''
+    // Cleaning can put a space between declarations, which would end an unquoted value.
+    const mark = quote ?? '"'
+    return cleaned ? `${space} ${name}${equals}${mark}${cleaned}${mark}` : space
   }
 
   /**
@@ -196,8 +219,8 @@ export function createComposer(
     let cursor = 0
     for (const m of components(html, file, (index) => originAt(html, index, file))) {
       out += html.slice(cursor, m.childrenIndex)
-      out += mapTokens(m.children, (tag) =>
-        UNRESOLVED_PLACEHOLDER_RE.test(tag) ? pruneOptionalPlaceholders(tag) : tag,
+      out += mapTokens(m.children, (tag, nested) =>
+        UNRESOLVED_PLACEHOLDER_RE.test(tag) ? pruneOptionalPlaceholders(tag, nested) : tag,
       )
       cursor = m.childrenIndex + m.children.length
     }
@@ -363,7 +386,7 @@ export function createComposer(
       file,
     })
     const fill = (text: string) => text.replace(SLOT_MARK_RE, (_, index) => slots[Number(index)] ?? '')
-    return mapTokens(rendered, (tag) => pruneOptionalPlaceholders(fill(tag)), fill)
+    return mapTokens(rendered, (tag, nested) => pruneOptionalPlaceholders(fill(tag), nested), fill)
   }
 
   function componentFileHint(name: string) {
