@@ -550,7 +550,7 @@ content:
 
   test('rejects duplicate route SEO directives', async () => {
     const composer = createComposer(new Map(), new Map(), () => ({}))
-    expect(
+    await expect(
       composer.prepareRouteSource('<head><SEO title="Head" /></head><SEO title="Body" /><h1>Page</h1>', {
         slug: 'page',
         fileHint: 'src/pages/page.html',
@@ -560,14 +560,14 @@ content:
 
   test('rejects SEO directives in the shell', async () => {
     const composer = createComposer(new Map(), new Map(), () => ({}))
-    expect(composer.prepareShellSource('<html><head><SEO /></head><body><main></main></body></html>')).rejects.toThrow(
-      'route-only',
-    )
+    await expect(
+      composer.prepareShellSource('<html><head><SEO /></head><body><main></main></body></html>'),
+    ).rejects.toThrow('route-only')
   })
 
   test('rejects non-self-closing SEO directives', async () => {
     const composer = createComposer(new Map(), new Map(), () => ({}))
-    expect(
+    await expect(
       composer.prepareRouteSource('<head><SEO title="Preview" unlisted></head><h1>Preview</h1>', {
         slug: 'preview',
         fileHint: 'src/pages/preview.html',
@@ -577,7 +577,7 @@ content:
 
   test('rejects invalid SEO unlisted values', async () => {
     const composer = createComposer(new Map(), new Map(), () => ({}))
-    expect(
+    await expect(
       composer.prepareRoute('<head><SEO unlisted="private" /></head><h1>Preview</h1>', {
         slug: 'preview',
         fileHint: 'src/pages/preview.html',

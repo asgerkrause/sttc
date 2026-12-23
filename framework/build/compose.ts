@@ -44,6 +44,23 @@ const TAG_ATTR_RE = new RegExp(`([\\s/]+)([^\\s"'<>/=]+)(?:(\\s*=\\s*)("[^"]*"|'
 const TAG_START_RE = new RegExp(`^<[a-z][^\\s/>]*(?:${TAG_ATTR_RE.source})*`)
 const SEO_ATTRS = new Set(['title', 'description', 'image', 'ogImage', 'path', 'unlisted'])
 
+/** STTC supplies the generator for every page, including pages without a route head. */
+function withoutGenerator(html: string) {
+  const tokens = htmlTokens(html)
+  let out = ''
+  let cursor = 0
+  for (const { kind, name, attrs, index, end } of tokens) {
+    if (kind === 'close' && name.toLowerCase() === 'head') break
+    if (kind !== 'open') continue
+    if (/^(?:template|noscript)$/i.test(name)) closingToken(tokens, name)
+    if (name.toLowerCase() !== 'meta' || decodeEntities(readAttr(attrs, 'name') ?? '').toLowerCase() !== 'generator')
+      continue
+    out += html.slice(cursor, index)
+    cursor = end
+  }
+  return out + html.slice(cursor)
+}
+
 export type SchemaAttr = {
   required?: boolean
   enum?: string[]
@@ -117,7 +134,7 @@ export function createComposer(
   /** Names of components that have a lifecycle <script>. Their root gets data-snz-component. */
   scriptsByComponent?: Set<string>,
   dataByComponent = new Map<string, TemplateContext>(),
-  options: { siteFile?: string } = {},
+  options: { siteFile?: string; linkSources?: Map<string, BuildErrorFrame | null> } = {},
 ) {
   let siteConfig: SiteConfig | null = null
   // Routes compose at the same time, so each one carries its own slug.
@@ -501,16 +518,32 @@ export function createComposer(
     return source ? { ...source, line: mark.line } : { file, chain, line: lineOf(html, index) }
   }
 
+  // Only marks that survive conditionals, loops and slots can identify an emitted link.
+  function finishFragment(text: string) {
+    const links = options.linkSources
+    if (!links) return dropLines(text)
+    return dropLines(text, (index, line, source) => {
+      const first = htmlTokens(text, index).next()
+      if (first.done || first.value.index !== index) return
+      const href = decodeEntities(readAttr(first.value.attrs, 'href') ?? '').split(/[?#]/)[0]
+      if (!href.startsWith('/')) return
+      const file = sources[source].file
+      const previous = links.get(href)
+      if (previous === undefined) links.set(href, { file, line, label: href })
+      else if (previous?.file !== file || previous.line !== line) links.set(href, null)
+    })
+  }
+
   async function compose(html: string, file: string, chain: string[]): Promise<string> {
     const at = (index: number) => originAt(html, index, file, chain)
     let out = ''
     let cursor = 0
     // expandOne resolves the components inside each fragment, so only the source is scanned here.
     for (const m of components(html, file, at)) {
-      out += dropLines(html.slice(cursor, m.index)) + (await expandOne(m, at(m.index)))
+      out += finishFragment(html.slice(cursor, m.index)) + (await expandOne(m, at(m.index)))
       cursor = m.index + m.full.length
     }
-    return out + dropLines(html.slice(cursor))
+    return out + finishFragment(html.slice(cursor))
   }
 
   /**
@@ -546,7 +579,7 @@ export function createComposer(
     const seoAt = seoMatch?.index ?? 0
     const extraHead = (match[1].slice(0, seoAt) + match[1].slice(seoAt + (seoMatch?.[0].length ?? 0))).trim()
     const body = newlines(lead + match[0]) + html.slice(match[0].length).trimEnd()
-    return { seoAttrs, extraHead, body }
+    return { seoAttrs, extraHead: withoutGenerator(dropLines(extraHead)), body }
   }
 
   function validateSeoAttrs(attrs: Record<string, string>, fileHint: string) {
@@ -682,7 +715,7 @@ export function createComposer(
         .replace(/\s+data-scroll=(['"])[^'"]*\1/i, '')
         .replace(/\n?[ \t]*<script\b[^>]*\bsrc=(['"])\/assets\/js\/scroll\.js\1[^>]*><\/script>[ \t]*/i, '')
     }
-    return composeAuthored(substituted, fileHint)
+    return withoutGenerator(await composeAuthored(substituted, fileHint))
   }
 
   return {

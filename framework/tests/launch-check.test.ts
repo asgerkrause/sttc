@@ -98,6 +98,71 @@ describe('launch doctor gate', () => {
     expect(result.stderr).not.toContain('image missing alt')
   })
 
+  test('rejects a failed build at launch until a fresh build replaces the last good output', async () => {
+    const home = '<h1>Home</h1>'
+    const dir = await makeProject(home)
+    const source = join(dir, 'src/pages/index.html')
+    const marker = join(dir, 'dist/__build-error.html')
+    expect((await runDoctorLaunch(dir)).code).toBe(0)
+    const output = await readFile(join(dir, 'dist/index.html'), 'utf8')
+    await writeFile(source, home + '<a href="/missing/">Broken</a>')
+    expect((await runCli(dir, 'build')).code).toBe(1)
+    expect(await Bun.file(marker).exists()).toBe(true)
+    expect(await readFile(join(dir, 'dist/index.html'), 'utf8')).toBe(output)
+
+    const args = ['check', '--skip-build', '--launch', '--allow-broken-links']
+    const stale = await runCli(dir, ...args)
+    expect(stale.code).toBe(1)
+    expect(stale.stderr).toContain('dist/__build-error.html')
+    const json = await runCli(dir, ...args, '--json')
+    expect(json.code).toBe(1)
+    expect(JSON.parse(json.stdout)).toMatchObject({ version: 1, command: 'check', outcome: 'failure' })
+    expect(json.stdout).toContain('dist/__build-error.html')
+    await writeFile(source, home)
+    expect((await runDoctorLaunch(dir)).code).toBe(0)
+    expect(await Bun.file(marker).exists()).toBe(false)
+  })
+
+  test('distinguishes untouched scaffold descriptions from short authored copy at launch', async () => {
+    const dir = await makeProject('<head><SEO description="..." /></head><h1>Home</h1>')
+    const page = join(dir, 'src/pages/post.html')
+    await writeFile(page, '<head><SEO description="TODO" /></head><h1>Post</h1>')
+    expect((await runCli(dir, 'check')).code).toBe(0)
+    const stubs = await runDoctorLaunch(dir)
+    expect(stubs.code).toBe(1)
+    expect(stubs.stderr.match(/scaffold meta description/g)).toHaveLength(2)
+    await writeFile(page, '<head><SEO description="Field notes." /></head><h1>Post</h1>')
+    await writeFile(join(dir, 'src/pages/index.html'), '<h1>Home</h1>')
+    const short = await runDoctorLaunch(dir)
+    expect(short.code).toBe(0)
+    expect(short.stderr).toContain('weak meta description')
+  })
+
+  test('reports stale discovery paths while allowing external authors and unlisted pages', async () => {
+    const dir = await makeProject('<h1>Home</h1>', {
+      product: { path: '/guide/', name: 'Guide', description: 'Field guide.' },
+      authors: [
+        { name: 'Ada', url: '/guide/#ada' },
+        { name: 'Sue', url: 'https://authors.example.org/sue/' },
+        { name: 'Max', url: 'https://launch.example.org/guide/?ref=max' },
+      ],
+    })
+    const stale = await runDoctorLaunch(dir)
+    expect(stale.code).toBe(0)
+    expect(stale.stderr).toContain('product.path')
+    expect(stale.stderr).toContain('authors[0].url')
+    expect(stale.stderr).toContain('authors[2].url')
+    expect(stale.stderr).not.toContain('authors[1].url')
+    await writeFile(join(dir, 'src/pages/guide.html'), '<head><SEO unlisted /></head><h1>Guide</h1>')
+    const repaired = await runDoctorLaunch(dir)
+    expect(repaired.code).toBe(0)
+    expect(repaired.stderr).not.toContain('product.path')
+    expect(repaired.stderr).not.toContain('authors[')
+
+    const single = await makeProject('<h1>Home</h1>', { author: { name: 'Sam', url: '/missing/' } })
+    expect((await runDoctorLaunch(single)).stderr).toContain('author.url')
+  })
+
   test('keeps normal check free of launch-only blockers', async () => {
     const dir = await makeProject(
       `<head>

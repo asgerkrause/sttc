@@ -5,7 +5,7 @@
 
 ## Decision
 
-Lint the repository with Oxlint and a local copy of the anti-slop plugin in `tools/oxlint/anti-slop/`. `bun run lint` runs `oxlint --deny-warnings` with `.oxlintrc.json`. CI and `framework:verify` run it. The plugin is a development tool. It is not in the published package and created sites do not get it.
+Lint the repository with Oxlint and a local copy of the anti-slop plugin in `tools/oxlint/anti-slop/`. `bun run lint` runs the pinned Oxlint with `bun --bun run oxlint --deny-warnings` and `.oxlintrc.json`. Bun loads the TypeScript plugin even when the host Node version cannot. CI and `framework:verify` run it. The plugin is a development tool. It is not in the published package and created sites do not get it.
 
 Eleven of the plugin's fifteen rules are enabled at `error`. Four are not enabled yet:
 

@@ -1,4 +1,4 @@
-// Marks stand in for a slot, or say where a component tag was written, while a page composes. compose()
+// Marks stand in for a slot, or say where a component or link was written, while a page composes. compose()
 // removes every one from the output and BuildError from its text. The random key keeps author text from matching.
 
 const MARK = `sttc-${crypto.randomUUID()}-`
@@ -22,8 +22,14 @@ export function signLines(marked: string, source: number) {
   return marked.replace(LINE_MARK_RE, `${LINE}$1by${source}_`)
 }
 
-export function dropLines(marked: string) {
-  return marked.replace(LINE_MARK_RE, '')
+export function dropLines(marked: string, onLink?: (index: number, line: number, source: number) => void) {
+  if (!onLink || !marked.includes(LINE)) return marked.replace(LINE_MARK_RE, '')
+  return marked.replace(LINE_MARK_RE, (mark, line, source, index) => {
+    const at = index + mark.length
+    if (source !== undefined && /^<(?:a|area)\s/i.test(marked.slice(at, at + 6)))
+      onLink(at, Number(line), Number(source))
+    return ''
+  })
 }
 
 /** The signed mark right before `index`. */

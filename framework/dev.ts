@@ -1,8 +1,9 @@
 import { watch } from 'fs'
-import { stat as fsStat } from 'fs/promises'
-import { basename, join } from 'path'
+import { readdir, realpath, stat } from 'fs/promises'
+import { basename, join, relative, sep } from 'path'
 import { spawn } from 'bun'
 import { findDistFile, requestPath } from './build/dist-file'
+import { imageSourceRoots } from './build/images'
 import { isAssetPath } from './runtime/lib/paths.js'
 
 const packageRoot = import.meta.dir
@@ -13,9 +14,12 @@ const preferredPort = Number(process.env.PORT ?? 3000)
 const hostname = process.env.HOST ?? '127.0.0.1'
 
 let buildId = ''
-let building = false
-let dirty = false // A save during a build needs one follow-up build.
+let ready = false // The URL is printed only once every watcher runs.
+let checking = false
+let changedWhileChecking = false
 const DEBOUNCE_MS = 50
+// Watch events get lost while a watcher starts and when a directory is replaced, so files are also compared at this pace.
+const RESCAN_MS = 1000
 
 // SSE clients listening for build events
 const sseClients = new Set<ReadableStreamDefaultController>()
@@ -30,12 +34,6 @@ function broadcast(event: string, data: unknown = {}) {
 }
 
 async function runBuild() {
-  if (building) {
-    dirty = true
-    return
-  }
-  building = true
-  dirty = false
   const proc = spawn(['bun', join(packageRoot, 'build', 'index.ts')], {
     cwd: root,
     stdout: 'inherit',
@@ -43,7 +41,6 @@ async function runBuild() {
     env: { ...process.env, SNZ_DEV: '1' },
   })
   const code = await proc.exited
-  building = false
   buildId = crypto.randomUUID()
   if (code !== 0) {
     console.error('Build failed')
@@ -51,72 +48,46 @@ async function runBuild() {
   } else {
     broadcast('reload')
   }
-  // Route every follow-up through the single debounce timer so one event cannot schedule two builds.
-  if (dirty) {
-    dirty = false
-    scheduleBuild()
-  }
 }
 
-let debounceTimer: ReturnType<typeof setTimeout> | undefined
+/** The source files as they were just before the last build started. */
+let builtFrom = new Map<string, string>()
+let checkTimer: ReturnType<typeof setTimeout> | undefined
 
-function scheduleBuild() {
-  if (building) {
-    dirty = true
-    return
+/** Build when a source file differs from the last build. Watch events only make this run sooner. */
+async function check() {
+  checking = true
+  changedWhileChecking = false
+  const started = performance.now()
+  const files = await scanSources()
+  const scanMs = performance.now() - started
+  const changed = !Bun.deepEquals(files, builtFrom)
+  if (changed) {
+    builtFrom = files
+    await runBuild()
   }
-  clearTimeout(debounceTimer)
-  debounceTimer = setTimeout(() => runBuild(), DEBOUNCE_MS)
+  checking = false
+  // Scanning takes at most about 1% of idle time, however large the project is.
+  scheduleCheck(changed || changedWhileChecking ? DEBOUNCE_MS : Math.max(RESCAN_MS, scanMs * 100))
 }
 
-function shouldIgnoreWatch(filename: string | null) {
-  if (!filename) return false
+function scheduleCheck(delay: number) {
+  clearTimeout(checkTimer)
+  checkTimer = setTimeout(check, delay)
+}
+
+function onWatch(_event: string, filename: string | null) {
+  if (filename && shouldIgnoreWatch(filename)) return
+  if (checking) changedWhileChecking = true
+  else scheduleCheck(DEBOUNCE_MS)
+}
+
+function shouldIgnoreWatch(filename: string) {
   const base = basename(filename)
   if (base.startsWith('.') && base !== '.pages.yml') return true
   if (base === 'dist' || base.startsWith('dist.__')) return true
   if (base === '__build-error.html') return true
   return false
-}
-
-// macOS FSEvents reports atime-only changes (when the build reads source files) as
-// "change" events. Track content-relevant stats per path and ignore events where kind, mtime,
-// and size are unchanged — those are pure access-time noise.
-const stamps = new Map<string, string>()
-const missing = new Set<string>()
-
-async function stamp(absPath: string): Promise<string | null> {
-  try {
-    const s = await fsStat(absPath)
-    return `${s.isDirectory() ? 'd' : 'f'}:${s.mtimeMs}:${s.size}`
-  } catch {
-    return null
-  }
-}
-
-async function looksLikeRealChange(absPath: string): Promise<boolean> {
-  const next = await stamp(absPath)
-  if (next === null) {
-    // A deletion or directory rename is real once; duplicate kernel notifications are not.
-    const wasKnown = stamps.delete(absPath)
-    const firstMissingEvent = !missing.has(absPath)
-    missing.add(absPath)
-    return wasKnown || firstMissingEvent
-  }
-  missing.delete(absPath)
-  const prev = stamps.get(absPath)
-  if (prev === next) return false
-  stamps.set(absPath, next)
-  return true
-}
-
-function onWatch(watchRoot: string) {
-  return async (_event: string, filename: string | null) => {
-    if (shouldIgnoreWatch(filename)) return
-    const abs = filename ? join(watchRoot, filename) : null
-    if (abs && !(await looksLikeRealChange(abs))) return
-    if (watchRoot === root || watchRoot === src) void ensureManagedWatchTrees()
-    scheduleBuild()
-  }
 }
 
 const HMR_CLIENT = `
@@ -136,10 +107,6 @@ const HMR_CLIENT = `
   es.addEventListener('build-error', reload)
 })()
 `
-
-await runBuild()
-
-const server = await startServer()
 
 async function handleRequest(req: Request) {
   const path = requestPath(req)
@@ -260,48 +227,107 @@ poll()
 </body></html>`
 }
 
-const watchers = new Map<string, ReturnType<typeof watch>>()
+const watchers = new Map<string, { id: string; required: boolean; watcher: ReturnType<typeof watch> }>()
+const failedWatches = new Set<string>()
 
-function watchTree(rootPath: string, recursive: boolean) {
-  if (watchers.has(rootPath)) return
-  try {
-    const watcher = watch(rootPath, { recursive }, onWatch(rootPath))
-    watchers.set(rootPath, watcher)
-    const release = () => {
-      if (watchers.get(rootPath) === watcher) watchers.delete(rootPath)
-    }
-    watcher.on('close', release)
-    watcher.on('error', release)
-  } catch (error) {
-    // Edits under this root will not trigger rebuilds; say so instead of failing silently.
-    console.error(`watch failed for ${rootPath}: ${error instanceof Error ? error.message : String(error)}`)
-  }
+function closeWatcher(path: string) {
+  const current = watchers.get(path)
+  watchers.delete(path)
+  current?.watcher.close()
 }
 
-const managedWatchRoots = [
-  ...['pages', 'components', 'templates', 'styles', 'app', 'data', 'images', 'videos', 'files'].map((rel) =>
-    join(src, rel),
-  ),
-  ...['content', 'media'].map((rel) => join(root, rel)),
-]
-async function ensureManagedWatchTrees() {
-  for (const path of managedWatchRoots) {
-    const present = await fsStat(path)
-      .then((entry) => entry.isDirectory())
-      .catch(() => false)
-    const current = watchers.get(path)
-    if (present && !current) watchTree(path, true)
-    if (!present && current) {
-      watchers.delete(path)
-      current.close()
-    }
-  }
+function watchFailed(path: string, error: unknown) {
+  if (failedWatches.has(path)) return
+  failedWatches.add(path)
+  console.error(`watch failed for ${path}: ${error instanceof Error ? error.message : String(error)}`)
+  if (ready) return console.error('Edits there still rebuild, but about a second later.')
+  console.error('Dev stopped, because it would miss edits there. Fix the path or the system watch limit, then restart.')
+  process.exit(1)
 }
 
-watchTree(src, false) // root files plus creation/removal of managed source subdirectories
-watchTree(join(packageRoot, 'build'), true)
-watchTree(join(packageRoot, 'runtime'), true)
-watchTree(root, false) // .pages.yml plus creation/removal of content/ and media/
-await ensureManagedWatchTrees()
-// Announce the URL only once watchers exist; tools treat it as the ready signal.
+/** Keep one watcher on the directory now at `path`, and return its files with their modification time and size. */
+async function watchTree(path: string, recursive: boolean, required = true) {
+  // A watcher stays on the directory it opened, so a replaced directory needs a new one.
+  const id = await stat(path).then(
+    (entry) => (entry.isDirectory() ? `${entry.dev}:${entry.ino}:${entry.birthtimeMs}` : ''),
+    () => '',
+  )
+  if (watchers.has(path) && watchers.get(path)?.id !== id) closeWatcher(path)
+  if (!watchers.has(path) && (id || required)) {
+    try {
+      const watcher = watch(path, { recursive }, onWatch)
+      watchers.set(path, { id, required, watcher })
+      watcher.on('close', () => {
+        if (watchers.get(path)?.watcher === watcher) watchers.delete(path)
+      })
+      watcher.on('error', (error) => {
+        if (watchers.get(path)?.watcher === watcher) closeWatcher(path)
+        watchFailed(path, error)
+      })
+    } catch (error) {
+      watchFailed(path, error)
+    }
+  }
+  return fileStamps(path, recursive)
+}
+
+async function fileStamps(dir: string, recursive: boolean): Promise<[string, string][]> {
+  const entries = await readdir(dir, { withFileTypes: true }).catch(() => [])
+  const stamps = await Promise.all(
+    entries.map(async (entry): Promise<[string, string][]> => {
+      const path = join(dir, entry.name)
+      if (entry.isDirectory()) {
+        return recursive && entry.name !== '.git' && entry.name !== 'node_modules' ? fileStamps(path, true) : []
+      }
+      if (shouldIgnoreWatch(entry.name)) return []
+      // `sttc dev > dev.log` in the project root must not rebuild on its own output.
+      if (dir === root && /\.(log|out)$/.test(entry.name)) return []
+      const file = await stat(path).catch(() => null)
+      return file?.isFile() ? [[path, `${file.ino}:${file.ctimeMs}:${file.mtimeMs}:${file.size}`]] : []
+    }),
+  )
+  return stamps.flat()
+}
+
+/** PagesCMS media directories the build reads, without the project root and hidden, generated or installed ones. */
+async function mediaWatchRoots() {
+  const projectReal = await realpath(root)
+  const dirs: string[] = []
+  for (const { dir } of await imageSourceRoots(root)) {
+    const real = await realpath(dir).catch(() => projectReal)
+    const parts = relative(projectReal, real).split(sep)
+    if (!parts.some((part) => !part || part === 'node_modules' || shouldIgnoreWatch(part))) dirs.push(dir)
+  }
+  return dirs
+}
+
+async function scanSources() {
+  const files = new Map<string, string>()
+  const media = await mediaWatchRoots().catch((error: unknown) => {
+    // The build reports an invalid media.input. Recording it makes a repair outside .pages.yml count as a change.
+    files.set('media.input', String(error))
+    return []
+  })
+  // The app can import modules from any source folder, including those created while dev is running.
+  const optional = new Set([join(root, 'content'), join(root, 'media'), ...media])
+  for (const entry of await readdir(src, { withFileTypes: true }).catch(() => [])) {
+    if (entry.isDirectory() && entry.name !== 'node_modules' && !shouldIgnoreWatch(entry.name))
+      optional.add(join(src, entry.name))
+  }
+  for (const [path, { required }] of watchers) if (!required && !optional.has(path)) closeWatcher(path)
+  const trees = await Promise.all([
+    watchTree(src, false), // root files plus creation/removal of managed source subdirectories
+    watchTree(join(packageRoot, 'build'), true),
+    watchTree(join(packageRoot, 'runtime'), true),
+    watchTree(root, false), // .pages.yml plus creation/removal of content/ and media/
+    ...[...optional].map((path) => watchTree(path, true, false)),
+  ])
+  for (const [path, stamp] of trees.flat()) files.set(path, stamp)
+  return files
+}
+
+await check()
+const server = await startServer()
+ready = true
+// Tools treat the URL as the ready signal, so it follows the watchers and the first build.
 console.log(`http://${server.hostname}:${server.port}`)

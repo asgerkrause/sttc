@@ -6,7 +6,7 @@ import type { BlockList } from 'net'
 import { basename, join, normalize, sep } from 'path'
 import { packageRoot, root } from './paths'
 import { discoverSourceRoutes } from './source-files'
-import { BuildError, lineOf, diagnostic, printJsonResult } from './errors'
+import { BuildError, lineOf, diagnostic, printJsonResult, type BuildErrorFrame } from './errors'
 import { compileContentFrom, loadCustomContentCollections, type ContentRoute } from './content'
 import {
   assertUniqueImageNames,
@@ -20,7 +20,7 @@ import { loadSiteConfig } from './site-config'
 import { IO_CONCURRENCY, mapConcurrent } from './concurrency'
 import { extractInlineScripts } from './extract-js'
 import { decodeEntities } from './html'
-import { absoluteUrl, type SiteConfig } from './seo'
+import { absoluteUrl, authorsFor, type SiteConfig } from './seo'
 import { blankComments, htmlTokens, readAttr, readAttrs, type HtmlToken } from './tags'
 import {
   publicPathFromSlug,
@@ -29,13 +29,14 @@ import {
   routeMarkdownPathFromSlug,
 } from '../runtime/lib/paths.js'
 
-export type CheckReport = { errors: string[]; warnings: string[] }
+export type CheckReport = { errors: string[]; warnings: string[]; frames?: BuildErrorFrame[] }
 
 type CheckOptions = {
   allowBrokenLinks?: boolean
   launch?: boolean
   context?: BuildContext
   validatedBuildInputs?: boolean
+  linkSources?: Map<string, BuildErrorFrame | null>
 }
 
 export async function runChecks(opts: CheckOptions = {}): Promise<CheckReport> {
@@ -60,12 +61,12 @@ export async function runChecks(opts: CheckOptions = {}): Promise<CheckReport> {
     }),
     opts.launch,
   )
-  await checkBuiltFiles(context.distDir, fail, pages, site?.url)
+  const frames = await checkBuiltFiles(context.distDir, fail, pages, site?.url, opts.linkSources)
   await checkEmittedFiles(context.distDir, context.srcDir, fail, opts.launch ? warn : () => {}, pages)
   await checkDiscoveryArtifacts(context, site, fail, pages)
-  if (opts.launch) await checkLaunchReadiness(context, fail, warn, pages)
+  if (opts.launch) await checkLaunchReadiness(context, fail, warn, pages, site)
 
-  return { errors, warnings }
+  return frames.length ? { errors, warnings, frames } : { errors, warnings }
 }
 
 async function collectFilesByExtension(dir: string, extension: string): Promise<string[]> {
@@ -248,7 +249,7 @@ function inspectBuiltPage({ file, html, tokens, tags }: Page, allowBrokenLinks: 
     }
   }
   errors.push(...placeholderErrors(file, blankComments(html, tokens)))
-  const links = allowBrokenLinks ? [] : [...new Set(openTags(tags, 'a', 'area', 'link').flatMap(rootLinks))]
+  const links = allowBrokenLinks ? [] : openTags(tags, 'a', 'area', 'link').flatMap(rootLinks)
   return { file, errors, assets: pageAssetRefs(tokens, siteUrl), links }
 }
 
@@ -262,6 +263,7 @@ async function checkBuiltFiles(
   fail: (m: string) => void,
   pages: ReturnType<typeof inspectBuiltPage>[],
   siteUrl?: string,
+  linkSources?: Map<string, BuildErrorFrame | null>,
 ) {
   const routeHtmlSet = new Set(pages.map((page) => page.file))
   if (!(await isFile(join(distDir, '404.html')))) {
@@ -273,7 +275,11 @@ async function checkBuiltFiles(
   for (const { file, errors, assets, links } of pages) {
     for (const error of errors) fail(error)
     for (const ref of assets) if (!assetOwners.has(ref)) assetOwners.set(ref, file)
-    for (const href of links) if (!linkOwners.has(href)) linkOwners.set(href, file)
+    for (const href of links) {
+      // A repeated target can also come from data or generated markup with no source mark.
+      if (linkOwners.has(href)) linkSources?.delete(href)
+      else linkOwners.set(href, file)
+    }
   }
 
   // Other HTML (raw public files, the root 404.html copy) is scanned for unresolved placeholders only.
@@ -308,12 +314,24 @@ async function checkBuiltFiles(
   })
   for (const error of assetErrors.filter((value): value is string => !!value).sort()) fail(error)
 
-  const linkErrors = await mapConcurrent([...linkOwners], IO_CONCURRENCY, async ([href, file]) => {
-    if (await linkExists(distDir, href)) return null
-    if (/^\/(?:assets|media|lib)\//.test(href)) return `${file}: broken asset ${href}`
-    return `${file}: broken ${/\.(?:html|json|md|txt)$/.test(href) ? 'link' : 'route'} ${href}`
-  })
-  for (const error of linkErrors.filter((value): value is string => !!value).sort()) fail(error)
+  const missing = await mapConcurrent([...linkOwners.keys()], IO_CONCURRENCY, async (href) =>
+    (await linkExists(distDir, href)) ? null : href,
+  )
+  const frames: BuildErrorFrame[] = []
+  const errors: string[] = []
+  for (const href of missing) {
+    if (!href) continue
+    const origin = linkSources?.get(href)
+    if (origin) frames.push(origin)
+    const kind = /^\/(?:assets|media|lib)\//.test(href)
+      ? 'asset'
+      : /\.(?:html|json|md|txt)$/.test(href)
+        ? 'link'
+        : 'route'
+    errors.push(`${linkOwners.get(href)}: broken ${kind} ${href}`)
+  }
+  for (const error of errors.sort()) fail(error)
+  return frames
 }
 
 /** Public asset paths in CSS, JavaScript, or other text. An absolute URL counts only on the site's own origin. */
@@ -785,7 +803,11 @@ function inspectLaunchPage(page: Page) {
       `${file}: missing meta description\n  hint: Add <SEO description="Specific 50–160 character summary" />.`,
     )
   if (descriptions.length > 1) errors.push(`${file}: multiple meta descriptions\n  hint: Keep one route description.`)
-  if (descriptions[0] !== undefined && weakDescription(descriptions[0]))
+  if (descriptions[0] === '...' || descriptions[0] === 'TODO')
+    errors.push(
+      `${file}: scaffold meta description "${descriptions[0]}"\n  hint: Replace the placeholder in the route SEO or content description before launch.`,
+    )
+  else if (descriptions[0] !== undefined && weakDescription(descriptions[0]))
     warnings.push(
       `${file}: weak meta description\n  hint: Use a specific 50–160 character summary; do not ship placeholders.`,
     )
@@ -981,9 +1003,36 @@ async function checkLaunchReadiness(
   context: BuildContext,
   fail: (m: string) => void,
   warn: (m: string) => void,
-  pages: { file: string; launch?: ReturnType<typeof inspectLaunchPage> }[],
+  pages: {
+    file: string
+    launch?: ReturnType<typeof inspectLaunchPage>
+    discovery: ReturnType<typeof readDiscoveryHead>
+  }[],
+  site: SiteConfig | undefined,
 ) {
+  if (await isFile(join(context.distDir, '__build-error.html')))
+    fail(
+      'dist/__build-error.html: previous build failed\n  hint: Repair the source and rerun check --launch without --skip-build.',
+    )
   await checkLaunchSiteConfig(context, fail)
+  if (site) {
+    if (site.product) {
+      const canonical = absoluteUrl(site.url, site.product.path)
+      if (!pages.some(({ discovery }) => discovery.links.get('canonical:')?.includes(canonical)))
+        warn(
+          `src/site.json: product.path "${site.product.path}" has no matching page\n  hint: Use the canonical route path to emit product schema.`,
+        )
+    }
+    for (const [index, author] of authorsFor(site).entries()) {
+      if (!author.url) continue
+      const path = siteRelative(absoluteUrl(site.url, author.url), site.url).split(/[?#]/)[0]
+      if (!path.startsWith('/') || (await linkExists(context.distDir, path))) continue
+      const key = site.authors ? `authors[${index}]` : 'author'
+      warn(
+        `src/site.json: ${key}.url "${author.url}" has no local page\n  hint: Check the profile path or confirm its redirect.`,
+      )
+    }
+  }
   const titleOwners = new Map<string, string>()
   const descOwners = new Map<string, string>()
   for (const { file, launch } of pages) {
@@ -1280,6 +1329,9 @@ export async function failOnReport(report: CheckReport, logger: BuildLogger = co
   for (const w of report.warnings) logger.warn(`warn: ${w}`)
   if (report.errors.length) {
     throw new BuildError(`Strict checks failed (${report.errors.length}):\n  - ${report.errors.join('\n  - ')}`, {
+      file: report.errors.length === 1 ? report.frames?.[0]?.file : undefined,
+      line: report.errors.length === 1 ? report.frames?.[0]?.line : undefined,
+      frames: report.errors.length > 1 ? report.frames : undefined,
       hint: 'Fix the listed issues. --allow-broken-links skips only the broken route and link checks.',
     })
   }

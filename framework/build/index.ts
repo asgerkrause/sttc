@@ -60,7 +60,7 @@ import {
   type ContentRoute,
 } from './content'
 import { writeFeeds } from './feeds'
-import { diagnostic, printJsonResult, BuildError } from './errors'
+import { diagnostic, printJsonResult, BuildError, type BuildErrorFrame } from './errors'
 import { copyAssetsTo, copyTree } from './assets'
 import { autoGenerateIndexes } from './generated-routes'
 import { extractTemplateData } from './template-data'
@@ -81,7 +81,7 @@ import {
 import { IO_CONCURRENCY, mapConcurrent } from './concurrency'
 import { escapeHtml } from './html'
 import { loadSiteConfig } from './site-config'
-import { htmlTokens, type HtmlToken } from './tags'
+import { htmlTokens, markLines, type HtmlToken } from './tags'
 
 /** The largest max and quality each image renders with. A value that no written-out <Image> tag has fails the build. */
 function renderedImageOptions(instancesByRoute: Map<string, ComposeInstance[]>, written: WrittenImage[]) {
@@ -412,7 +412,8 @@ export async function build(options: BuildOptions = {}): Promise<BuildResult> {
   try {
     await rm(stageDir, { recursive: true, force: true })
     await seedBuildCache(context.distDir, stageDir, context.rootDir)
-    result = await buildInto(stageContext, logger)
+    const linkSources = new Map<string, BuildErrorFrame | null>()
+    result = await buildInto(stageContext, logger, linkSources)
     result.timings.lock = lockMs
     let t = performance.now()
     backupDir = await publishStagedDist(context, stageDir)
@@ -423,6 +424,7 @@ export async function build(options: BuildOptions = {}): Promise<BuildResult> {
       allowBrokenLinks: context.flags.allowBrokenLinks,
       launch: context.flags.launch,
       validatedBuildInputs: true,
+      linkSources,
     })
     await failOnReport(report, logger)
     result.timings.check = Math.round(performance.now() - t)
@@ -450,6 +452,7 @@ export async function build(options: BuildOptions = {}): Promise<BuildResult> {
 async function buildInto(
   context: BuildContext,
   logger: BuildLogger,
+  linkSources: Map<string, BuildErrorFrame | null>,
   encodePlan?: Record<string, ImageEncodeOptions>,
 ): Promise<BuildResult> {
   assertImageApi()
@@ -486,7 +489,7 @@ async function buildInto(
     },
     scriptComponentNames,
     componentData,
-    { siteFile: context.siteFile },
+    { siteFile: context.siteFile, linkSources },
   )
   composer.resetSiteConfig()
 
@@ -540,7 +543,7 @@ async function buildInto(
   const scriptBlocks: ScriptBlock[] = []
 
   const { html: strippedShell, blocks: shellScripts } = extractShellHeadScripts(
-    await readFile(context.shellFile, 'utf8'),
+    markLines(await readFile(context.shellFile, 'utf8'), 'links'),
   )
   scriptBlocks.push(...shellScripts)
 
@@ -564,7 +567,7 @@ async function buildInto(
   for (const owner of staticOwners) routeGraph.register(owner)
 
   const routeScripts = await mapConcurrent(sourceRoutes, IO_CONCURRENCY, async (route, index) => {
-    const routeRaw = await readFile(route.sourcePath, 'utf8')
+    const routeRaw = markLines(await readFile(route.sourcePath, 'utf8'), 'links')
     const { html: routeHtml, data: routeData } = await extractTemplateData(routeRaw, {
       file: route.sourceRel,
       projectRoot: context.rootDir,
@@ -585,6 +588,7 @@ async function buildInto(
     rootDir: context.rootDir,
     srcDir: context.srcDir,
     siteUrl: site.url,
+    markLinks: true,
   })
   const contentByslug = new Map<string, ContentRoute>()
   const contentStart = sourceRoutes.length
@@ -628,7 +632,8 @@ async function buildInto(
       const right = images.filter((name) => !isOversized(name))
       await pruneStaleImages(imagesDist, join(imageCacheRoot, 'images'), right)
     }
-    const result = await buildInto(context, logger, imageOptions)
+    linkSources.clear()
+    const result = await buildInto(context, logger, linkSources, imageOptions)
     result.timings['image-plan'] = Math.round(performance.now() - t0 - result.totalMs)
     return result
   }

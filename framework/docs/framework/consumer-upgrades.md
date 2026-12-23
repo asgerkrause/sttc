@@ -30,7 +30,7 @@ The archive contains **14 files, 4,418 bytes**. No client data, credentials, ima
 
 ## Upgrade and failure checks
 
-The existing smoke packs the checkout once. The consumer test copies the archive to the smoke's system temporary directory, enumerates owned file paths and SHA-256 hashes, then installs that same tarball with `bun add`. It invokes the installed candidate's `build`, `check`, and `doctor` directly. It verifies custom component text, shell text, an authored route, rendered Markdown content, emitted consumer/component CSS, and the app marker.
+The smoke packs the checkout once. It checks the dependency range written by packaged creation, installs that exact tarball in the new site and runs the site's own `build`, `check` and `doctor` scripts. The consumer test copies the archive to the smoke's system temporary directory, enumerates owned file paths and SHA-256 hashes, then installs that same tarball with `bun add`. It invokes the installed candidate's `build`, `check`, and `doctor` directly. It verifies custom component text, shell text, an authored route, rendered Markdown content, emitted consumer/component CSS, and the app marker.
 
 All 13 non-package input files must retain both their paths and hashes after installation and commands. Generated `dist/`, `.snz/`, and `node_modules/`, plus dependency metadata `package.json` and Bun lockfiles, are excluded. Candidate installation intentionally updates dependency metadata and lock state. Stable repository toolchain installation should use `bun install --frozen-lockfile`; this smoke never installs in the repository root or rewrites its lockfile. Dependency resolution can still access the registry; offline operation is not promised.
 

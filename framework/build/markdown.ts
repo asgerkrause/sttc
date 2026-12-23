@@ -4,6 +4,7 @@
 
 import { BuildError, lineOf } from './errors'
 import { decodeEntities } from './html'
+import { dropLines, lineMark } from './marks'
 import { closingToken, htmlTokens, type HtmlToken } from './tags'
 
 const ESC = new Map([
@@ -23,6 +24,7 @@ export type MarkdownOptions = {
   line?: number
   /** Gets the source of each code span and fence, and returns what to print. */
   code?: (text: string) => string
+  markLinks?: boolean
 }
 
 /** One newline style and no byte order mark, so every later pattern can expect `\n`. */
@@ -303,6 +305,7 @@ function inline(raw: string, opts: MarkdownOptions): string {
       if (!safe) throw unsafeUrl(url, opts, lineAt(opts, src, opener.index))
       const text = titles.find(Boolean)
       const title = text ? ` title="${esc(text.replace(ESCAPE_RE, '$1'))}"` : ''
+      const line = !opener.image && opts.markLinks && url.startsWith('/') && lineAt(opts, src, opener.index)
       const html = opener.image
         ? `<img src="${esc(url)}" alt="${esc(
             restore(
@@ -310,7 +313,7 @@ function inline(raw: string, opts: MarkdownOptions): string {
               'source',
             ),
           )}"${title} loading="lazy">`
-        : `<a href="${esc(url)}"${title}>${finish(label, opener.index + mark)}</a>`
+        : `${line ? lineMark(line) : ''}<a href="${esc(url)}"${title}>${finish(label, opener.index + mark)}</a>`
       out = out.slice(0, opener.at) + hold(html, src.slice(opener.index, cursor))
       // A link holds no other link, so brackets still open around it are text.
       if (!opener.image) for (const other of openers) other.active &&= other.image
@@ -642,7 +645,7 @@ function tokenize(source: string[], opts: MarkdownOptions, inItem = false, inLis
     if (heading) {
       const depth = heading[1].length
       const content = inline(heading[2].trim(), at)
-      const id = slugify(stripTags(content))
+      const id = slugify(stripTags(dropLines(content)))
       add(`<h${depth}${id ? ` id="${id}"` : ''}>${content}</h${depth}>`)
       i++
       continue

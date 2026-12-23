@@ -1,16 +1,14 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'fs/promises'
 import { join } from 'path'
 import { tmpdir } from 'os'
 import { BuildError } from '../build/errors'
-import { componentScriptBlocks, writeAppJs, type ScriptBlock } from '../build/extract-js'
+import { componentScriptBlocks, routeScriptBlocks, writeAppJs, type ScriptBlock } from '../build/extract-js'
 
 const tempDirs: string[] = []
 
 afterEach(async () => {
   for (const dir of tempDirs.splice(0)) await rm(dir, { recursive: true, force: true })
-  delete process.env.PUBLIC_TEST_VALUE
-  delete process.env.SECRET_TEST_VALUE
 })
 
 async function makeTempDir() {
@@ -111,23 +109,66 @@ describe('app bundle writer', () => {
     expect((error as BuildError).file).toBe(join(src, 'app.ts'))
   })
 
-  test('inlines PUBLIC env values without private env values', async () => {
-    process.env.PUBLIC_TEST_VALUE = 'public-ok'
-    process.env.SECRET_TEST_VALUE = 'secret-no'
-
+  test.each([
+    [undefined, undefined, 'development', 'development'],
+    ['', undefined, 'development', 'development'],
+    ['development', undefined, 'development', 'development'],
+    ['test', undefined, 'test', 'development'],
+    ['staging', undefined, 'staging', 'development'],
+    ['production', undefined, 'production', 'fallback'],
+    ['production', 'test', 'test', 'development'],
+  ])('browser bundles with NODE_ENV=%s and BUN_ENV=%s', async (NODE_ENV, BUN_ENV, mode, condition) => {
     const root = await makeTempDir()
-    const src = join(root, 'src')
-    const dist = join(root, 'dist', 'assets', 'js')
-    await mkdir(src, { recursive: true })
+    const pkg = join(root, 'node_modules/mode-package')
+    await mkdir(pkg, { recursive: true })
+    const exports = { development: './dev.js', production: './prod.js', default: './fallback.js' }
+    await writeFile(join(pkg, 'package.json'), JSON.stringify({ type: 'module', exports }))
+    await writeFile(join(pkg, 'dev.js'), 'export default "development"')
+    await writeFile(join(pkg, 'prod.js'), 'export default "production"')
+    await writeFile(join(pkg, 'fallback.js'), 'export default "fallback"')
+
+    const probe = (name: string) => `
+      import value from "mode-package"
+      window.record("${name}", process.env.NODE_ENV, value)
+      window.secret = () => process.env.SECRET_TEST_VALUE
+    `
     await writeFile(
-      join(src, 'app.js'),
-      'window.__public = process.env.PUBLIC_TEST_VALUE\nwindow.__secret = process.env.SECRET_TEST_VALUE\n',
+      join(root, 'app.js'),
+      `${probe('app')}window.record(process.env.PUBLIC_TEST_VALUE, import.meta.env.PUBLIC_TEST_VALUE)`,
     )
+    await writeFile(join(root, 'router.js'), probe('router'))
+    const blocks = [
+      { label: 'shell', code: probe('shell') },
+      ...componentScriptBlocks(new Map([['Probe', ['window.record("component", process.env.NODE_ENV)']]])),
+      ...routeScriptBlocks('about', ['window.record("route", process.env.NODE_ENV)']),
+    ]
+    const writer = join(import.meta.dir, '../build/extract-js.ts')
+    const script = `
+      import { writeAppJs, writeRouterJs } from ${JSON.stringify(writer)}
+      await writeAppJs('app.js', 'dist', ${JSON.stringify(blocks)})
+      await writeRouterJs('router.js', 'dist')
+    `
+    const run = Bun.spawnSync([process.execPath, '-e', script], {
+      cwd: root,
+      env: { ...process.env, NODE_ENV, BUN_ENV, PUBLIC_TEST_VALUE: 'public-ok', SECRET_TEST_VALUE: 'secret-no' },
+    })
+    expect(run.exitCode, run.stderr.toString()).toBe(0)
 
-    const filename = await writeAppJs(join(src, 'app.js'), dist, [])
-    const bundled = await readFile(join(dist, filename), 'utf8')
-
-    expect(bundled).toContain('public-ok')
-    expect(bundled).not.toContain('secret-no')
+    const mount = (_name: string, run: () => void) => run()
+    const calls: string[][] = []
+    const page = { record: (...args: string[]) => calls.push(args), snz: { _registerComponent: mount, onPage: mount } }
+    for (const file of (await readdir(join(root, 'dist'))).sort()) {
+      const code = await readFile(join(root, 'dist', file), 'utf8')
+      expect(code).not.toContain('secret-no')
+      new Function('window', 'process', code)(page, undefined)
+    }
+    expect(calls).toEqual([
+      ['app', mode, condition],
+      ['public-ok', 'public-ok'],
+      ['shell', mode, condition],
+      ['component', mode],
+      ['route', mode],
+      ['router', mode, condition],
+    ])
   })
 })

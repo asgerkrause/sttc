@@ -267,8 +267,8 @@ try {
   if (packagedDependency !== expectedVersion) {
     throw new Error(`packaged create wrote ${packagedDependency}; expected ${expectedVersion}`)
   }
-  const installedCli = join(packedHarness, 'node_modules', '@byak', 'sttc', 'framework', 'cli', 'sttc.ts')
-  await run(['bun', installedCli, 'doctor'], packagedTarget)
+  await run(['bun', 'add', packedArchive], packagedTarget)
+  for (const command of ['build', 'check', 'doctor']) await run(['bun', 'run', command], packagedTarget)
 
   await assertConsumerUpgrade()
 

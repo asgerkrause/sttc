@@ -4,7 +4,7 @@ STTC (`@byak/sttc`) is an HTML-first, Bun-native static renderer. Repo: `asgerkr
 
 Site work edits `src/` and optional `content/`. Renderer work edits `framework/`. `templates/default/` is the only created-project template and ships in the same package. Build writes `dist/`; never edit it. `.snz/` is cache/state only.
 
-Requires Bun >= 1.4.4. Use Bun only.
+Requires Bun >= 1.4.4. Use Bun only. Verify renderer changes on 1.4.4 and 1.5.0. On 1.5, `bun lint --no-script --threads=4 --deny-warnings` and `bun check --no-script -i --tsBuildInfoFile .snz/tsconfig.tsbuildinfo` give quick local feedback. The latter checks types. `bun run check` validates the site.
 
 ## Commands
 
@@ -31,7 +31,7 @@ bun run test:browser --seeds
 
 `build` runs `check` at the end. `doctor` typechecks, then runs `check`; `--launch` adds the production gate. `framework:verify` runs the format check, `lint`, `doctor`, the framework tests, and the create smoke. `lint` is Oxlint with the local anti-slop plugin; see [Oxlint and anti-slop](./framework/docs/decisions/oxlint-anti-slop.md). Builds print one concise result; pass `--profile` for phase timings.
 
-For machine output, use `build --json` or `check --json`. The versioned envelope covers caught errors and warnings; require both exit status zero and a valid success result. `check` builds first unless `--skip-build` is set. Run typechecking separately from JSON checks. See [CLI output](./framework/docs/framework/cli-output.md).
+For machine output, use `build --json` or `check --json`. The versioned envelope covers caught errors and warnings; require both exit status zero and a valid success result. For handoff unset `SNZ_DEV` and run a fresh `bun run check --json --launch`. `--skip-build` inspects existing output only. Run typechecking separately from JSON checks. See [CLI output](./framework/docs/framework/cli-output.md).
 
 ## Mental model
 
@@ -139,13 +139,15 @@ Lenis smooth scrolling is optional and self-hosted. Set `"scroll": "lenis"` in `
 
 `framework/dev.ts` and `framework/preview.ts` serve `dist/` only: paths that resolve above it return 404, unknown paths return the site's 404 page with status 404, and both bind `127.0.0.1` unless `HOST` is set. Dev reloads the tab over server-sent events and swaps in a build-error page when a build fails.
 
+For bundled modules use `src/lib/`. Files under `src/app/` can ship unchanged in `/assets/js/`.
+
 A change to `framework/dev.ts` or `framework/preview.ts` is verified against a directory route (`/docs/`), not only `/`.
 
 ## Errors and verification
 
 Build errors include file, line, and hint. Fix source, not output.
 
-`check` fails only on renderer contracts: missing discovery output, broken internal links, unresolved placeholders, TTF/OTF fonts, unhashed `/router.js`, HMR leakage. Stylesheet count, non-deferred head scripts, and `@import` in emitted CSS are project choices and warn only under `--launch`. `--launch` rejects the starter's 1×1 OG placeholder, the starter's `site.json` name and description, the starter's home title, and placeholder URLs. Never fabricate production values.
+`check` fails only on renderer contracts: missing discovery output, broken internal links, unresolved placeholders, TTF/OTF fonts, unhashed `/router.js`, HMR leakage. Stylesheet count, non-deferred head scripts, and `@import` in emitted CSS are project choices and warn only under `--launch`. `--launch` rejects the starter's 1×1 OG placeholder, the starter's `site.json` name and description, the starter's home title, and placeholder URLs. Launch also rejects a retained build error and the scaffold descriptions `...` and `TODO`. Review warnings for missing product and author paths. Never fabricate production values.
 
 Immutable `Cache-Control` in `vercel.json` applies only to hashed `css|js|woff` paths. `check` warns when an immutable rule's `source` lacks a hash group; that is a source-pattern heuristic, not proof that a custom rule matches hashed assets only, so the project verifies custom rules itself.
 
