@@ -21,7 +21,7 @@ import { IO_CONCURRENCY, mapConcurrent } from './concurrency'
 import { extractInlineScripts } from './extract-js'
 import { decodeEntities } from './html'
 import { absoluteUrl, type SiteConfig } from './seo'
-import { htmlTokens, readAttr, readAttrs, type HtmlToken } from './tags'
+import { blankComments, htmlTokens, readAttr, readAttrs, type HtmlToken } from './tags'
 import {
   publicPathFromSlug,
   publicMarkdownPathFromSlug,
@@ -218,6 +218,7 @@ const CSS_QUOTED_URL_RE = /url\(\s*(["'])(.*?)\1\s*\)/gis
 const SRCSET_URL_RE = /([^\s,]\S*)(?:(?<=,)|(?:[^,(]|\([^)]*(?:\)|$))*)/g
 const ASSET_VALUE_RE = new RegExp(`^${ASSET_FOLDER}[^"\`\\s<>{}\\\\]+$`)
 
+/** Takes a page with its comments blanked: what stands in a comment is not live. */
 function placeholderErrors(file: string, html: string) {
   const errors: string[] = []
   for (const match of html.matchAll(/\{\{[\w.-]+(?::[\w.-]+)?\}\}/g)) {
@@ -246,7 +247,7 @@ function inspectBuiltPage({ file, html, tokens, tags }: Page, allowBrokenLinks: 
       errors.push(`${file}: invalid JSON-LD`)
     }
   }
-  errors.push(...placeholderErrors(file, html))
+  errors.push(...placeholderErrors(file, blankComments(html, tokens)))
   const links = allowBrokenLinks ? [] : [...new Set(openTags(tags, 'a', 'area', 'link').flatMap(rootLinks))]
   return { file, errors, assets: pageAssetRefs(tokens, siteUrl), links }
 }
@@ -279,7 +280,7 @@ async function checkBuiltFiles(
   const extraHtml = (await collectHtmlFiles(distDir)).filter((file) => !routeHtmlSet.has(file)).sort()
   const extraResults = await mapConcurrent(extraHtml, IO_CONCURRENCY, async (file) => {
     const html = await readFile(file, 'utf8').catch(() => null)
-    return html ? placeholderErrors(file, html) : []
+    return html ? placeholderErrors(file, blankComments(html)) : []
   })
   for (const errors of extraResults) {
     for (const error of errors) fail(error)
@@ -855,7 +856,7 @@ async function checkLaunchSiteConfig(context: BuildContext, fail: (m: string) =>
       )
   }
   const seoTitle = async (file: string) =>
-    (await readFile(file, 'utf8').catch(() => '')).match(/<SEO\b[^>]*\stitle=["']([^"']*)["']/)?.[1]
+    blankComments(await readFile(file, 'utf8').catch(() => '')).match(/<SEO\b[^>]*\stitle=["']([^"']*)["']/)?.[1]
   const indexTitle = await seoTitle(join(context.srcDir, 'pages', 'index.html'))
   if (indexTitle && indexTitle === (await seoTitle(join(starter, 'pages', 'index.html')))) {
     fail(

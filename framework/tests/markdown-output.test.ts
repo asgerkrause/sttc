@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { render } from '../build/markdown'
 import { htmlToMarkdown } from '../build/markdown-output'
+import { withSite } from './site'
 
 describe('agent-readable Markdown output', () => {
   test('preserves headings, ordered lists, fenced code, tables, and definitions', () => {
@@ -111,6 +112,24 @@ describe('agent-readable Markdown output', () => {
   test('literal markup in a text element does not end the page', () => {
     expect(htmlToMarkdown('<h1>A</h1><textarea>Paste a <!-- tag</textarea><p>rest</p><a href="/x/">g</a>')).toBe(
       '# A\nPaste a <!-- tag\nrest\n[g](/x/)',
+    )
+  })
+
+  test('markup that a component prints in an attribute stays out of the text', async () => {
+    const files = {
+      'src/components/Badge.html': '<p title="a > b"><b class="x y">W</b> 1 < 2</p>',
+      'src/pages/t.html':
+        '<h1>T</h1><p>Before</p><iframe srcdoc="<Badge />" title="f"></iframe><iframe srcdoc="<Badge />"></iframe>\n<a title="<Badge />" href="/">Link</a>\n<p>After</p>',
+    }
+    await withSite(files, async (site) => {
+      await site.build()
+      expect(await site.dist('t/index.md')).toBe('# T\n\nBefore\n\n[Link](/)\n\nAfter\n')
+    })
+    const badge = "<b class='x'>W</b>"
+    expect(htmlToMarkdown(`<p>a</p><iframe srcdoc='${badge}${badge}' title='f'>Map</iframe><p>b</p>`)).toBe('a\nMap\nb')
+    // An ordinary value that ends in `=`.
+    expect(htmlToMarkdown('<a href="/?q="><b class="x">Find</b></a> say "hi" <a href="/">Home</a>')).toBe(
+      '[Find](/?q=) say "hi" [Home](/)',
     )
   })
 })

@@ -51,7 +51,14 @@ import {
   type JsonLdNode,
   type SiteConfig,
 } from './seo'
-import { compileContentFrom, contentDateModified, isoDate, loadContentCollections, type ContentRoute } from './content'
+import {
+  compileContentFrom,
+  contentDateModified,
+  isoDate,
+  loadContentCollections,
+  withSourceLines,
+  type ContentRoute,
+} from './content'
 import { writeFeeds } from './feeds'
 import { diagnostic, printJsonResult, BuildError } from './errors'
 import { copyAssetsTo, copyTree } from './assets'
@@ -578,10 +585,14 @@ async function buildInto(
     routeGraph.register({ slug: route.slug, kind: 'content', source: route.source })
   }
   await mapConcurrent(contentRoutes, IO_CONCURRENCY, async (route, index) => {
-    await routeGraph.compose({ slug: route.slug, kind: 'content', source: route.source }, route.body, {
+    const owner = { slug: route.slug, kind: 'content' as const, source: route.source }
+    const composed = routeGraph.compose(owner, route.body, {
       // Sitemap lastmod is honest only for content: front-matter dates, never file mtimes.
       lastModified: contentDateModified(route) ?? isoDate(route.data.date),
       index: contentStart + index,
+    })
+    await composed.catch((error: unknown) => {
+      throw withSourceLines(error, route)
     })
   })
 

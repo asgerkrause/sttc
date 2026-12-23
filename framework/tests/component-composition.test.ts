@@ -223,9 +223,13 @@ describe('slots', () => {
   })
 
   test('code that only looks like an attribute with no value still fails the build', async () => {
-    for (const html of [`<p onclick="const a = '{{c}}'">x</p>`, `<!-- a = '{{c}}' --><p>x</p>`]) {
-      expect(await failure(page('<A />', { A: `<p>y</p>${html}` })).then((e) => e.message)).toContain('{{c}}')
-    }
+    const A = `<p>y</p><p onclick="const a = '{{c}}'">x</p>`
+    expect((await failure(page('<A />', { A }))).message).toContain('{{c}}')
+  })
+
+  test('such code in a comment stays as written', async () => {
+    const A = `<p>y</p><!-- a = '{{c}}' --><p>x</p>`
+    expect(await main(page('<A />', { A }))).toBe(A)
   })
 })
 
@@ -289,9 +293,25 @@ describe('nesting', () => {
     expect(where(err)).toBe('src/components/Card.html:2')
   })
 
+  test('a cycle that doubles what it passes on fails before it fills memory', async () => {
+    for (const [Loop, call] of [
+      ['<Loop>{{slot}}{{slot}}</Loop>', '<Loop><p>x</p></Loop>'],
+      ['{#if slot}<Loop>{{slot}}{{slot}}</Loop>{/if}', '<Loop>x</Loop>'],
+      ['<Loop><slot name="t">{{slot:t}}{{slot:t}}</slot></Loop>', '<Loop><slot name="t">x</slot></Loop>'],
+      ['<Loop a="{{a}}{{a}}" />', '<Loop a="x" />'],
+    ]) {
+      const err = await failure(page(`<p>1</p>\n${call}`, { Loop }))
+      expect(err.message).toBe('Components nest more than 100 levels deep: Loop > Loop')
+      expect(where(err)).toBe('src/components/Loop.html:1')
+      expect(err.frames.at(-1)).toEqual({ file: 'src/pages/t.html', line: 2, label: '<Loop />' })
+    }
+  })
+
   test('recursion that a condition ends still builds', async () => {
     const Tree = '<i>{#if b}<Tree a="{{b}}" b="{{c}}" />{:else}{{a}}{/if}</i>'
     expect(await main(page('<Tree a="1" b="2" c="3" />', { Tree }))).toBe('<i><i><i>3</i></i></i>')
+    const Twice = '{#if a}<Twice a="{{b}}" b="{{c}}">{{slot}}{{slot}}</Twice>{:else}{{slot}}{/if}'
+    expect(await main(page('<Twice a="1" b="2" c="3">x</Twice>', { Twice }))).toBe('xxxxxxxx')
   })
 
   test('a page may hold more than 1024 sibling components', async () => {
