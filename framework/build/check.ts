@@ -195,6 +195,7 @@ function distPath(distDir: string, ref: string) {
   return join(distDir, normalize(`/${path}`))
 }
 
+/** Synchronous for the scans of all JSON, CSS and JS files. Most are one small file per route; the few others share the loop. */
 function readText(path: string) {
   try {
     return readFileSync(path, 'utf8')
