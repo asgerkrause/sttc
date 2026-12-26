@@ -1088,7 +1088,7 @@ async function checkLaunchReadiness(
   }
   for (const { launch } of pages) if (launch?.privateUrl) fail(launch.privateUrl)
   for (const file of await collectFilesByExtension(context.distDir, '.json')) {
-    const error = privateOutputUrl(file, await readFile(file, 'utf8').catch(() => ''))
+    const error = privateOutputUrl(file, readText(file) ?? '')
     if (error) fail(error)
   }
   const published = await compileContentFrom({
