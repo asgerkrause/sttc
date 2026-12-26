@@ -1,3 +1,4 @@
+# Stand-in line from a merge gate self-test.
 name: Release
 
 # Publishes @byak/sttc to npm through trusted publishing (OIDC). No npm token is stored.
