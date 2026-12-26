@@ -1,3 +1,4 @@
+import { mkdirSync, writeFileSync } from 'fs'
 import { mkdir, readdir, rm, writeFile } from 'fs/promises'
 import { basename, dirname, join, posix, relative, resolve, sep } from 'path'
 import { cssTokens, type CssToken } from './css-tokens'
@@ -493,8 +494,8 @@ export async function bundleRouteCss(
   const base = layerIdent(slug === 'index' ? 'index' : slug)
   const filename = `${base}.${hash}.css`
   const routesDir = join(distCssDir, 'routes')
-  await mkdir(routesDir, { recursive: true })
-  await writeFile(join(routesDir, filename), minified)
+  mkdirSync(routesDir, { recursive: true })
+  writeFileSync(join(routesDir, filename), minified)
   return { href: `/assets/css/routes/${filename}`, filename }
 }
 

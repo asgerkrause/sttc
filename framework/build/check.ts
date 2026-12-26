@@ -1,6 +1,7 @@
 // Strict validation. Runs at the end of `bun run build` automatically (skippable with
 // --allow-broken-links). Also runnable as `bun run check` for an out-of-band scan.
 
+import { readFileSync } from 'fs'
 import { readdir, readFile, stat } from 'fs/promises'
 import type { BlockList } from 'net'
 import { basename, join, normalize, sep } from 'path'
@@ -154,18 +155,22 @@ function attrOf(token: HtmlToken, name: string) {
   return value === undefined ? undefined : decodeEntities(value)
 }
 
+/** Synchronous, like every read and write of one small file per route: handing it to a thread costs more CPU. */
 async function scanPublicPages<T>(
   distDir: string,
   inspect: (page: Page, readFailure?: PageReadFailure) => T,
   launch = false,
 ) {
-  return mapConcurrent(await collectPublicPages(distDir), IO_CONCURRENCY, (file) =>
-    readFile(file, 'utf8').then(
-      // Bun regex captures can share the entire input's backing store. Detach the compact facts.
-      (html) => structuredClone(inspect(readPage(file, html, launch))),
-      (cause: unknown) => inspect(readPage(file, '', launch), { cause }),
-    ),
-  )
+  return (await collectPublicPages(distDir)).map((file) => {
+    let html: string
+    try {
+      html = readFileSync(file, 'utf8')
+    } catch (cause) {
+      return inspect(readPage(file, '', launch), { cause })
+    }
+    // Bun regex captures can share the entire input's backing store. Detach the compact facts.
+    return structuredClone(inspect(readPage(file, html, launch)))
+  })
 }
 
 async function checkSeoFiles(distDir: string, fail: (m: string) => void) {
@@ -188,6 +193,15 @@ function distPath(distDir: string, ref: string) {
   }
   // An absolute path cannot be normalized above its root, so dot segments never step outside dist.
   return join(distDir, normalize(`/${path}`))
+}
+
+/** Synchronous for the scans of all JSON, CSS and JS files. Most are one small file per route; the few others share the loop. */
+function readText(path: string) {
+  try {
+    return readFileSync(path, 'utf8')
+  } catch {
+    return null
+  }
 }
 
 async function isFile(path: string) {
@@ -299,8 +313,8 @@ async function checkBuiltFiles(
     ...(await collectFilesByExtension(join(distDir, 'assets'), '.css')),
     ...(await collectFilesByExtension(join(distDir, 'assets'), '.js')),
   ].sort()
-  const otherRefs = await mapConcurrent(otherFiles, IO_CONCURRENCY, async (file) => {
-    const text = await readFile(file, 'utf8').catch(() => '')
+  const otherRefs = otherFiles.map((file) => {
+    const text = readText(file) ?? ''
     if (file.endsWith('.json')) return { file, refs: jsonAssetRefs(text, siteUrl, file === join(distDir, 'feed.json')) }
     return { file, refs: (file.endsWith('.css') ? cssAssetRefs : extractBuiltPublicAssetRefs)(text, siteUrl) }
   })
@@ -1075,7 +1089,7 @@ async function checkLaunchReadiness(
   }
   for (const { launch } of pages) if (launch?.privateUrl) fail(launch.privateUrl)
   for (const file of await collectFilesByExtension(context.distDir, '.json')) {
-    const error = privateOutputUrl(file, await readFile(file, 'utf8').catch(() => ''))
+    const error = privateOutputUrl(file, readText(file) ?? '')
     if (error) fail(error)
   }
   const published = await compileContentFrom({
@@ -1101,9 +1115,9 @@ function jsonObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-async function discoveryJson(distDir: string, rel: string, fail: (m: string) => void) {
+function discoveryJson(distDir: string, rel: string, fail: (m: string) => void) {
   try {
-    const value: unknown = JSON.parse(await readFile(join(distDir, rel), 'utf8'))
+    const value: unknown = JSON.parse(readFileSync(join(distDir, rel), 'utf8'))
     if (jsonObject(value)) return value
   } catch {
     /* Report malformed and missing input through the check report. */
@@ -1187,7 +1201,7 @@ async function checkDiscoveryArtifacts(
   for (const rel of ['llms.txt', 'llms-full.txt', 'site.manifest.json', 'site.jsonld']) {
     if (!(await linkExists(distDir, `/${rel}`))) fail(`missing dist/${rel}`)
   }
-  const manifest = await discoveryJson(distDir, 'site.manifest.json', fail)
+  const manifest = discoveryJson(distDir, 'site.manifest.json', fail)
   if (!manifest) return
   if (!Array.isArray(manifest.components)) fail('site.manifest.json: components array missing')
   if (manifest.schemaVersion !== 2) fail('site.manifest.json: unsupported schemaVersion')
@@ -1239,7 +1253,7 @@ async function checkDiscoveryArtifacts(
     if (links.get('describedby:application/json')?.[0] !== expectedRepresentations.metadata)
       problem('HTML metadata target disagrees with route')
     const metadataFile = expectedRepresentations.metadata.slice(1)
-    const metadataJson = await discoveryJson(distDir, metadataFile, fail)
+    const metadataJson = discoveryJson(distDir, metadataFile, fail)
     const metadata = metadataJson && discoveryRoute(metadataJson, metadataFile, fail)
     if (metadataJson && metadataJson.schemaVersion !== 2) problem(`${metadataFile}: unsupported schemaVersion`)
     // The HTML is this page, and the Markdown is read below.
@@ -1275,8 +1289,8 @@ async function checkDiscoveryArtifacts(
       problem('sitemap lastmod disagrees with manifest lastModified')
     if (modified !== undefined && lastModified !== undefined && !sameDate(modified, lastModified))
       problem('HTML modified date disagrees with manifest lastModified')
-    const markdown = await readFile(join(distDir, routeMarkdownPathFromSlug(slug).slice(1)), 'utf8').catch(() => null)
-    const alias = await readFile(join(distDir, expectedRepresentations.markdown.slice(1)), 'utf8').catch(() => null)
+    const markdown = readText(join(distDir, routeMarkdownPathFromSlug(slug).slice(1)))
+    const alias = readText(join(distDir, expectedRepresentations.markdown.slice(1)))
     if (alias === null) problem(`missing route representation ${expectedRepresentations.markdown}`)
     if (markdown === null || alias === null || markdown !== alias)
       problem('same-path Markdown alias differs from routes Markdown')

@@ -2,6 +2,7 @@
 // `posts` is an ordinary collection with defaults (content/posts, src/templates/post.html,
 // /insights/{slug}/); content/collections.json may override its route and template or add more.
 
+import { readFileSync } from 'fs'
 import { readdir, readFile } from 'fs/promises'
 import { join } from 'path'
 import { BuildError, lineOf } from './errors'
@@ -496,7 +497,7 @@ async function compileFile(
   const dir = join(projectRoot, collection.path)
   const fullPath = join(dir, filename)
   const sourceRel = `${collection.path}/${filename}`
-  const raw = normalizeSource(await readFile(fullPath, 'utf8'))
+  const raw = normalizeSource(readFileSync(fullPath, 'utf8'))
   const { data, body } = parseFrontMatter(raw, sourceRel)
   const fromFrontMatter = data.slug !== undefined
   const basename = fromFrontMatter ? fmString(data, 'slug') : filename.replace(/\.md$/i, '')
