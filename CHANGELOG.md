@@ -98,6 +98,7 @@
 - Run an `onPage` handler registered inside another handler once.
 - Serve the site's 404 page for malformed, over-long, and unknown dotted paths in dev and preview.
 - Rebuild in dev when `.pages.yml` changes.
+- Use less CPU time per build on sites with many pages or posts, by reading and writing each route's small files directly.
 
 ## 0.3.3
 

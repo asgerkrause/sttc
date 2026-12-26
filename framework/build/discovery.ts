@@ -1,6 +1,7 @@
 // Agent-readable discovery projections, driven by RouteRecord after each route is composed.
 
-import { mkdir, writeFile } from 'fs/promises'
+import { mkdirSync, writeFileSync } from 'fs'
+import { writeFile } from 'fs/promises'
 import { join } from 'path'
 import {
   absoluteUrl,
@@ -21,7 +22,6 @@ import type { ComponentSchema, ComposeInstance } from './compose'
 import { contentDateModified, type ContentRoute } from './content'
 import { extractHtmlMetadata } from './html'
 import { GENERATOR_NAME, GENERATOR_VERSION } from './version'
-import { mapConcurrent } from './concurrency'
 import { htmlToMarkdown } from './markdown-output'
 import { BuildError } from './errors'
 
@@ -248,42 +248,39 @@ export async function writeDiscovery(distDir: string, input: DiscoveryInput) {
   const featured = featuredRoutes(site, publicRoutes)
   const markdownBySlug = new Map<string, string>()
 
-  await mapConcurrent(publicRoutes, 4, async (route) => {
+  // Synchronous: for many small files, handing each one to a thread costs more than writing it.
+  for (const route of publicRoutes) {
     const jsonPath = distFromPublicPath(distDir, routeJsonPathFromSlug(route.slug))
     const markdownPath = distFromPublicPath(distDir, routeMarkdownPathFromSlug(route.slug))
     const publicMarkdownPath = distFromPublicPath(distDir, publicMarkdownPathFromSlug(route.slug))
-    await Promise.all([
-      mkdir(join(jsonPath, '..'), { recursive: true }),
-      mkdir(join(publicMarkdownPath, '..'), { recursive: true }),
-    ])
+    mkdirSync(join(jsonPath, '..'), { recursive: true })
+    mkdirSync(join(publicMarkdownPath, '..'), { recursive: true })
     const representation = routeRepresentation(site, route.slug)
     const markdown = htmlToMarkdown(route.renderedHtml ?? '')
     const markdownFile = `${markdown}\n`
     markdownBySlug.set(route.slug, markdown)
-    await Promise.all([
-      writeFile(markdownPath, markdownFile),
-      writeFile(publicMarkdownPath, markdownFile),
-      writeFile(
-        jsonPath,
-        JSON.stringify(
-          {
-            schemaVersion: MANIFEST_SCHEMA_VERSION,
-            generator: { name: GENERATOR_NAME, version: GENERATOR_VERSION },
-            ...representation,
-            slug: route.slug,
-            title: route.title,
-            description: route.description,
-            lastModified: route.lastModified,
-            internalLinks: route.internalLinks,
-            schemas: route.schemas,
-            extraJsonLd: route.extraJsonLd,
-          },
-          null,
-          2,
-        ),
+    writeFileSync(markdownPath, markdownFile)
+    writeFileSync(publicMarkdownPath, markdownFile)
+    writeFileSync(
+      jsonPath,
+      JSON.stringify(
+        {
+          schemaVersion: MANIFEST_SCHEMA_VERSION,
+          generator: { name: GENERATOR_NAME, version: GENERATOR_VERSION },
+          ...representation,
+          slug: route.slug,
+          title: route.title,
+          description: route.description,
+          lastModified: route.lastModified,
+          internalLinks: route.internalLinks,
+          schemas: route.schemas,
+          extraJsonLd: route.extraJsonLd,
+        },
+        null,
+        2,
       ),
-    ])
-  })
+    )
+  }
 
   await Promise.all([
     writeLlmsTxt(distDir, site, publicRoutes, contentByslug, markdownBySlug, featured),

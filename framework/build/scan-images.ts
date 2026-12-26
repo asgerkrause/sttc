@@ -1,3 +1,4 @@
+import { readFileSync } from 'fs'
 import { readdir, readFile } from 'fs/promises'
 import { join } from 'path'
 import { htmlTokens, parseAttrs } from './tags'
@@ -65,7 +66,7 @@ export async function scanWrittenImages(srcDir: string, components: Map<string, 
   const routes = await discoverSourceRoutes({ srcDir })
   const html = [
     await readFile(join(srcDir, 'shell.html'), 'utf8'),
-    ...(await Promise.all(routes.map((route) => readFile(route.sourcePath, 'utf8')))),
+    ...routes.map((route) => readFileSync(route.sourcePath, 'utf8')),
     ...(await readTemplates(srcDir)),
     ...components.values(),
   ]

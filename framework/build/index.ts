@@ -1,3 +1,4 @@
+import { mkdirSync, readFileSync, writeFileSync } from 'fs'
 import { mkdir, readFile, rename, rm, stat, writeFile } from 'fs/promises'
 import { join } from 'path'
 import { createComposer } from './compose'
@@ -263,7 +264,7 @@ function markStaticRoute(html: string, slug: string) {
   return html.replace(/<html(?=\s|>)/i, () => `<html data-snz-route="${escapeHtml(slug)}"`)
 }
 
-async function writeStaticRoutes(
+function writeStaticRoutes(
   distDir: string,
   shellHtml: string,
   records: RouteRecord[],
@@ -276,17 +277,18 @@ async function writeStaticRoutes(
       .map((record) => [record.slug, record.title]),
   )
   const shell = splitShell(shellHtml)
-  await mapConcurrent(records, 4, async (record) => {
+  // Synchronous, as in writeDiscovery.
+  for (const record of records) {
     const { head, body } = splitRouteHtml(record.renderedHtml ?? '')
     const routeHead = enrichRouteHead(head, site, record, extrasBySlug.get(record.slug) ?? [], titlesBySlug)
     const top = markStaticRoute(moveRouteCssLinksLast(applyRouteHead(shell.before, routeHead)), record.slug)
     const html = `${top}\n${body}\n  ${shell.after}`
     const path = publicRoutePath(distDir, record.slug)
-    await mkdir(join(path, '..'), { recursive: true })
-    await writeFile(path, html)
+    mkdirSync(join(path, '..'), { recursive: true })
+    writeFileSync(path, html)
     // Hosts serve a root 404.html for unmatched paths (Vercel, Netlify, static file servers).
-    if (record.slug === '404') await writeFile(join(distDir, '404.html'), html)
-  })
+    if (record.slug === '404') writeFileSync(join(distDir, '404.html'), html)
+  }
 }
 
 export type BuildOptions = BuildContextOptions & {
@@ -561,7 +563,7 @@ async function buildInto(
   for (const owner of staticOwners) routeGraph.register(owner)
 
   const routeScripts = await mapConcurrent(sourceRoutes, IO_CONCURRENCY, async (route, index) => {
-    const routeRaw = markLines(await readFile(route.sourcePath, 'utf8'), 'links')
+    const routeRaw = markLines(readFileSync(route.sourcePath, 'utf8'), 'links')
     const { html: routeHtml, data: routeData } = await extractTemplateData(routeRaw, {
       file: route.sourceRel,
       projectRoot: context.rootDir,
@@ -687,7 +689,7 @@ async function buildInto(
     routerJsFile,
     Bun.file(join(jsDir, appJsFile)).size === 0,
   )
-  await writeStaticRoutes(context.distDir, shellWithApp, routeRecords, schemaExtrasBySlug, site)
+  writeStaticRoutes(context.distDir, shellWithApp, routeRecords, schemaExtrasBySlug, site)
   tick('static-output', t)
 
   const total = Math.round(performance.now() - t0)
