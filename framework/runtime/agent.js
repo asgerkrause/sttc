@@ -12,10 +12,7 @@ function publicName(element) {
   return element.getAttribute('aria-label')?.trim() || undefined
 }
 
-/**
- * @typedef {{ref: string, action: 'open' | 'close'}} Step
- * @param {{allow?: (request: Readonly<Step & {name: string, source: 'agent'}>) => boolean | Promise<boolean>}} options
- */
+/** @param {import("./agent.js").AgentOptions} options */
 export function createAgent({ allow } = {}) {
   /** @type {WeakMap<Element, {panel: Element, id: string, name: string, open: boolean, ref: string}>} */
   const identities = new WeakMap()
@@ -65,7 +62,7 @@ export function createAgent({ allow } = {}) {
     return snapshot().filter((entry) => entry.name === name)
   }
 
-  /** @param {Step} step */
+  /** @param {import("./agent.js").Step} step */
   async function act(step) {
     if (
       !step ||
