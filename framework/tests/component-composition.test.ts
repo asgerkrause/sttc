@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import { join } from 'path'
 import { createComposer, type ComposeInstance } from '../build/compose'
 import { BuildError } from '../build/errors'
+import { slotMark } from '../build/marks'
 import { withSite } from './site'
 
 type SiteFiles = Parameters<typeof withSite>[0]
@@ -238,6 +239,22 @@ describe('slots', () => {
     )
   })
 
+  test.each([
+    ['cl{{slot}}=" a  b "', 'ass', ' class="a b"'],
+    ['sty{{slot}}=" top:0;left:0; "', 'le', ' style="top:0; left:0"'],
+    ['title="{{slot}}{missing}}"', '{', ''],
+  ])('slot filling completes cleanup syntax in %s', async (attr, slot, expected) => {
+    expect(await main(page(`<Box>${slot}</Box>`, { Box: `<p ${attr}>x</p>` }))).toBe(`<p${expected}>x</p>`)
+  })
+
+  test('similar attribute spellings keep their spacing and nested slot values escape once', async () => {
+    const Box = '<p CLASS=" a  b " style = " top:0; " title="{note}">{{slot:body}}</p>'
+    const call = '<Box><slot name="body"><Label text="A &amp; B" /></slot></Box>'
+    expect(await main(page(call, { Box, Label: '<b>{{text}}</b>' }))).toBe(
+      '<p CLASS=" a  b " style = " top:0; " title="{note}"><b>A &amp; B</b></p>',
+    )
+  })
+
   test('a slot may name the tag that an attribute with no value goes from', async () => {
     const files = { T: '<{{slot}} class="k {{un}}">x</{{slot}}><h{{slot:n}} title="{{un}}">y</h{{slot:n}}>' }
     expect(await main(page('<T>em<slot name="n">6</slot></T>', files))).toBe('<em class="k">x</em><h6 id="y">y</h6>')
@@ -384,6 +401,20 @@ describe('error lines', () => {
     const err = await failure(page('<p>1</p>\n<Wrap>\n<p>2</p>\n<Missing />\n</Wrap>', files))
     expect(where(err)).toBe('src/pages/t.html:4')
     expect(err.frames.at(-1)).toEqual({ file: 'src/pages/t.html', line: 2, label: '<Wrap />' })
+  })
+
+  test('an unfinished component name ending in a slot keeps its tokenizer diagnostic', async () => {
+    const err = await failure(page('<Box>bc</Box>', { Box: '<p>x</p>\n<A{{slot}}' }))
+    expect(where(err)).toBe('src/components/Box.html:2')
+    expect(err.message).toBe(`<Asttc /> has malformed attributes: <A${slotMark(0)}`)
+  })
+
+  test('a malformed component forwarded through a named slot keeps its page line', async () => {
+    const err = await failure(
+      page(`<Box>\n<slot name="body">\n<Card title='x' />\n</slot></Box>`, { Box: '<p>{{slot:body}}</p>', Card }),
+    )
+    expect(where(err)).toBe('src/pages/t.html:3')
+    expect(err.message).toBe("<Card /> has malformed attributes: <Card title='x' />")
   })
 
   test('count the whole component file, stripped blocks and branches included', async () => {

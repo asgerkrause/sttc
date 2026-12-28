@@ -39,6 +39,7 @@ const STYLE_TOKEN_RE =
 // A placeholder with no value, as a component file can write it.
 const UNSET = '\\{\\{[\\w.-]+(?::[\\w.-]+)?(?:\\s*\\|\\s*[\\w$]+)?\\}\\}'
 const UNSET_RE = new RegExp(UNSET)
+const CLEANUP_RE = /\{\{|class="|style="/
 const UNSET_ATTR_RE = new RegExp(`\\s[\\w:-]+="${UNSET}"`, 'g')
 const UNSET_VALUE_RE = new RegExp(`^(["']?)${UNSET}\\1$`)
 const CLASS_TOKEN_RE = new RegExp(`(?:${UNSET}|\\S)+`, 'g')
@@ -529,6 +530,12 @@ export function createComposer(
       file,
     })
     const fill = (text: string) => text.replace(SLOT_MARK_RE, (_, index) => slots[Number(index)] ?? '')
+    // A broken component name can split a slot mark during tokenization. Keep its original diagnostic.
+    if (!CLEANUP_RE.test(rendered) && !/<[A-Z]/.test(rendered)) {
+      // A slot can complete an attribute name or an unset placeholder.
+      const filled = fill(rendered)
+      if (!CLEANUP_RE.test(filled)) return filled
+    }
     return mapTokens(rendered, (tag, nested) => pruneOptionalPlaceholders(fill(tag), nested), fill)
   }
 
