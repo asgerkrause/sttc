@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { chromium } from 'playwright-core'
 import { checkDevReconnect } from '../tests/browser/dev-reconnect'
-import { checkLazy } from '../tests/browser/lazy'
+import { checkImportOrder, checkLazy } from '../tests/browser/lazy'
 import { checkSeeds } from '../tests/browser/seeds'
 import { cases } from '../tests/browser/behavior'
 import { createFixture, startServer } from '../tests/browser/fixture'
@@ -25,6 +25,8 @@ try {
           console.error(`FAIL ${name}`, error)
         }
       }
+      await checkImportOrder(browser)
+      console.log('PASS lazy activation preserves shared setup order and cyclic imports')
       await checkLazy(browser)
       console.log('PASS lazy module loads once on first activation and stays out of the cold page')
       if (process.argv.includes('--seeds')) await checkSeeds(browser, preview.url, fixture.root)

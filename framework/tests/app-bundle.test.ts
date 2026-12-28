@@ -328,3 +328,29 @@ test('full builds keep lazy URLs stable until a transitive dependency changes', 
     },
   )
 })
+
+test('a static helper can dynamically import its own entry through another module', async () => {
+  const root = await makeTempDir()
+  const dist = join(root, 'dist')
+  const app = join(root, 'app.ts')
+  await writeFile(app, 'export const value = 42; export {again} from "./middle"')
+  await writeFile(join(root, 'middle.ts'), 'export {again} from "./helper"')
+  await writeFile(join(root, 'helper.ts'), 'export const again = () => import("./app")')
+  const entry = await writeAppJs(app, dist, [])
+  const bundled = await import(join(dist, entry))
+  expect((await bundled.again()).value).toBe(42)
+})
+
+test('a cycle across separate lazy chunks stays split and reuses the module', async () => {
+  const root = await makeTempDir()
+  const dist = join(root, 'dist')
+  const app = join(root, 'app.ts')
+  await writeFile(app, 'export const load = () => import("./first")')
+  await writeFile(join(root, 'first.ts'), 'export const next = () => import("./second")')
+  await writeFile(join(root, 'second.ts'), 'export const next = () => import("./first")')
+  const entry = await writeAppJs(app, dist, [])
+  expect(await readdir(dist)).toHaveLength(3)
+  const bundled = await import(join(dist, entry))
+  const first = await bundled.load()
+  expect(await (await first.next()).next()).toBe(first)
+})

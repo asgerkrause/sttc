@@ -176,20 +176,33 @@ async function buildBrowserJs(
   const result = await Bun.build(config)
   if (!result.success || !options.splitting) return result
 
-  // A static chunk import runs before all code in its importer. If Bun combined
-  // several modules there, this can move a shared dependency ahead of setup.
-  const outputs = result.metafile?.outputs ?? {}
+  if (result.metafile && needsUnsplitBundle(result.metafile)) {
+    return Bun.build({ ...config, splitting: false, metafile: false })
+  }
+  return result
+}
+
+function needsUnsplitBundle({ inputs, outputs }: Bun.BuildMetafile) {
   for (const [path, output] of Object.entries(outputs)) {
     // Bun 1.4 turns import('./x.css') into a URL for a temporary stylesheet.
-    const cssChunk = path.startsWith('./app-chunk.') && path.endsWith('.css')
+    if (path.startsWith('./app-chunk.') && path.endsWith('.css')) return true
+    const sources = Object.keys(output.inputs)
     const shared = output.imports.filter(
       (item) => item.kind === 'import-statement' && Object.hasOwn(outputs, item.path),
     )
-    if (cssChunk || shared.length > 1 || (shared.length && Object.keys(output.inputs).length > 1)) {
-      return Bun.build({ ...config, splitting: false, metafile: false })
+    // Static chunk imports run first and in a fixed order for every importer.
+    if (shared.length > 1) return true
+    if (shared.length && (sources.length > 1 || Object.keys(outputs[shared[0].path].inputs).length > 1)) return true
+    for (const source of sources) {
+      for (const item of inputs[source]?.imports ?? []) {
+        // Bun lists external imports only on inputs, and can hoist shared code ahead of them.
+        if (shared.length && item.kind === 'import-statement' && item.external) return true
+        // A dynamic edge back into this output can become an undefined require_* call.
+        if (item.kind === 'dynamic-import' && Object.hasOwn(output.inputs, item.entryPoint ?? item.path)) return true
+      }
     }
   }
-  return result
+  return false
 }
 
 /**

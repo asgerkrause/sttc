@@ -11,7 +11,17 @@ document.querySelector('#book')?.addEventListener('click', async () => {
 
 STTC keeps the import lazy when it bundles the app and again when it adds shell, component and route scripts. The browser resolves chunk URLs relative to the importing module, including on nested routes. Imports of the same URL share one module instance per document.
 
-Bun can run a shared chunk before earlier setup imports. STTC checks the entry and every lazy chunk. It retries the pass without splitting when an output statically imports multiple local chunks or combines multiple source modules with a static chunk import. External URLs alone do not trigger this fallback. It also retries without splitting when Bun emits a separate CSS chunk for a dynamic import. In either case, other lazy modules in that pass can ship in the initial bundle. Keep deferred features independent of startup code and use the project CSS entry for styles.
+## When splitting is unsafe
+
+STTC checks each output in both bundle passes. It retries the affected pass without splitting in these cases.
+
+- A static import joins local chunks and either side contains multiple modules, the importer needs multiple local chunks, or it also imports an external script statically. Bun can change setup order in these cases.
+- A module dynamically imports itself or another module in the same output. Bun can generate a call to an undefined function.
+- Bun generates a separate CSS chunk for a dynamic import, which would leave a reference to a temporary stylesheet.
+
+The retry can put other lazy modules from that pass in the initial download. External imports alone and dynamic cycles across separate chunks can stay split. Keep deferred features independent of startup code and use the project CSS entry for styles.
+
+## Deploy the bundles
 
 Deploy the entire `dist/assets/js/` directory. STTC writes `app.<hash>.js` and any `app-chunk.<hash>.js` files there. Identical builds keep the same URLs across temporary build directories. Changes to a dependency invalidate the chunks that import it and the app entry. A rebuild removes obsolete bundles.
 

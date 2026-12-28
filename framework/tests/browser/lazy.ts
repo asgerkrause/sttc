@@ -88,3 +88,66 @@ if (import.meta.main) {
     await browser.close()
   }
 }
+
+export async function checkImportOrder(browser: Browser) {
+  const fixture = await createFixture()
+  const { root, repo } = fixture
+  const sdk = 'import "https://cdn.test/sdk.js"; import {value} from "./widget"; export {value}'
+  const cases = {
+    gallery: 'export const hero = () => import("./hero"); const load = () => import("./gallery")',
+    external: 'const load = () => import("./map"); export const route = () => import("./route")',
+    entry: 'export const value = "set"; const load = () => import("./app")',
+    self: 'const load = async () => (await import("./self")).again()',
+    cycle: 'const load = async () => (await import("./outer")).again()',
+  }
+  const results: Record<string, string | null> = {}
+  try {
+    for (const [name, code] of Object.entries({
+      config: 'window.CFG = "set"',
+      widget: 'export const value = window.CFG ?? "unset"',
+      hero: 'import {value} from "./widget"; import "./config"; export {value}',
+      gallery: 'import "./config"; import {value} from "./widget"; export {value}',
+      map: sdk,
+      route: sdk,
+      self: 'export const value = "set"; export const again = () => import("./self")',
+      outer: 'export const value = "set"; export {again} from "./middle"',
+      middle: 'export {again} from "./inner"',
+      inner: 'export const again = () => import("./outer")',
+    }))
+      await Bun.write(join(root, 'src', name + '.ts'), code)
+    const preview = await startServer(root, repo, 'preview')
+    try {
+      for (const [name, code] of Object.entries(cases)) {
+        await Bun.write(
+          join(root, 'src/app.ts'),
+          `
+          ${code}
+          const button = document.querySelector("article button")
+          button.onclick = async () => {
+            try { button.dataset.result = (await load()).value }
+            catch(error) { button.dataset.result = String(error) }
+          }
+        `,
+        )
+        await build({ context: createBuildContext({ rootDir: root }) })
+        await inPage(browser, preview.url, async (page) => {
+          await page.route('https://cdn.test/sdk.js', (route) =>
+            route.fulfill({
+              contentType: 'text/javascript',
+              headers: { 'Access-Control-Allow-Origin': '*' },
+              body: 'window.CFG = "set"',
+            }),
+          )
+          await mounts(page, preview.url, '/docs/')
+          await page.getByRole('button', { name: 'Track' }).press('Enter')
+          results[name] = await page.locator('article button[data-result]').getAttribute('data-result')
+        })
+      }
+    } finally {
+      await preview.stop()
+    }
+  } finally {
+    await fixture.remove()
+  }
+  assert.deepEqual(results, { gallery: 'set', external: 'set', entry: 'set', self: 'set', cycle: 'set' })
+}
