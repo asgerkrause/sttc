@@ -265,3 +265,11 @@ bun run check
 ```
 
 Docs-only planning change needs no build/check.
+
+## Addendum — opt-in typed collections
+
+The v1 rules above still apply to Markdown collections without a loader. In particular, Pages CMS relation fields remain ordinary values.
+
+A collection with `"loader": true` also accepts YAML and JSON files. Its TypeScript loader can explicitly resolve a slug against another enabled collection and select rows by index. The compiler validates referenced fields at their source. It renders structured `body` as Markdown separately from the fields available through references. Production excludes drafts from the reference index. Launch checks read route identities independently so a broken reference cannot hide draft files left by a dev build.
+
+See [typed collections](../framework/content-and-cms.md#typed-collections) for the contract and example.

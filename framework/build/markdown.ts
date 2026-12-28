@@ -13,7 +13,7 @@ const ESC = new Map([
   ['>', '&gt;'],
   ['"', '&quot;'],
 ])
-const FRONT_MATTER_RE = /^---\n([\s\S]*?)\n---\n?/
+export const FRONT_MATTER_RE = /^---\n([\s\S]*?)\n---\n?/
 const SAFE_HTML_RE = /^<\/?(?:br|hr|sup|sub|small|mark|kbd|abbr|cite|span)\s*\/?>\s*$/i
 const INLINE_HTML_RE = /<(\/?)(sup|sub|small|mark|kbd|abbr|cite|span)\s*>|<br\s*\/?>/gi
 const COMPONENT_NAME_RE = /^[A-Z][A-Za-z0-9]*$/
@@ -783,15 +783,15 @@ export function parseFrontMatter(src: string, file?: string): FrontMatter {
 
 // Bun's YAML error line is not reliable. The line after the longest prefix that still parses is the error;
 // a valid multi-line value before the typo then does not pull the line back. Error path only, so O(lines²) is fine.
-function yamlErrorLine(block: string) {
+export function yamlErrorLine(block: string, firstLine = 2) {
   const lines = block.split('\n')
   for (let n = lines.length - 1; n > 0; n--) {
     try {
       Bun.YAML.parse(lines.slice(0, n).join('\n'))
-      return n + 2
+      return n + firstLine
     } catch {}
   }
-  return 2
+  return firstLine
 }
 
 export function fmString(data: Record<string, unknown>, key: string): string {

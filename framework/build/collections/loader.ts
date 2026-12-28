@@ -1,16 +1,36 @@
 import { join } from 'path'
 import type { CollectionLoader } from '../../types/collections'
 import { BuildError, lineOf } from '../errors'
-import { parseFrontMatter } from '../markdown'
+import { parseFrontMatter, FRONT_MATTER_RE, yamlErrorLine } from '../markdown'
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value) && !(value instanceof Promise)
 }
 
-export function fieldLine(raw: string, field: string) {
+export function fieldLine(raw: string, field: string, file: string) {
+  const markdown = file.endsWith('.md')
+  const text = markdown ? (raw.match(FRONT_MATTER_RE)?.[1] ?? '') : raw
+  const offset = markdown ? 1 : 0
+  if (text.trimStart().startsWith('{')) {
+    // Flow mappings can put several keys on one line. Skip nested mappings and quoted punctuation.
+    let depth = 0
+    for (const token of text.matchAll(/"(?:\\.|[^"\\])*"|'(?:''|[^'])*'|[{}[\]]|[\w-]+/g)) {
+      const value = token[0]
+      if (value === '{' || value === '[') depth++
+      else if (value === '}' || value === ']') depth--
+      else if (
+        depth === 1 &&
+        (value === field || value === JSON.stringify(field) || value === `'${field}'`) &&
+        /^\s*:/.test(text.slice(token.index + value.length))
+      )
+        return offset + lineOf(text, token.index)
+    }
+    return 1
+  }
+  const indent = text.match(/^ *(?=[^\s#])/m)?.[0] ?? ''
   const key = RegExp.escape(field)
-  const match = new RegExp(`(?:^|[{,])\\s*("${key}"|'${key}'|${key})\\s*:`, 'm').exec(raw)
-  return match ? lineOf(raw, match.index + match[0].indexOf(match[1])) : 1
+  const match = new RegExp(`^${indent}("${key}"|'${key}'|${key})[ \\t]*:`, 'm').exec(text)
+  return match ? offset + lineOf(text, match.index) : 1
 }
 
 export function readRecord(raw: string, file: string) {
@@ -21,7 +41,8 @@ export function readRecord(raw: string, file: string) {
   } catch (error) {
     throw new BuildError('Invalid collection record', {
       file,
-      line: 1,
+      line: file.endsWith('.json') ? 1 : yamlErrorLine(raw, 1),
+      cause: error,
       hint: error instanceof Error ? error.message : 'Check the record syntax.',
     })
   }
@@ -34,14 +55,14 @@ export function readRecord(raw: string, file: string) {
   if (data.body !== undefined && typeof data.body !== 'string') {
     throw new BuildError('Expected Markdown text in body', {
       file,
-      line: fieldLine(raw, 'body'),
+      line: fieldLine(raw, 'body', file),
       hint: 'Write body as a string.',
     })
   }
   if (data.draft !== undefined && typeof data.draft !== 'boolean') {
     throw new BuildError('Expected a boolean draft', {
       file,
-      line: fieldLine(raw, 'draft'),
+      line: fieldLine(raw, 'draft', file),
       hint: 'Use true or false.',
     })
   }
@@ -56,7 +77,7 @@ export async function collectionLoader(src: string, name: string): Promise<Colle
     const loader: unknown = (await import(`${path}?${revision}`)).default
     if (typeof loader === 'function') return (context) => loader(context)
   } catch (error) {
-    throw new BuildError('Cannot load collection loader', { file: 'src/' + file, hint: String(error) })
+    throw new BuildError('Cannot load collection loader', { file: 'src/' + file, hint: String(error), cause: error })
   }
   throw new BuildError('Missing collection loader', { file: 'src/' + file, hint: 'Export a default function.' })
 }
@@ -65,13 +86,14 @@ type Entry = {
   file: string
   raw: string
   data: Record<string, unknown>
+  name: string
   loader: CollectionLoader
   pending?: boolean
   result?: Record<string, unknown>
 }
 
 /** A fresh index for every build. Resolve forward references on demand and validate each target once. */
-export function collectionIndex() {
+export function collectionIndex(validate: (data: Record<string, unknown>, file: string, raw: string) => void) {
   const entries = new Map<string, Entry>()
   function resolve(entry: Entry): Record<string, unknown> {
     if (entry.result) return entry.result
@@ -79,7 +101,7 @@ export function collectionIndex() {
     function invalid(field: string, message: string): never {
       throw new BuildError(`${field}: ${message}`, {
         file,
-        line: fieldLine(raw, field),
+        line: fieldLine(raw, field, file),
         hint: `Check "${field}" in ${file}.`,
       })
     }
@@ -109,11 +131,20 @@ export function collectionIndex() {
         },
       })
       if (!isRecord(fields)) return invalid('loader', 'Return a record of fields synchronously')
-      entry.result = { ...data, ...fields }
+      const result = { ...data, ...fields }
+      if (!file.endsWith('.md')) delete result.body
+      validate(result, file, raw)
+      entry.result = result
       return entry.result
     } catch (error) {
       if (error instanceof BuildError) throw error
-      throw new BuildError('Collection validation failed', { file, line: 1, hint: String(error) })
+      throw new BuildError('Collection validation failed', {
+        file,
+        line: 1,
+        hint: String(error),
+        cause: error,
+        frames: [{ file: `src/collections/${entry.name}.ts` }],
+      })
     } finally {
       entry.pending = false
     }

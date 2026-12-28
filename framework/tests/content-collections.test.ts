@@ -711,3 +711,106 @@ test('keeps unconfigured sidecars private and supports Markdown beside yml', asy
     expect(routes[2].body).toContain('<strong>Text</strong>')
   })
 })
+
+test('launch still finds all four draft outputs after a draft reference breaks', async () => {
+  const fixture = await createFixture()
+  try {
+    await editorial(fixture.root)
+    const file = join(fixture.root, 'content/cases/port.yaml')
+    const draft = story + '\ndraft: true'
+    await writeFile(file, draft)
+    const cli = (dev: boolean, ...args: string[]) =>
+      Bun.spawnSync([process.execPath, join(fixture.repo, 'framework/cli/sttc.ts'), ...args], {
+        cwd: fixture.root,
+        env: { ...process.env, SNZ_DEV: dev ? '1' : '' },
+      })
+    expect(cli(true, 'build').exitCode).toBe(0)
+    await writeFile(file, draft.replace('north', 'missing'))
+    const check = cli(false, 'check', '--launch', '--skip-build')
+    expect(check.stderr.toString().match(/port.yaml: draft content emitted/g)).toHaveLength(4)
+    expect(check.exitCode).not.toBe(0)
+    expect(cli(false, 'build').exitCode).toBe(0)
+    expect(await Bun.file(join(fixture.root, 'dist/work/port/index.html')).exists()).toBe(false)
+  } finally {
+    await fixture.remove()
+  }
+})
+
+test('diagnoses only top-level front matter fields', async () => {
+  await withProject(async (dir) => {
+    await mkdir(join(dir, 'content/posts'))
+    await writeFile(join(dir, 'src/templates/post.html'), '{{title}}{{body}}')
+    const file = 'content/posts/demo.md'
+    for (const [source, line] of [
+      ['---\nevent:\n  date: today\ntitle: X\ndescription: Y\ndate: invalid\n---', 6],
+      ['---\nhero:\n  slug: demo\nslug: Bad\n---', 4],
+      ['---\ndescription: Text\n---\n```\ntitle: example\n```', 1],
+    ] satisfies [string, number][]) {
+      await writeFile(join(dir, file), source)
+      await expect(compileContentFrom({ rootDir: dir })).rejects.toMatchObject({ file, line })
+    }
+  })
+})
+
+test('nested row keys cannot shadow YAML or JSON validation lines', async () => {
+  await withProject(async (dir) => {
+    await editorial(dir)
+    const file = 'content/cases/port.yaml'
+    await writeFile(join(dir, file), 'meta:\n  rows: [0]\n' + story.replace('[1, 0]', '[9]'))
+    await expect(compileContentFrom({ rootDir: dir })).rejects.toMatchObject({ file, line: 5 })
+    await writeFile(join(dir, file), story)
+    await writeFile(
+      join(dir, 'content/studios/north.json'),
+      studio.replace('{', '{"meta":{"rows":[]},').replace('"Blue"', '1'),
+    )
+    await expect(compileContentFrom({ rootDir: dir })).rejects.toMatchObject({
+      file: 'content/studios/north.json',
+      line: 3,
+    })
+  })
+})
+
+test('maps literal and escaped Markdown errors to physical source lines', async () => {
+  await withProject(async (dir) => {
+    await editorial(dir)
+    const file = 'content/cases/port.yaml'
+    await writeFile(join(dir, file), story.replace('"**Open**"', '|\n  Intro\n  <script>bad()</script>'))
+    await expect(compileContentFrom({ rootDir: dir })).rejects.toMatchObject({ file, line: 6 })
+    await writeFile(join(dir, file), story)
+    await writeFile(
+      join(dir, 'content/studios/north.json'),
+      studio.replace('{', '{"body":"Intro\\n<script>bad()</script>",'),
+    )
+    await expect(compileContentFrom({ rootDir: dir })).rejects.toMatchObject({
+      file: 'content/studios/north.json',
+      line: 1,
+    })
+  })
+})
+
+test('referenced bodies keep code spans and bad media names its owner', async () => {
+  await withProject(async (dir) => {
+    await editorial(dir)
+    const file = 'content/studios/north.json'
+    await writeFile(join(dir, file), studio.replace('{', '{"hero":"/src/images/a.gif",'))
+    await expect(compileContentFrom({ rootDir: dir })).rejects.toMatchObject({ file, line: 1 })
+    await writeFile(join(dir, file), studio.replace('{', '{"body":"`/src/images/a.gif`",'))
+    expect((await compileContentFrom({ rootDir: dir }))[1].body).toContain('<code>/src/images/a.gif</code>')
+  })
+})
+
+test('preserves loader exceptions and pinpoints malformed YAML', async () => {
+  await withProject(async (dir) => {
+    await editorial(dir)
+    const file = 'content/cases/port.yaml'
+    await writeFile(join(dir, file), story + '\nbroken: [')
+    await expect(compileContentFrom({ rootDir: dir })).rejects.toMatchObject({ file, line: 5 })
+    await writeFile(join(dir, file), story)
+    await writeFile(join(dir, 'src/collections/cases.ts'), "export default () => { throw new Error('schema failed') }")
+    await expect(compileContentFrom({ rootDir: dir })).rejects.toMatchObject({
+      file,
+      cause: expect.any(Error),
+      frames: [{ file: 'src/collections/cases.ts' }],
+    })
+  })
+})

@@ -86,9 +86,9 @@ Use `<article><h1>{{title}}</h1>{{body}}</article>` in `src/templates/studio.htm
 {#each selected as row}<p>{{row}}</p>{/each}{{body}}</article>
 ```
 
-- `reference(field, collection)` reads a slug from the named field and returns the target's merged fields. Targets can appear later in the config. Missing, circular and production references to drafts fail the build.
+- `reference(field, collection)` reads a slug from the named field and returns the target's merged fields excluding the structured Markdown body. Targets can appear later in the config. Missing, circular and production references to drafts fail the build.
 - `select(field, rows)` requires a nonempty array of distinct zero-based integer indices in range.
-- `invalid(field, message)` stops the build at the record and field. Write one top-level field per line for clear diagnostics. Syntax errors without a parser location point to the file start.
+- `invalid(field, message)` stops the build at the record and field. Write one top-level field per line for clear diagnostics. YAML literal blocks preserve line numbers. Quoted and folded bodies report the body key. JSON syntax errors point to the file start.
 - Structured records accept a boolean `draft` and an optional Markdown string `body`. Markdown files retain YAML front matter and their own body. Normal escaping, media checks and slug rules apply.
 - In Pages CMS, match the folder and file format in `.pages.yml`. Store the referenced slug as text and indices as numbers. Existing Markdown collections keep their YAML front matter configuration. The renderer reads the files directly and leaves editor configuration alone.
 

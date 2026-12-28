@@ -8,7 +8,7 @@ import { basename, join, normalize, sep } from 'path'
 import { packageRoot, root } from './paths'
 import { discoverSourceRoutes } from './source-files'
 import { BuildError, lineOf, diagnostic, printJsonResult, type BuildErrorFrame } from './errors'
-import { compileContentFrom, loadCustomContentCollections, type ContentRoute } from './content'
+import { contentIdentities, compileContentFrom, loadCustomContentCollections, type ContentRoute } from './content'
 import {
   assertUniqueImageNames,
   imageSourceRoots,
@@ -1002,20 +1002,22 @@ function privateAttrUrl({ file, html, tokens }: Page) {
   }
 }
 
-// Production builds skip drafts, so a draft's output in dist means it leaked, unless a source page
-// owns that same slug. A draft that duplicates a published content slug fails the draft compile,
-// and an SNZ_DEV build would fail the same way, so that case is reported as skipped.
 async function checkDraftLeakage(context: BuildContext, fail: (m: string) => void, warn: (m: string) => void) {
-  let content: ContentRoute[]
+  let content: Awaited<ReturnType<typeof contentIdentities>>
   try {
-    content = await compileContentFrom({ rootDir: context.rootDir, srcDir: context.srcDir, includeDrafts: true })
+    content = await contentIdentities(context.rootDir, warn)
   } catch (err) {
     warn(`draft leak check skipped: ${err instanceof Error ? err.message : String(err)}`)
     return
   }
   const owned = new Set((await discoverSourceRoutes({ srcDir: context.srcDir })).map((route) => route.slug))
+  const published = new Set(content.filter((route) => !route.draft).map((route) => route.slug))
   for (const route of content) {
     if (!route.draft || owned.has(route.slug)) continue
+    if (published.has(route.slug)) {
+      warn(`draft leak check skipped for ${route.source}: published content owns /${route.slug}/`)
+      continue
+    }
     const outputs = [
       `${publicPathFromSlug(route.slug)}index.html`,
       publicMarkdownPathFromSlug(route.slug),
