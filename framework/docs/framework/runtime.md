@@ -96,6 +96,48 @@ Buttons with `aria-controls` and `aria-expanded` toggle `aria-expanded` on click
 <nav id="site-nav">...</nav>
 ```
 
+## Optional agent disclosures
+
+Import the bridge in `src/app.ts` only on sites that use it. The default router carries no bridge code. The module requires a secure context (HTTPS or localhost) for `crypto.randomUUID()` and skips controls when the browser lacks `checkVisibility()`.
+
+Mark each public disclosure button and each link whose name the agent may read. Keep these `aria-label` values public, unique and consistent with visible text. The site's CSS controls visibility.
+
+```html
+<button type="button" data-snz-agent aria-label="Menu" aria-controls="site-nav" aria-expanded="false">Menu</button>
+<nav id="site-nav">
+  <a data-snz-agent aria-label="Docs" href="/docs/">Docs</a>
+</nav>
+```
+
+```css
+button[aria-controls="site-nav"][aria-expanded="false"] + nav { display: none }
+```
+
+```ts
+import { createAgent } from '@byak/sttc/framework/runtime/agent.js'
+
+const agent = createAgent({
+  allow: ({ name, action }) => window.confirm(`Allow the agent to ${action} ${name}?`),
+})
+
+async function openMenu() {
+  const matches = agent.query('Menu')
+  if (matches.length !== 1) return false
+  return agent.act({ ref: matches[0].ref, action: 'open' })
+}
+```
+
+- `snapshot()` returns `{ ref, name, open, links }` entries. `query('Menu')` filters by exact name. After approval, an open Menu lists `["Docs"]` when the link is visible. Links are read-only. Escape closes Menu and restores button focus through the normal router.
+- The bridge reads only marked labels and disclosure state. It skips disabled, ignored and hidden controls. Use `data-agent-hidden` or `data-agent-secret` on a private region. Never put secrets in public labels. This filter limits bridge output. Scripts with DOM access can still read the page.
+- `act({ ref, action })` accepts only `open` or `close` and resolves to a boolean. A ref belongs to one bridge, button, public name, panel element, panel ID and observed expanded state. A successful action retires it. A change reversed between reads can leave the ref valid. Read again before acting. Stale refs, ambiguous names or panels, malformed requests and unchanged states return `false`. A button needs one unique panel ID and a literal `true` or `false` in `aria-expanded`.
+- Only an explicit `true` from the site's `allow` callback grants a change. Missing approval, rejection or an exception refuses it. The button then emits a bubbling, cancelable `snz:before-disclosure` event. Both the callback and event detail receive `{ source: 'agent', name, ref, action }`. Call `preventDefault()` synchronously to veto. The bridge rechecks the control after approval and after the event, then sets `aria-expanded`. It never clicks, follows links or submits forms.
+
+The bridge checks for `dialog:modal` in the document’s light DOM. If it finds one, both the button and panel must be inside it. If it finds several, it exposes nothing. It repeats this check after approval and after the cancelable event. Closing a panel returns focus to the button only when focus was inside that panel.
+
+The document query cannot see modal dialogs inside shadow roots. The bridge checks the HTML `inert` attribute but misses CSS `interactivity: inert`. If either condition makes a disclosure inaccessible, your site must return `false` from `allow` and withhold `snapshot()` and `query()` results until access returns. Read operations never call `allow`.
+
+For optional [WebMCP integration](https://developer.chrome.com/docs/ai/webmcp/updates), feature-detect `document.modelContext?.registerTool` and await registration in your app. Keep one bridge per document. Expose read tools for snapshot and exact-name query. Limit the action tool's input schema to required `ref` (string) and `action` (enum `open`, `close`), with `additionalProperties: false`. Forward the request to `agent.act` and report `false` as refusal. Keep approval in trusted site code. Never accept an approval flag from tool input. STTC registers no tools automatically.
+
 ## `snz:track` and analytics
 
 Components with `track="Event name"` compile to `data-snz-track="Event name"`. A click on that element, or on a disclosure button that carries it, calls `snz.track(event)`; an optional hand-written `data-snz-track-location` attribute arrives as `data.location`. `snz.track()` always dispatches `snz:track`; the runtime knows no analytics provider and injects no script. Providers subscribe in `src/app.ts`.
