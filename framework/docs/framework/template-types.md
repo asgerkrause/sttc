@@ -3,6 +3,9 @@
 From a created project, run `bun node_modules/@byak/sttc/framework/build/editor-types.ts`.
 In the STTC checkout, run `bun framework/build/editor-types.ts`. Rerun after changing contracts or data.
 
+If you import generated types, generate them after `bun install` and **before** `bun run typecheck` or `bun run doctor`.
+Do this on every fresh clone and in CI. Git ignores `.snz/`, and `doctor` runs TypeScript first.
+
 The command checks authored pages, components and the shell. A close miss in a dotted path exits with status 1.
 
 ```text
@@ -25,6 +28,6 @@ type HomeData = TemplateData['src/pages/index.html']
 Arrays combine all observed rows. Keys missing from some rows become optional. Empty arrays have unknown elements.
 
 The check follows loop aliases, sort keys, conditions and filtered placeholders. It skips comments, scripts and styles.
-It looks for close spellings under known objects. An absent optional key can resemble a typo.
+It checks for a single edit or adjacent swap under known objects. Singular and plural keys such as `site.author` and `site.authors` can coexist. An absent optional key can resemble a typo.
 Include a representative row with that key if needed. Unknown roots and empty arrays provide no evidence for a suggestion.
 This opt-in check leaves ordinary builds and escaping unchanged. Run `bun run check` separately for renderer validation.

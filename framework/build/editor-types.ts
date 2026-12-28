@@ -1,6 +1,7 @@
 import { basename } from 'path'
 import { parseInlineSchema } from './component-meta'
 import { buildErrorAt, BuildError } from './errors'
+import { extractInlineScripts } from './extract-js'
 import { loadSiteConfig } from './site-config'
 import { htmlTokens } from './tags'
 import { extractTemplateData } from './template-data'
@@ -36,16 +37,16 @@ function typeOf(values: unknown[]): string {
   return [...types].join(' | ') || 'unknown'
 }
 
-function distance(a: string, b: string) {
-  let row = Array.from({ length: b.length + 1 }, (_, i) => i)
-  for (let i = 0; i < a.length; i++) {
-    const next = [i + 1]
-    for (let j = 0; j < b.length; j++) {
-      next.push(Math.min(row[j + 1] + 1, next[j] + 1, row[j] + Number(a[i] !== b[j])))
-    }
-    row = next
-  }
-  return row[b.length]
+// Accept one edit or an adjacent transposition. Singular and plural fields can coexist.
+function nearMiss(a: string, b: string): boolean {
+  if (a.length > b.length) return nearMiss(b, a)
+  if (b.length - a.length > 1 || b === a + 's') return false
+  let i = 0
+  while (i < a.length && a[i] === b[i]) i++
+  if (a.length < b.length) return a.slice(i) === b.slice(i + 1)
+  return (
+    a.slice(i + 1) === b.slice(i + 1) || (a[i] === b[i + 1] && a[i + 1] === b[i] && a.slice(i + 2) === b.slice(i + 2))
+  )
 }
 
 function checkPaths(source: string, file: string, context: Map<string, unknown[]>) {
@@ -60,16 +61,7 @@ function checkPaths(source: string, file: string, context: Map<string, unknown[]
       const found = members.find((member) => member.key === part)
       if (!found) {
         // An optional field can be absent from every example. Report only close spellings.
-        let best = part.length >= 3 ? 2 : 1
-        let nearest = ''
-        for (const { key } of members) {
-          if (Math.abs(key.length - part.length) > best) continue
-          const edits = distance(part, key)
-          if (edits <= best) {
-            nearest = key
-            best = edits - 1
-          }
-        }
+        const nearest = members.find(({ key }) => nearMiss(part, key))?.key
         if (nearest) {
           parts[i] = nearest
           throw buildErrorAt(`Unknown template path "${path}"`, source, index, {
@@ -114,9 +106,22 @@ function checkPaths(source: string, file: string, context: Map<string, unknown[]
   }
 }
 
+// Removing scripts can shift the contract. Keep its original line for schema errors.
+function contractSource(source: string, html: string) {
+  const { html: markup } = extractInlineScripts(html)
+  if (markup.startsWith('<!--')) {
+    for (const token of htmlTokens(source)) {
+      if (token.kind === 'comment') return source.slice(0, token.index).replace(/[^\n]/g, ' ') + markup
+    }
+  }
+  return markup
+}
+
 async function generate() {
   const projectRoot = process.cwd()
   const site = await loadSiteConfig('src/site.json')
+  // Both are valid site fields even when the project only supplies one.
+  const siteFields = { author: site.author, authors: site.authors, ...site }
   const attrs = []
   const templates = []
   const files = ['src/components/*.html', 'src/pages/**/*.html', 'src/shell.html'].flatMap((pattern) => [
@@ -124,10 +129,12 @@ async function generate() {
   ])
   for (const file of files.sort()) {
     const source = await Bun.file(file).text()
-    const { data } = await extractTemplateData(source, { file, projectRoot })
-    const context = new Map<string, unknown[]>(Object.entries({ site, ...data }).map(([key, value]) => [key, [value]]))
+    const { data, html } = await extractTemplateData(source, { file, projectRoot })
+    const context = new Map<string, unknown[]>(
+      Object.entries({ site: siteFields, ...data }).map(([key, value]) => [key, [value]]),
+    )
     if (file.startsWith('src/components/')) {
-      const { schema } = parseInlineSchema(source, file)
+      const { schema } = parseInlineSchema(contractSource(source, html), file)
       const inputs = Object.entries(schema.attrs ?? {}).map(([key, attr]) => {
         context.delete(key)
         const type = attr.enum?.map((value) => JSON.stringify(value)).join(' | ') || 'string'

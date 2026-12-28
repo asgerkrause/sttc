@@ -52,6 +52,16 @@ test('editor command locates nested typos, merges optional rows and emits usable
     await Bun.write(join(cwd, file), source.replace('if person.bio', 'if person.boi'))
     expect(run(command).stderr.toString()).toContain(`${file}:10`)
     await Bun.write(join(cwd, file), source)
+    for (const [name, script] of [
+      ['DataFirst', '<script type="application/json" data-snz>{"items":[]}</script>'],
+      ['ScriptFirst', '<script>const text = "example"</script>'],
+    ]) {
+      await Bun.write(join(cwd, `src/components/${name}.html`), `${script}\n<!-- @attr title! -->\n<h1>{{title}}</h1>`)
+    }
+    const broken = 'src/components/Broken.html'
+    await Bun.write(join(cwd, broken), '<script>const text = "<!--"</script>\n\n<!--\n  @attr !\n-->')
+    expect(run(command).stderr.toString()).toContain(`${broken}:4`)
+    await rm(join(cwd, broken))
     const good = run(command)
     expect(good.stderr.toString()).toBe('')
     expect(good.exitCode).toBe(0)
@@ -68,15 +78,43 @@ const count: TemplateData['src/pages/work/index.html']['count'] = 1`
     expect(check().exitCode).toBe(0)
     await Bun.write(
       join(cwd, 'usage.ts'),
-      usage + "\nattrs.tone = 'blue'\nconst missing: ComponentAttrs['People'] = {}\ndata.groups[0].people[0].bio.name",
+      usage +
+        "\nattrs.tone = 'blue'\nconst missing: ComponentAttrs['People'] = {}\ndata.groups[0].people[0].bio.name\nconst noDataTitle: ComponentAttrs['DataFirst'] = {}\nconst noScriptTitle: ComponentAttrs['ScriptFirst'] = {}",
     )
     const rejected = check()
     expect(rejected.exitCode).not.toBe(0)
     expect(rejected.stdout.toString()).toContain('TS2322')
-    expect(rejected.stdout.toString()).toContain('TS2741')
+    expect(rejected.stdout.toString().match(/TS2741/g)).toHaveLength(3)
     expect(rejected.stdout.toString()).toContain('TS2532')
     const { html, data } = await extractTemplateData(source, { projectRoot: cwd, file })
     expect(renderTemplate(html, data, { allowEach: true, placeholders: true })).toContain('a &amp; &lt;b&gt;')
+  } finally {
+    await rm(cwd, { recursive: true, force: true })
+  }
+})
+
+test('absent optional fields can resemble other row and site keys', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'sttc-optional-'))
+  try {
+    await Bun.write(
+      join(cwd, 'src/site.json'),
+      JSON.stringify({
+        name: 'Example',
+        description: 'Example site',
+        url: 'https://example.org',
+        authors: [{ name: 'One' }],
+      }),
+    )
+    for (const path of ['item.date', 'item.note', 'item.url', 'site.author.name']) {
+      await Bun.write(
+        join(cwd, file),
+        `<script type="application/json" data-snz>{"items":[{"name":"One","tel":"123"}]}</script>
+{#each items as item}{#if ${path}}{{${path}}}{/if}{/each}`,
+      )
+      const result = Bun.spawnSync([process.execPath, command], { cwd })
+      expect(result.stderr.toString()).toBe('')
+      expect(result.exitCode).toBe(0)
+    }
   } finally {
     await rm(cwd, { recursive: true, force: true })
   }
