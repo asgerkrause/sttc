@@ -88,6 +88,62 @@ async function runBuild(dir: string, flags: string[] = [], preload?: string) {
 }
 
 describe('atomic dist build', () => {
+  test('rebuilds when a different aggregate section changes just before the staging read', async () => {
+    const dir = await makeProject()
+    const source = 'src/pages/docs.html'
+    await writeFile(join(dir, source), '<p>First</p>')
+    const probe = join(dir, 'drift.cjs')
+    await writeFile(
+      probe,
+      `const fs = require('fs')
+const read = fs.readFileSync
+const full = require('path').resolve('dist/llms-full.txt')
+fs.readFileSync = (path, ...args) => {
+  if (path === full) {
+    fs.readFileSync = read
+    const original = read(full, 'utf8')
+    fs.writeFileSync(full, original.replace('Home body', 'Bad bytes'))
+    fs.writeFileSync('injected', read(full, 'utf8'))
+  }
+  return read(path, ...args)
+}`,
+    )
+    let snapshot = ''
+    const options = {
+      cwd: dir,
+      env: { ...process.env, SNZ_DEV: '1' },
+    }
+    const initial = Bun.spawn([process.execPath, join(packageRoot, 'build/index.ts'), '--dev-snapshot'], {
+      ...options,
+      stdout: 'pipe',
+      ipc(message: unknown) {
+        if (typeof message === 'string') snapshot = message
+      },
+    })
+    expect(await initial.exited).toBe(0)
+    expect(snapshot).toBeTruthy()
+    const full = join(dir, 'dist/llms-full.txt')
+    const original = await readFile(full, 'utf8')
+    await writeFile(join(dir, source), '<p>After</p>')
+    const edit = Bun.spawn([process.execPath, '--preload', probe, join(packageRoot, 'dev.ts'), '--stage-page'], {
+      ...options,
+      stdout: 'pipe',
+      stdin: 'pipe',
+      ipc(message: unknown) {
+        if (message === 'ready') {
+          edit.stdin.write('p')
+          edit.stdin.end()
+        }
+      },
+    })
+    edit.stdin.write(JSON.stringify({ source, snapshot: JSON.parse(snapshot) }) + '\n')
+    await edit.stdin.flush()
+    expect(await edit.exited).toBe(0)
+    expect(await readFile(join(dir, 'injected'), 'utf8')).toContain('Bad bytes')
+    expect(await readFile(full, 'utf8')).toBe(original.replace('First', 'After'))
+    expect(await new Response(edit.stdout).text()).toContain('built 3 routes')
+  })
+
   test('keeps previous dist when build fails before swap', async () => {
     const dir = await makeProject({ siteJson: '{ nope' })
 
