@@ -1,10 +1,39 @@
 import assert from 'node:assert/strict'
 
-export function validate(title: string, html: string, markdown: string, alias: string, metadata: unknown) {
-  assert.ok(html.match(/<h1\b[^>]*>([^<]*)<\/h1>/)?.[1] === title, 'stale HTML')
-  assert.ok(markdown.split('\n').includes('# ' + title), 'stale route Markdown')
+export function validate(
+  title: string,
+  html: string,
+  markdown: string,
+  alias: string,
+  metadata: unknown,
+  slot: number | undefined,
+) {
+  const control =
+    slot === undefined
+      ? '<details><summary>Arrival</summary><p>Check in at noon</p></details>'
+      : `<button disabled data-room="${slot}">Book</button><output tabindex="-1"></output>`
+  assert.ok(
+    html.includes(
+      `<section id="rooms"><h1 id="${title.toLowerCase().replaceAll(' ', '-')}">${title}</h1>${control}</section>`,
+    ),
+    'stale rooms controls',
+  )
+  assert.equal(
+    markdown.trim(),
+    '# ' + title + (slot === undefined ? '\n\n### Arrival\n\nCheck in at noon' : '\nBook'),
+    'stale route Markdown',
+  )
   assert.equal(alias, markdown, 'stale Markdown alias')
-  assert.ok(metadata && typeof metadata === 'object' && 'title' in metadata && metadata.title === title, 'stale JSON')
+  assert.ok(metadata && typeof metadata === 'object')
+  assert.partialDeepStrictEqual(metadata, {
+    title,
+    id: 'https://example.com/rooms/#webpage',
+    path: '/rooms/',
+    slug: 'rooms',
+    canonical: 'https://example.com/rooms/',
+    description: 'Synthetic guest house.',
+    representations: { html: '/rooms/', markdown: '/rooms/index.md', metadata: '/routes/rooms.json' },
+  })
 }
 
 export function verifyBooking(text: string, focused: boolean, reference: string) {

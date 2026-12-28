@@ -1,11 +1,10 @@
-import assert from 'node:assert/strict'
 import { appendFile, mkdir, mkdtemp } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
-import { cpus } from 'node:os'
+import { cpus, loadavg } from 'node:os'
 import { $ } from 'bun'
 import { chromium, type Browser } from 'playwright-core'
-import { startServer } from '../../tests/browser/fixture'
-import { check, fixture } from './fixture'
+import { build, startServer, type Diagnostic } from './process'
+import { fixture } from './fixture'
 import { summarize } from './checks'
 import { visit } from './browser'
 
@@ -17,32 +16,28 @@ const dir = await mkdtemp(join(parent, 'performance-'))
 console.log(dir)
 const log = (data: Record<string, unknown>) => appendFile(join(dir, 'raw.jsonl'), JSON.stringify(data) + '\n')
 delete Bun.env.SNZ_DEV
+let active: { pair: number; kind: string; side: string; diagnostics: Diagnostic[] } | undefined
 
-async function build(root: string, repo: string, title: string) {
-  const start = performance.now()
-  const result = await $`${process.execPath} ${join(repo, 'framework/cli/sttc.ts')} build`.cwd(root).quiet()
-  const wall = performance.now() - start
-  const internal = Number(result.text().match(/built \d+ routes in (\d+)ms/)?.[1])
-  assert.ok(Number.isFinite(internal), result.text())
-  await check(root, title)
-  return { wall, internal }
-}
-
-async function sample(browser: Browser, repo: string, interactive: boolean, pair: number) {
+async function sample(browser: Browser, repo: string, interactive: boolean, pair: number, diagnostics: Diagnostic[]) {
   const root = await mkdtemp(join(dir, 'site-'))
-  const { save, reference } = await fixture(root, interactive, pair)
+  const { save, reference, check } = await fixture(root, interactive, pair)
   const title = 'Rooms ' + pair
   await save(title)
-  const clean = await build(root, repo, title)
+  const clean = await build(root, repo, diagnostics)
+  await check(title)
   const edited = 'Edited rooms ' + pair
   await save(edited)
-  const edit = await build(root, repo, edited)
-  const preview = await startServer(root, repo, 'preview')
-  const page = await browser.newPage()
+  const edit = await build(root, repo, diagnostics)
+  await check(edited)
+  const preview = await startServer(root, repo, 'preview', diagnostics)
+  const page = await browser.newPage().catch(async (error) => {
+    await preview.stop()
+    throw error
+  })
   page.setDefaultTimeout(5000)
   try {
     const visitor = await visit(page, preview.url + '/rooms/', edited, interactive ? reference : undefined)
-    const dev = await startServer(root, repo, 'dev')
+    const dev = await startServer(root, repo, 'dev', diagnostics)
     try {
       await page.goto(dev.url + '/rooms/')
       await page.getByRole('heading', { name: edited, exact: true }).waitFor()
@@ -58,7 +53,7 @@ async function sample(browser: Browser, repo: string, interactive: boolean, pair
         )
       }, saved)
       const visibleMs = performance.now() - start
-      await check(root, saved)
+      await check(saved)
       return {
         ...visitor,
         measurements: {
@@ -73,8 +68,11 @@ async function sample(browser: Browser, repo: string, interactive: boolean, pair
       await dev.stop()
     }
   } finally {
-    await page.close()
-    await preview.stop()
+    try {
+      await page.close()
+    } finally {
+      await preview.stop()
+    }
   }
 }
 
@@ -85,6 +83,9 @@ async function run(browser: Browser) {
     bun: Bun.version,
     revision: Bun.revision,
     chromium: browser.version(),
+    load: loadavg(),
+    cpus: cpus().length,
+    executable: process.execPath,
     cpu: cpus()[0].model,
     platform: process.platform,
     arch: process.arch,
@@ -99,13 +100,15 @@ async function run(browser: Browser) {
     for (const kind of ['static', 'interactive']) {
       for (const side of pair % 2 ? ['baseline', 'candidate'] : ['candidate', 'baseline']) {
         const id = { pair, kind, side }
-        await log({ start: id })
-        const result = await sample(browser, join(dir, side), kind === 'interactive', pair)
+        await log({ start: id, load: loadavg() })
+        active = { ...id, diagnostics: [] }
+        const result = await sample(browser, join(dir, side), kind === 'interactive', pair, active.diagnostics)
         await log({ ...id, ...result })
         const key = kind + '-' + side
         const group: Record<string, number[]> = groups.get(key) ?? {}
         for (const [metric, value] of Object.entries(result.measurements)) (group[metric] ??= []).push(value)
         groups.set(key, group)
+        active = undefined
       }
     }
     console.log('pair', pair)
@@ -125,6 +128,6 @@ try {
     await browser.close()
   }
 } catch (error) {
-  await log({ failure: error instanceof Error ? error.stack : String(error) })
+  await log({ ...active, failure: error instanceof Error ? error.stack : String(error) })
   throw error
 }

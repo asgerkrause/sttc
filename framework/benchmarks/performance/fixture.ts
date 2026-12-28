@@ -56,10 +56,14 @@ if (book) {
       'pages/rooms.html',
       `<head><SEO title="${title}" /></head><section id="rooms"><h1>${title}</h1>${control}</section>`,
     )
-  return { save, reference: references[slot] }
+  return {
+    save,
+    reference: references[slot],
+    check: (title: string) => check(root, title, interactive ? slot : undefined),
+  }
 }
 
-export async function check(root: string, title: string) {
+async function check(root: string, title: string, slot: number | undefined) {
   const read = (file: string) => readFile(join(root, 'dist', file), 'utf8')
   validate(
     title,
@@ -67,5 +71,6 @@ export async function check(root: string, title: string) {
     await read('routes/rooms.md'),
     await read('rooms/index.md'),
     JSON.parse(await read('routes/rooms.json')),
+    slot,
   )
 }

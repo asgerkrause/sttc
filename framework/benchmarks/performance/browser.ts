@@ -69,7 +69,7 @@ export async function interact(page: Page, reference: string | undefined) {
     await result.waitFor({ state: 'visible' })
     verifyBooking(await result.innerText(), await result.evaluate((el) => el === document.activeElement), reference)
   } else {
-    await page.getByText('Check in at noon').waitFor({ state: 'visible' })
+    await page.locator('details[open]').getByText('Check in at noon', { exact: true }).waitFor({ state: 'visible' })
     assert.ok(await control.evaluate((el) => el === document.activeElement))
   }
 }
