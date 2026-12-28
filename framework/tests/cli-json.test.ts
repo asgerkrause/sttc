@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from 'bun:test'
+import { existsSync } from 'fs'
 import { mkdir, mkdtemp, rm, writeFile } from 'fs/promises'
 import { tmpdir } from 'os'
 import { join } from 'path'
@@ -260,4 +261,32 @@ test('skip-build catches unexpected checker errors without leaking a stack', asy
   expect(result.code).toBe(1)
   expect(result.result.errors).toEqual([expect.objectContaining({ name: 'TypeError', message: expect.any(String) })])
   expect(result.stdout).not.toContain('"stack"')
+})
+
+test('build runs in the CLI process and releases the project lock after failure and retry', async () => {
+  const dir = await fixture()
+  const lock = join(dir, '.snz/build.lock')
+  const build = (...flags: string[]) => {
+    // Only the initial Bun executable is available. A second PATH lookup would fail.
+    const proc = Bun.spawnSync([process.execPath, cli, 'build', '--json', '--', ...flags], {
+      cwd: dir,
+      env: { ...process.env, PATH: dir },
+      timeout: 5000,
+    })
+    expect(proc.stderr.toString()).toBe('')
+    expect(existsSync(lock)).toBe(false)
+    return consume(proc.stdout.toString(), proc.exitCode)
+  }
+  await Bun.write(
+    join(dir, 'src/images/og.png'),
+    Bun.file(join(import.meta.dir, '../../templates/default/src/images/og.png')),
+  )
+  const launch = build('--launch')
+  expect(launch.outcome).toBe('failure')
+  expect(JSON.stringify(launch.errors)).toContain('placeholder')
+  const retry = build('--profile')
+  expect(retry.outcome).toBe('success')
+  expect(retry.profile).toEqual({ timings: expect.any(Object), totalMs: expect.any(Number) })
+  expect(existsSync(join(dir, 'dist/index.html'))).toBe(true)
+  expect(existsSync(join(dir, 'dist/__build-error.html'))).toBe(false)
 })
