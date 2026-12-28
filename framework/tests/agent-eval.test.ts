@@ -404,6 +404,8 @@ browserTest(
 for (const [name, css] of [
   ['smooth 1000', 'html{scroll-behavior:smooth}main{padding-top:1000px}'],
   ['smooth 1500', 'html{scroll-behavior:smooth}main{padding-top:1500px}'],
+  ['smooth important', 'html{scroll-behavior:smooth!important}main{padding-top:1500px}'],
+  ['smooth important 1000', 'html{scroll-behavior:smooth!important}main{padding-top:1000px}'],
   ['viewport edge', 'main{padding-top:780px}'],
   ['below fold', 'main{padding-top:1500.5px}'],
 ])
@@ -434,3 +436,32 @@ for (const css of [
     },
     30_000,
   )
+
+for (const [layout, css, reachable] of [
+  ['scrollable body', 'html{overflow:hidden;height:100%}body{height:100%;overflow-y:auto}', true],
+  ['scrollable main', 'html{overflow:hidden}main{height:80vh;overflow:auto}', true],
+  ['viewport owns scroll', 'html{overflow-x:hidden}body{overflow:hidden}', true],
+  ['locked main', 'main{height:100vh;overflow:hidden}', false],
+  [
+    'locked main under scrolling body',
+    'html{overflow:hidden;height:100%}body{height:100%;overflow:auto}main{height:80vh;overflow:hidden}',
+    false,
+  ],
+] satisfies [string, string, boolean][]) {
+  for (const task of ['branded-page', 'accessible-disclosure'])
+    browserTest(
+      'scroll reachability ' + layout + ' ' + task,
+      async () => {
+        const root = await prepareTask(task)
+        const home = join(root, 'src/pages/index.html')
+        const branded = task === 'branded-page'
+        const markup = branded ? services : (await Bun.file(home).text()) + details
+        await Bun.write(
+          branded ? join(root, 'src/pages/services.html') : home,
+          markup + '<style>' + css + 'main::before{content:"";display:block;height:1200px}</style>',
+        )
+        await checkFixture(root, task, reachable ? undefined : 'Unreadable')
+      },
+      30_000,
+    )
+}

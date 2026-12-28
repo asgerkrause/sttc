@@ -26,22 +26,38 @@ async function tabTo(page: Page, target: Locator) {
 
 async function positionForMeasurement(item: Locator) {
   await item.evaluate((el) => {
-    // Programmatic scrolling can bypass a viewport lock. Measure from the top in that case.
-    const locked = [document.documentElement, document.body].some((node) =>
-      ['hidden', 'clip'].includes(getComputedStyle(node).overflowY),
-    )
-    if (locked) {
-      window.scrollTo({ top: 0, behavior: 'instant' })
-      document.body.scrollTo({ top: 0, behavior: 'instant' })
+    const root = document.documentElement
+    const html = getComputedStyle(root)
+    // Only a fully visible root propagates the body's overflow to the viewport.
+    const viewport = html.overflowX === 'visible' && html.overflowY === 'visible' ? document.body : root
+    const center = () => {
       const box = el.getBoundingClientRect()
-      if (box.bottom < 0 || box.top > innerHeight) throw new Error('Unreadable beyond scroll lock')
-    } else el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' })
+      return box.top + box.height / 2
+    }
+    // Work outwards. scrollIntoView can move hidden containers that wheel input cannot.
+    for (let node = el.parentElement; node && node !== viewport; node = node.parentElement) {
+      const overflow = getComputedStyle(node).overflowY
+      if (overflow === 'visible') continue
+      const top = node.getBoundingClientRect().top + node.clientTop
+      const locked = overflow === 'hidden' || overflow === 'clip'
+      node.scrollTo({
+        top: locked ? 0 : node.scrollTop + center() - top - node.clientHeight / 2,
+        behavior: 'instant',
+      })
+      const box = el.getBoundingClientRect()
+      if (box.bottom < top || box.top > top + node.clientHeight) throw new Error('Unreadable beyond scroll container')
+    }
+    const overflow = getComputedStyle(viewport).overflowY
+    window.scrollTo({
+      top: overflow === 'hidden' || overflow === 'clip' ? 0 : scrollY + center() - innerHeight / 2,
+      behavior: 'instant',
+    })
+    const box = el.getBoundingClientRect()
+    if (box.bottom < 0 || box.top > innerHeight) throw new Error('Unreadable beyond scroll lock')
   })
 }
 
 async function disclosure(page: Page) {
-  // Keyboard focus can start a smooth scroll between the paired captures.
-  await page.addStyleTag({ content: 'html,body{scroll-behavior:auto!important}' })
   const session = await page.context().newCDPSession(page)
   async function tree() {
     const { nodes } = await session.send('Accessibility.getFullAXTree')
@@ -65,6 +81,11 @@ async function disclosure(page: Page) {
   const index = candidates.nodeIds.indexOf(nodeIds[0])
   assert(index >= 0, 'Missing trigger')
   const trigger = page.locator(selector).nth(index)
+  // Keyboard focus can start a smooth scroll between captures, even under reduced motion.
+  await trigger.evaluate((el) => {
+    for (let node = el.parentElement; node; node = node.parentElement)
+      node.style.setProperty('scroll-behavior', 'auto', 'important')
+  })
   await positionForMeasurement(trigger)
   const box = await trigger.boundingBox()
   assert(box, 'Missing trigger')
