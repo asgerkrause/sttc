@@ -27,6 +27,43 @@ describe('agent-readable Markdown output', () => {
     expect(htmlToMarkdown('<div><p hidden>Old<p>Live</div>')).toBe('Live')
   })
 
+  test('a section after a direct row starts a new row and leaves nested tables in their cell', () => {
+    for (const section of ['tbody', 'tfoot']) {
+      const short = `<table><tr><th>Plan<th>Price<${section}><tr><td>Basic<td>€10<tr><td>Pro<td>€20</table>`
+      const full = `<table><tr><th>Plan</th><th>Price</th></tr><${section}><tr><td>Basic</td><td>€10</td></tr><tr><td>Pro</td><td>€20</td></tr></${section}></table>`
+      expect(htmlToMarkdown(short)).toBe('| Plan | Price |\n| --- | --- |\n| Basic | €10 |\n| Pro | €20 |')
+      expect(htmlToMarkdown(short)).toBe(htmlToMarkdown(full))
+    }
+    const nested = '<table><tr><td>A<table><tbody><tr><td>B</table><td>C</table>'
+    expect(htmlToMarkdown(nested)).toBe('| A B | C |\n| --- | --- |')
+    expect(htmlToMarkdown('<table><tr hidden><td><table><tbody><tr><td>OLD</table><tr><td>LIVE</table>')).toBe(
+      '| LIVE |\n| --- |',
+    )
+  })
+
+  test('table rows survive omitted ends on hidden rows, captions and column groups', () => {
+    for (const [short, full] of [
+      ['<tr hidden><td>OLD<tbody>', '<tr hidden><td>OLD</td></tr>'],
+      ['<caption hidden>Prices', '<caption hidden>Prices</caption>'],
+      ['<colgroup hidden><col>', '<colgroup hidden><col></colgroup>'],
+    ]) {
+      const row = htmlToMarkdown(`<table>${short}<tr><td>LIVE</table>`)
+      expect(row).toBe('| LIVE |\n| --- |')
+      expect(row).toBe(htmlToMarkdown(`<table>${full}<tbody><tr><td>LIVE</td></tr></tbody></table>`))
+    }
+  })
+
+  test('ruby annotations and select separators end hidden siblings', () => {
+    const ruby = htmlToMarkdown('<ruby>K<rp hidden>(<rt>kan<rp hidden>)</ruby>')
+    expect(ruby).toBe('Kkan')
+    expect(ruby).toBe(htmlToMarkdown('<ruby>K<rp hidden>(</rp><rt>kan</rt><rp hidden>)</rp></ruby>'))
+    const select = htmlToMarkdown('<select><optgroup hidden><option>OLD<hr><option>LIVE</select>')
+    expect(select).toBe('---\nLIVE')
+    expect(select).toBe(
+      htmlToMarkdown('<select><optgroup hidden><option>OLD</option></optgroup><hr><option>LIVE</option></select>'),
+    )
+  })
+
   test('omitted table section end tags keep hidden rows separate from visible siblings', () => {
     expect(htmlToMarkdown('<table><tbody hidden><tr><td>OLD<tbody><tr><td>LIVE</table>')).toBe('| LIVE |\n| --- |')
     const table = '<table><thead><tr><th>Plan<tbody hidden><tr><td>OLD<tbody><tr><td>LIVE</table>'
