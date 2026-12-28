@@ -10,7 +10,15 @@ After a checked dev build, the server keeps the shell, titles, script inputs, im
 
 A hit replaces four files under the build lock. They are the route HTML, both Markdown copies and `llms-full.txt`. Dev holds requests during replacement and announces the build after the child exits. Each file replacement is atomic. An independent process reading `dist` directly during publication could see different revisions across files. Dev rolls back ordinary write failures and rebuilds after a publisher dies mid-update.
 
-A cache miss runs a full build. Examples include a new or deleted page, multiple changed files, a changed SEO title, route scripts or styles, template syntax, a changed component attribute, an ambiguous section in `llms-full.txt`, and an unexpected output change. The server still reloads the document on success.
+A cache miss runs a full build. Examples include a new or deleted page, multiple changed files, a changed SEO title, route scripts or styles, template syntax, a changed component attribute, an ambiguous section in `llms-full.txt`, and an unexpected output change. A full build still reloads the document on success.
+
+### Same-document text updates
+
+On a validated single-page publication that kept the same output directory, dev includes the route and both build IDs in its reload event. Eligible tabs fetch their HTML once on load and once per matching event. The client checks the served generation and compares the previous document with the live DOM. It tries one text substitution under the main element in a detached copy. The entire result, including the updated build ID, must match the new document before the client changes a live text node. The extra requests and client code run only in dev.
+
+This preserves form values, focus, selection direction and scroll. Selection offsets in shortened text clamp to its new length. After a patch the event stream reconnects with the new build ID. A missed publication, overlapping update, failed request, changed URL or stale document reloads the tab. Build failures still reload into the error page.
+
+Expect a full reload for project scripts, component mounts, editable content, changed attributes (including generated heading IDs), multiple changed text nodes and runtime DOM changes such as an added navigation attribute. The hashed framework router and JSON-LD can stay. This deliberately limits the benefit to simple pages. The seeded Chromium gate checks two consecutive edits on `/docs/`, fresh document parity, state retention, stale and delayed responses, script and mount fallbacks, and recovery after failed validation.
 
 ### 1,000-page comparison
 
