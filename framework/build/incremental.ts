@@ -54,21 +54,27 @@ export function identity(markup: string, { renderedHtml: _html, ...record }: Rou
 // Detect another publisher, missing files and out-of-band writes without rereading pages.
 export function outputStamp(dir: string) {
   const paths = Array.from(new Bun.Glob('**/*').scanSync({ cwd: dir, onlyFiles: false, dot: true })).sort()
-  const stamps = new Map<string, string>()
-  function update(path: string) {
-    const entry = lstatSync(join(dir, path))
+  paths.unshift('')
+  // Keep the sorted names fixed and hash metadata without formatting thousands of numbers.
+  const names = digest(paths)
+  const metadata = new Float64Array(paths.length * 3)
+  function update(index: number) {
+    if (index < 0) throw new Error('Missing output')
+    const entry = lstatSync(index === 0 ? dir : dir + sep + paths[index])
     if (entry.isSymbolicLink()) throw new Error('Linked output')
-    stamps.set(path, [path, entry.ino, entry.ctimeMs, entry.size].join(':'))
+    metadata[index * 3] = entry.ino
+    metadata[index * 3 + 1] = entry.ctimeMs
+    metadata[index * 3 + 2] = entry.size
   }
-  update('')
-  for (const path of paths) update(path)
+  for (let i = 0; i < paths.length; i++) update(i)
   return (files: string[] = []) => {
     for (const file of files) {
       const path = file.replace(/^\//, '').replaceAll('/', sep)
-      update(path)
-      update(dirname(path) === '.' ? '' : dirname(path))
+      const parent = dirname(path)
+      update(paths.indexOf(path))
+      update(parent === '.' ? 0 : paths.indexOf(parent))
     }
-    return digest([...stamps.values()])
+    return names + Bun.CryptoHasher.hash('sha256', metadata, 'hex')
   }
 }
 
@@ -95,8 +101,6 @@ export async function stageText(
   const raw = readFileSync(join(rootDir, source), 'utf8')
   const structure = pageMarkup(raw)
   if (!structure) return
-  const stamp = outputStamp(distDir)
-  if (stamp() !== snapshot.output) return
 
   const site = await loadSiteConfig(context.siteFile)
   const { templates, schemas, scripts, data } = await prepareComponents(context.componentsDir, rootDir)
@@ -115,23 +119,32 @@ export async function stageText(
   const [record] = graph.records()
   if (identity(structure, record) !== snapshot.pages[slug]) return
 
-  // Package resolution and public env can change without a watched source event.
+  // Package resolution, public env and CSS imports can change outside the watched tree.
+  // Wait for both writers before a fallback removes the stage.
   const js = join(stage, 'assets/js')
-  const app = await writeAppJs(await sourceAppFile(rootDir), js, snapshot.scripts)
+  const css = join(stage, 'assets/css')
+  const [app, styles] = await Promise.allSettled([
+    writeAppJs(await sourceAppFile(rootDir), js, snapshot.scripts),
+    bundleProjectCss(sourceStylesFile(rootDir), sourceStylesDir(rootDir), css),
+  ])
+  if (app.status === 'rejected' || styles.status === 'rejected') return
+
+  const stamp = outputStamp(distDir)
+  if (stamp() !== snapshot.output) return
+  const reused: string[] = []
+  function read(file: string) {
+    reused.push(file)
+    return readFileSync(join(distDir, file))
+  }
   for (const name of readdirSync(js)) {
     const bytes = readFileSync(join(js, name))
-    if (site.runtime === 'none' && name === app && !bytes.length) continue
-    if (!bytes.equals(readFileSync(join(distDir, 'assets/js', name)))) return
+    if (site.runtime === 'none' && name === app.value && !bytes.length) continue
+    if (!bytes.equals(read(join('assets/js', name)))) return
   }
-
-  // CSS imports can resolve outside the watched style tree, even to the edited page.
-  const css = join(stage, 'assets/css')
-  const styles = await bundleProjectCss(sourceStylesFile(rootDir), sourceStylesDir(rootDir), css)
-  if (
-    styles &&
-    !readFileSync(join(css, styles.filename)).equals(readFileSync(join(distDir, 'assets/css', styles.filename)))
-  )
-    return
+  if (styles.value) {
+    const { filename } = styles.value
+    if (!readFileSync(join(css, filename)).equals(read(join('assets/css', filename)))) return
+  }
 
   const extras = routeSchemaExtras(record, schemas, undefined, site)
   writeRoutes(
@@ -144,16 +157,22 @@ export async function stageText(
     snapshot.titles,
   )
   const html = join(publicPathFromSlug(slug), 'index.html')
-  const read = (file: string) => readFileSync(join(distDir, file), 'utf8')
-  const report = checkPageEdit(join(distDir, html), read(html), readFileSync(join(stage, html), 'utf8'), site.url)
+  const report = checkPageEdit(
+    join(distDir, html),
+    read(html).toString(),
+    readFileSync(join(stage, html), 'utf8'),
+    site.url,
+  )
   if (!report) return
 
   const route = routeMarkdownPathFromSlug(slug)
   const alias = publicMarkdownPathFromSlug(slug)
   const markdown = htmlToMarkdown(record.renderedHtml ?? '') + '\n'
-  const full = read('llms-full.txt')
+  const full = read('llms-full.txt').toString()
   const header = llmsHeading(site, record) + '\n'
-  const section = header + read(route)
+  const section = header + read(route).toString()
+  // Refresh only reused paths to catch writes between the scan and the reads.
+  if (stamp(reused) !== snapshot.output) return
   const at = full.indexOf(section)
   if (at < 0 || at !== full.lastIndexOf(section)) return
   for (const path of [route, alias]) {

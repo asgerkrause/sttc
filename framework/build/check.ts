@@ -60,8 +60,9 @@ export async function runChecks(opts: CheckOptions = {}): Promise<CheckReport> {
   await checkSourceContracts(context, fail, warn, !!opts.validatedBuildInputs)
   await checkSeoFiles(context.distDir, fail)
   // Keep the emitted page facts and diagnostics, then release the HTML before reading another page.
-  const pages = await scanPublicPages(
-    context.distDir,
+  const files = await collectBuiltFiles(context.distDir)
+  const pages = scanPublicPages(
+    files.publicPages,
     (page, readFailure) => ({
       readFailure,
       ...pageChecks(page, !!opts.allowBrokenLinks, site?.url),
@@ -70,7 +71,7 @@ export async function runChecks(opts: CheckOptions = {}): Promise<CheckReport> {
     opts.launch,
   )
   for (const page of pages) warnings.push(...page.imageWarnings)
-  const frames = await checkBuiltFiles(context.distDir, fail, pages, site?.url, opts.linkSources)
+  const frames = await checkBuiltFiles(context.distDir, files, fail, pages, site?.url, opts.linkSources)
   await checkEmittedFiles(context.distDir, context.srcDir, fail, opts.launch ? warn : () => {}, pages)
   await checkDiscoveryArtifacts(context, site, fail, pages)
   if (opts.launch) await checkLaunchReadiness(context, fail, warn, pages, site)
@@ -92,22 +93,24 @@ async function collectFilesByExtension(dir: string, extension: string): Promise<
   return out
 }
 
-async function collectHtmlFiles(dir: string): Promise<string[]> {
-  return collectFilesByExtension(dir, '.html')
-}
-
 function isComposedPublicPage(distDir: string, file: string) {
   const rel = file.slice(distDir.length).replace(/\\/g, '/').replace(/^\//, '')
   if (rel === 'index.html' || rel.startsWith('assets/')) return false
   return rel.endsWith('/index.html')
 }
 
-/** dist/index.html plus every composed `{slug}/index.html`; raw public HTML under assets/ is excluded. */
-async function collectPublicPages(distDir: string) {
+/** Inventory the output once. Raw HTML under assets/ still gets placeholder checks. */
+async function collectBuiltFiles(distDir: string) {
   const index = join(distDir, 'index.html')
-  return (await collectHtmlFiles(distDir))
-    .filter((file) => file === index || isComposedPublicPage(distDir, file))
-    .sort()
+  const publicPages: string[] = []
+  const extraHtml: string[] = []
+  const json: string[] = []
+  for (const file of await collectFilesByExtension(distDir, '.{html,json}')) {
+    if (file.endsWith('.json')) json.push(file)
+    else if (file === index || isComposedPublicPage(distDir, file)) publicPages.push(file)
+    else extraHtml.push(file)
+  }
+  return { publicPages: publicPages.sort(), extraHtml: extraHtml.sort(), json }
 }
 
 type PageReadFailure = { cause: unknown }
@@ -155,12 +158,12 @@ function attrOf(token: HtmlToken, name: string) {
 }
 
 // Read each small HTML file synchronously to avoid thread dispatch overhead.
-async function scanPublicPages<T>(
-  distDir: string,
+function scanPublicPages<T>(
+  files: string[],
   inspect: (page: Page, readFailure?: PageReadFailure) => T,
   launch = false,
 ) {
-  return (await collectPublicPages(distDir)).map((file) => {
+  return files.map((file) => {
     let html: string
     try {
       html = readFileSync(file, 'utf8')
@@ -300,18 +303,19 @@ export function checkPageEdit(file: string, before: string, after: string, siteU
 }
 
 export async function checkBuiltOutput(distDir: string, fail: (m: string) => void, allowBrokenLinks: boolean) {
-  const pages = await scanPublicPages(distDir, (page) => inspectBuiltPage(page, allowBrokenLinks))
-  await checkBuiltFiles(distDir, fail, pages)
+  const files = await collectBuiltFiles(distDir)
+  const pages = scanPublicPages(files.publicPages, (page) => inspectBuiltPage(page, allowBrokenLinks))
+  await checkBuiltFiles(distDir, files, fail, pages)
 }
 
 async function checkBuiltFiles(
   distDir: string,
+  { extraHtml, json }: Awaited<ReturnType<typeof collectBuiltFiles>>,
   fail: (m: string) => void,
   pages: ReturnType<typeof inspectBuiltPage>[],
   siteUrl?: string,
   linkSources?: Map<string, BuildErrorFrame | null>,
 ) {
-  const routeHtmlSet = new Set(pages.map((page) => page.file))
   if (!(await isFile(join(distDir, '404.html')))) {
     fail('missing dist/404.html\n  hint: Add src/pages/404.html. Hosts serve dist/404.html for unmatched paths.')
   }
@@ -329,7 +333,6 @@ async function checkBuiltFiles(
   }
 
   // Other HTML (raw public files, the root 404.html copy) is scanned for unresolved placeholders only.
-  const extraHtml = (await collectHtmlFiles(distDir)).filter((file) => !routeHtmlSet.has(file)).sort()
   const extraResults = await mapConcurrent(extraHtml, IO_CONCURRENCY, async (file) => {
     const html = await readFile(file, 'utf8').catch(() => null)
     return html ? placeholderErrors(file, blankComments(html)) : []
@@ -339,7 +342,7 @@ async function checkBuiltFiles(
   }
 
   const otherFiles = [
-    ...(await collectFilesByExtension(distDir, '.json')),
+    ...json,
     ...(await collectFilesByExtension(join(distDir, 'assets'), '.css')),
     ...(await collectFilesByExtension(join(distDir, 'assets'), '.js')),
   ].sort()
@@ -702,7 +705,8 @@ export async function checkEmitContracts(
   fail: (m: string) => void,
   warn: (m: string) => void,
 ) {
-  const pages = await scanPublicPages(distDir, (page) => ({ emitted: inspectEmittedPage(page) }))
+  const files = await collectBuiltFiles(distDir)
+  const pages = scanPublicPages(files.publicPages, (page) => ({ emitted: inspectEmittedPage(page) }))
   await checkEmittedFiles(distDir, srcDir, fail, warn, pages)
 }
 
@@ -1201,6 +1205,8 @@ function readDiscoveryHead(page: Page) {
   let modified: string | undefined
   let description = ''
   for (const meta of openTags(head, 'meta')) {
+    // Only these values affect discovery. An entity can spell any part of one.
+    if (!/description|robots|article:modified_time|&/.test(meta.attrs)) continue
     const name = attrOf(meta, 'name')
     const content = () => attrOf(meta, 'content') ?? ''
     if (name === 'description' && !description) description = content()
