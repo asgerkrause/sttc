@@ -1,4 +1,4 @@
-import { linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'fs'
+import { copyFileSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'fs'
 import { dirname, join, sep } from 'path'
 import { publicMarkdownPathFromSlug, publicPathFromSlug, routeMarkdownPathFromSlug } from '../runtime/lib/paths.js'
 import type { BuildContext } from './build-context'
@@ -172,9 +172,9 @@ export function publishText(dist: string, stage: string, files: string[]) {
     for (const file of files) {
       const target = join(dist, file)
       const backup = join(stage, 'backup-' + backups.size)
-      linkSync(target, backup)
-      backups.set(target, backup)
+      copyFileSync(target, backup)
       renameSync(join(stage, file), target)
+      backups.set(target, backup)
     }
   } catch (error) {
     for (const [target, backup] of backups) renameSync(backup, target)
