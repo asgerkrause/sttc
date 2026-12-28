@@ -135,7 +135,8 @@ async function check(): Promise<void> {
       return Bun.deepEquals(files, latest.files) && Bun.deepEquals(folders, folderStamps(latest.files, latest.roots))
     }
 
-    const published = await runBuild(page ? current : undefined)
+    // Only the early attempt can be discarded. The normal retry must make progress under continuous saves.
+    const published = await runBuild(page && early ? current : undefined)
     retryAt = published ? Infinity : 0
     // A folder move needs one prompt retry. Repeated editor temp files also change directory timestamps.
     if (!Bun.deepEquals(folders, folderStamps(files, roots))) retryAt = changed ? 0 : performance.now() + RESCAN_MS
@@ -388,7 +389,7 @@ async function fileStamps(dir: string, recursive: boolean, seen = new Set<string
       if (entry.isDirectory()) {
         return recursive && entry.name !== '.git' && entry.name !== 'node_modules' ? fileStamps(path, true, seen) : []
       }
-      const environment = dir === root && /^\.env(?:\.|$)/.test(entry.name)
+      const environment = dir === root && /^\.env(?:\.(?:development|production|test))?(?:\.local)?$/.test(entry.name)
       if (!environment && shouldIgnoreWatch(entry.name)) return []
       // `sttc dev > dev.log` in the project root must not rebuild on its own output.
       if (dir === root && /\.(log|out)$/.test(entry.name)) return []

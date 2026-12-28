@@ -309,6 +309,33 @@ describe.concurrent('dev server smoke', () => {
     40_000,
   )
 
+  test('publishes progress while page saves keep overtaking validation', async () => {
+    const dir = await makeDevProject()
+    const framework = await copyRenderer()
+    const entry = join(framework, 'build/index.ts')
+    const source = await Bun.file(entry).text()
+    // Inject the next save during every build, independent of CPU speed.
+    await writeFile(
+      entry,
+      source.replace(
+        'await failOnReport(report, logger)',
+        `
+      await failOnReport(report, logger)
+      const page = 'src/pages/docs.html'
+      const save = Number((await Bun.file(page).text()).match(/Save (\\d+)/)?.[1])
+      if (save < 6) await Bun.write(page, '<h1>Save ' + (save + 1) + '</h1>')`,
+      ),
+    )
+    const page = join(dir, 'src/pages/docs.html')
+    await writeFile(page, '<h1>Original</h1>')
+    const dev = spawnDev(dir, { framework })
+    const docs = (await dev.ready) + '/docs/'
+    await writeFile(page, '<h1>Save 1</h1>')
+    await waitFor(async () => (await text(docs)).body.includes('>Save 6</h1>'))
+    // In addition to the initial and final builds, at least one intermediate save shipped.
+    expect(dev.count('built ')).toBeGreaterThan(2)
+  }, 40_000)
+
   test('page saves pick up package entry changes and new public environment values', async () => {
     const dir = await makeDevProject()
     const pkg = join(dir, 'node_modules/choice')
@@ -335,6 +362,8 @@ describe.concurrent('dev server smoke', () => {
     expect(await save('Fourth')).toContain('second-entry')
     await writeFile(join(dir, '.env'), 'PUBLIC_DEV_PROBE=added-after-startup')
     expect(await save('Fifth')).toContain('added-after-startup')
+    await writeFile(join(dir, '.env'), 'PUBLIC_DEV_PROBE=changed-after-startup')
+    expect(await save('Sixth')).toContain('changed-after-startup')
   }, 40_000)
 
   test('recovers after the renderer dies while holding the build lock', async () => {
@@ -782,6 +811,7 @@ exec "${process.execPath}" "$@"
     await mkdir(cache, { recursive: true })
     await writeFile(join(cache, 'image.json'), '{}')
     await writeFile(join(dir, 'src/.draft'), '')
+    await writeFile(join(dir, '.env.swp'), '')
     await symlink(join(dir, 'dist'), join(dir, 'src/current'), 'dir')
     await untilQuiet(dev)
     expect(dev.count('built ')).toBe(1)
