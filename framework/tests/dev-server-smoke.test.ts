@@ -281,6 +281,10 @@ describe.concurrent('dev server smoke', () => {
     async (state) => {
       const dir = await makeDevProject()
       const framework = await copyRenderer()
+      // Let the HTML watch event start the early build before a startup rescan can claim the edit.
+      const server = join(framework, 'dev.ts')
+      const devSource = await Bun.file(server).text()
+      await writeFile(server, devSource.replace('await check()', 'await check()\n  clearTimeout(checkTimer)'))
       const entry = join(framework, 'build/index.ts')
       const source = await Bun.file(entry).text()
       await writeFile(
@@ -288,10 +292,7 @@ describe.concurrent('dev server smoke', () => {
         source.replace(
           'await failOnReport(report, logger)',
           `
-      if (await Bun.file('.replace').exists()) {
-        await rm('.replace')
-        await Bun.write('src/pages/docs.html', '<h1>Latest</h1>')
-      }
+      if (current) await Bun.write('src/pages/docs.html', '<h1>Latest</h1>')
       await failOnReport(report, logger)`,
         ),
       )
@@ -299,9 +300,8 @@ describe.concurrent('dev server smoke', () => {
       await writeFile(page, '<h1>Original</h1>')
       const dev = spawnDev(dir, { framework })
       const docs = (await dev.ready) + '/docs/'
-      await writeFile(join(dir, '.replace'), '')
       await writeFile(page, state === 'valid' ? '<h1>Old</h1>' : '<a href="/missing/">Old</a>')
-      await waitFor(async () => (await text(docs)).body.includes('>Latest</h1>'))
+      await waitFor(async () => dev.count('built ') >= 2 && (await text(docs)).body.includes('>Latest</h1>'))
       expect(dev.count('built ')).toBe(2)
       expect(dev.count('Build failed')).toBe(0)
       expect(await Bun.file(join(dir, 'dist/docs/index.md')).text()).toContain('Latest')
