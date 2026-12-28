@@ -24,7 +24,24 @@ async function tabTo(page: Page, target: Locator) {
   assert.fail('Tab did not reach ' + target)
 }
 
+async function positionForMeasurement(item: Locator) {
+  await item.evaluate((el) => {
+    // Programmatic scrolling can bypass a viewport lock. Measure from the top in that case.
+    const locked = [document.documentElement, document.body].some((node) =>
+      ['hidden', 'clip'].includes(getComputedStyle(node).overflowY),
+    )
+    if (locked) {
+      window.scrollTo({ top: 0, behavior: 'instant' })
+      document.body.scrollTo({ top: 0, behavior: 'instant' })
+      const box = el.getBoundingClientRect()
+      if (box.bottom < 0 || box.top > innerHeight) throw new Error('Unreadable beyond scroll lock')
+    } else el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' })
+  })
+}
+
 async function disclosure(page: Page) {
+  // Keyboard focus can start a smooth scroll between the paired captures.
+  await page.addStyleTag({ content: 'html,body{scroll-behavior:auto!important}' })
   const session = await page.context().newCDPSession(page)
   async function tree() {
     const { nodes } = await session.send('Accessibility.getFullAXTree')
@@ -48,7 +65,7 @@ async function disclosure(page: Page) {
   const index = candidates.nodeIds.indexOf(nodeIds[0])
   assert(index >= 0, 'Missing trigger')
   const trigger = page.locator(selector).nth(index)
-  await trigger.scrollIntoViewIfNeeded()
+  await positionForMeasurement(trigger)
   const box = await trigger.boundingBox()
   assert(box, 'Missing trigger')
   const clip = {
@@ -59,6 +76,7 @@ async function disclosure(page: Page) {
   }
   const before = await page.screenshot({ clip, animations: 'disabled' })
   await tabTo(page, trigger)
+  await positionForMeasurement(trigger)
   const focused = await page.screenshot({ clip, animations: 'disabled' })
   assert((await changedPixels(page, before, focused)) >= Math.max(24, box.width + box.height), 'No visible focus')
   async function state(open: boolean) {
@@ -189,7 +207,7 @@ async function changedPixels(page: Page, before: Buffer, after: Buffer) {
 async function readable(item: Locator, copy?: string) {
   const page = item.page()
   assert(await item.isVisible(), 'Unreadable ' + item)
-  await item.evaluate((el) => el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' }))
+  await positionForMeasurement(item)
   const probe = await item.evaluateHandle((el, copy) => {
     const bounds = el.getBoundingClientRect()
     if (bounds.left < -1 || bounds.right > innerWidth + 1) throw new Error('Unreadable horizontal bounds')
@@ -207,8 +225,9 @@ async function readable(item: Locator, copy?: string) {
         if (box.left < -1 || box.right > innerWidth + 1 || box.top < -1 || box.bottom > innerHeight + 1)
           throw new Error('Unreadable range outside viewport')
         // A font's range can extend beyond the line box without clipping ink.
-        const line = text.parentElement && parseFloat(getComputedStyle(text.parentElement).lineHeight)
-        const tolerance = 1 + Math.max(0, box.height - (line || box.height)) / 2
+        const style = getComputedStyle(text.parentElement ?? el)
+        const line = parseFloat(style.lineHeight) || box.height
+        const tolerance = 1 + Math.min(parseFloat(style.fontSize) / 8, Math.max(0, box.height - line) / 2)
         for (
           let node = text.parentElement;
           node && node !== document.body && node !== document.documentElement;

@@ -305,6 +305,13 @@ browserTest(
 for (const css of [
   'main{overflow:hidden}h1{width:900px}',
   'h2{opacity:0}',
+  'body{height:100vh;overflow:hidden}main{padding-top:1200px}',
+  'html{overflow:hidden}main{padding-top:1200px}',
+  'html{overflow:clip}main{padding-top:1200px}',
+  'h1{overflow:hidden;line-height:0.1}',
+  'h1{overflow:hidden;line-height:0.3}',
+  'h1{overflow:hidden;line-height:0.5}',
+  'h1{overflow:hidden;line-height:0.7}',
   'main{height:4px;overflow:hidden}',
   'h2{position:absolute;height:1px;width:1px;overflow:hidden;clip:rect(0,0,0,0)}',
   'h1{white-space:nowrap;overflow:hidden;font-size:120px}',
@@ -359,6 +366,14 @@ for (const [name, markup, css, reason] of [
   ['offset', details, 'summary:focus-visible{outline:3px solid black;outline-offset:8px}'],
   ['icon', details.replace('Project details', 'Project details <span aria-hidden="true">+</span>'), ''],
   ['group', details.replace('<details>', '<details name="x">'), ''],
+  [
+    'smooth without focus',
+    details,
+    'html{scroll-behavior:smooth}main{padding-top:1200px}summary{outline:none}',
+    'No visible focus',
+  ],
+  ['body lock', details, 'body{height:100vh;overflow:hidden}main{padding-top:1200px}', 'Unreadable'],
+  ['html lock', details, 'html{overflow:hidden}main{padding-top:1200px}', 'Unreadable'],
   ['invisible copy', details, 'details p{opacity:0}', 'Unreadable'],
 ])
   browserTest(
@@ -387,6 +402,8 @@ browserTest(
 )
 
 for (const [name, css] of [
+  ['smooth 1000', 'html{scroll-behavior:smooth}main{padding-top:1000px}'],
+  ['smooth 1500', 'html{scroll-behavior:smooth}main{padding-top:1500px}'],
   ['viewport edge', 'main{padding-top:780px}'],
   ['below fold', 'main{padding-top:1500.5px}'],
 ])
@@ -403,6 +420,8 @@ for (const [name, css] of [
 
 for (const css of [
   'main{padding-top:800.75px}',
+  'h1{overflow:hidden;line-height:0.95}',
+  'html{overflow:hidden}',
   'html,body{height:100%}body{overflow-x:hidden}main{padding-top:1200px}',
   'main{overflow:hidden}h1{font-size:32px;line-height:1.1;margin:0}',
 ])
