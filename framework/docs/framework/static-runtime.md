@@ -16,7 +16,7 @@ Run `bun run build` and `bun run preview`. Open the Network panel, filter by JS 
 ## Before switching
 
 - Leave `src/app.ts` empty or keep the starter’s `export {}`. The build checks that the bundle is empty. Remove executable shell and route scripts and lifecycle scripts on components the site uses.
-- Remove custom script tags, script preloads, inline handlers and JavaScript URLs. Keep the starter script tags unchanged or remove them.
+- Remove custom script tags, script preloads and prefetches, inline handlers and JavaScript URLs. Keep the starter script tags unchanged or remove them. Checks include declarative shadow roots and iframe `srcdoc` documents. Ordinary templates stay inert.
 - Use `<details>` and `<summary>` for disclosures. Remove tracking and component mount attributes. For native autoplay without automatic pause and resume, set `data-active="manual"` on the media or its container.
 
-The build rejects these dependencies while static mode is on. There is no `window.snz`, page event or automatic `aria-current` update. Author navigation state in HTML when needed. The browser handles navigation and fragment scrolling. Keep reduced-motion rules in project CSS.
+The build rejects these dependencies while static mode is on. The build marks same-origin navigation links to the current page with `aria-current="page"` for each route. There is no `window.snz` or page event. The browser handles navigation and fragment scrolling. Keep reduced-motion rules in project CSS.

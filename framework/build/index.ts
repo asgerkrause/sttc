@@ -1,7 +1,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'fs'
 import { mkdir, readFile, rename, rm, stat, writeFile } from 'fs/promises'
 import { join } from 'path'
-import { createComposer, runtimeRequired, staticMarkup } from './compose'
+import { createComposer, runtimeRequired, staticMarkup, staticNavigation } from './compose'
 import { prepareComponents } from './components'
 import {
   bundleComponentCss,
@@ -270,6 +270,7 @@ function writeStaticRoutes(
   records: RouteRecord[],
   extrasBySlug: Map<string, JsonLdNode[]>,
   site: SiteConfig,
+  staticRoutes?: RouteGraph,
 ) {
   const titlesBySlug = Object.fromEntries(
     records
@@ -282,7 +283,11 @@ function writeStaticRoutes(
     const { head, body } = splitRouteHtml(record.renderedHtml ?? '')
     const routeHead = enrichRouteHead(head, site, record, extrasBySlug.get(record.slug) ?? [], titlesBySlug)
     const top = markStaticRoute(moveRouteCssLinksLast(applyRouteHead(shell.before, routeHead)), record.slug)
-    const html = `${top}\n${body}\n  ${shell.after}`
+    let html = `${top}\n${body}\n  ${shell.after}`
+    if (staticRoutes) {
+      staticMarkup(html, staticRoutes.get(record.slug)?.source ?? record.slug)
+      html = staticNavigation(html, new URL(publicPathFromSlug(record.slug), site.url))
+    }
     const path = publicRoutePath(distDir, record.slug)
     mkdirSync(join(path, '..'), { recursive: true })
     writeFileSync(path, html)
@@ -696,11 +701,14 @@ async function buildInto(
     routerJsFile === null
       ? staticMarkup(composedShell, 'src/shell.html', true)
       : withHashedScripts(composedShell, appJsFile, routerJsFile, emptyApp)
-  if (noRuntime) {
-    for (const record of routeRecords)
-      staticMarkup(record.renderedHtml ?? '', routeGraph.get(record.slug)?.source ?? record.slug)
-  }
-  writeStaticRoutes(context.distDir, shellWithApp, routeRecords, schemaExtrasBySlug, site)
+  writeStaticRoutes(
+    context.distDir,
+    shellWithApp,
+    routeRecords,
+    schemaExtrasBySlug,
+    site,
+    noRuntime ? routeGraph : undefined,
+  )
   tick('static-output', t)
 
   const total = Math.round(performance.now() - t0)

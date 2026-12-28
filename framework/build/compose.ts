@@ -6,7 +6,7 @@ import { HEAD_WRAPPER_RE } from './extract-js'
 import { absoluteUrl, buildSchemaGraph } from './seo'
 import { loadSiteConfig as readSiteConfig } from './site-config'
 import { buildYear } from './source-files'
-import { publicMarkdownPathFromSlug, routeJsonPathFromSlug, slugFromPath } from '../runtime/lib/paths.js'
+import { publicPath, publicMarkdownPathFromSlug, routeJsonPathFromSlug, slugFromPath } from '../runtime/lib/paths.js'
 import {
   blankComments,
   closingToken,
@@ -54,13 +54,54 @@ export function runtimeRequired(file: string, feature: string): never {
   })
 }
 
+/** Match the runtime's syncNavCurrent on the final document, leaving template contents alone. */
+export function staticNavigation(html: string, page: URL) {
+  let inTemplate = false
+  return new HTMLRewriter()
+    .on('template', {
+      element(el) {
+        if (inTemplate) return
+        inTemplate = true
+        el.onEndTag(() => {
+          inTemplate = false
+        })
+      },
+    })
+    .on('nav a[href]', {
+      element(el) {
+        if (inTemplate) return
+        const url = URL.parse(decodeEntities(el.getAttribute('href') ?? ''), page)
+        if (url?.origin !== page.origin) return
+        if (publicPath(url.pathname) === publicPath(page.pathname)) el.setAttribute('aria-current', 'page')
+        else el.removeAttribute('aria-current')
+      },
+    })
+    .transform(html)
+}
+
 export function staticMarkup(html: string, file: string, shell = false) {
   let out = ''
   let cursor = 0
   let manualUntil = 0
-  for (const { kind, name, attrs, index, end } of documentTokens(htmlTokens(html))) {
-    if (kind !== 'open' && kind !== 'raw') continue
+  // documentTokens skips both iframe attributes and active declarative shadow roots.
+  let inert = ''
+  let depth = 0
+  for (const { kind, name, attrs, index, end } of htmlTokens(html)) {
     const tag = name.toLowerCase()
+    if (inert) {
+      if (tag === inert && kind === 'close' && --depth === 0) inert = ''
+      else if (tag === 'template' && tag === inert && kind === 'open') depth++
+      continue
+    }
+    if (kind !== 'open' && kind !== 'raw') continue
+    if (
+      tag === 'noscript' ||
+      (tag === 'template' && !/^(open|closed)$/i.test(decodeEntities(readAttr(attrs, 'shadowrootmode') ?? '')))
+    ) {
+      inert = tag
+      depth = 1
+      continue
+    }
     if (
       shell &&
       tag === 'script' &&
@@ -89,8 +130,16 @@ export function staticMarkup(html: string, file: string, shell = false) {
       manualUntil = closingToken(htmlTokens(html, end), name)?.end ?? end
     if (index >= manualUntil && (tag === 'video' || tag === 'audio') && attributes.has('autoplay'))
       runtimeRequired(file, 'autoplay with automatic pause (use data-active="manual" for native playback)')
-    if (tag === 'link' && (value('rel').split(/\s+/).includes('modulepreload') || value('as') === 'script'))
-      runtimeRequired(file, 'script preload')
+    if (tag === 'iframe' && attributes.has('srcdoc')) staticMarkup(decodeEntities(attributes.get('srcdoc') ?? ''), file)
+    if (tag === 'link') {
+      const rel = value('rel').split(/\s+/)
+      if (
+        rel.includes('modulepreload') ||
+        value('as') === 'script' ||
+        (rel.includes('prefetch') && /\.m?js(?:[?#]|$)/i.test(value('href').replace(/[\t\n\r]/g, '')))
+      )
+        runtimeRequired(file, 'script preload or prefetch')
+    }
     if (
       tag === 'button' &&
       attributes.has('aria-controls') &&
@@ -102,9 +151,7 @@ export function staticMarkup(html: string, file: string, shell = false) {
       if (/^on[a-z]+$/.test(key) || key === 'data-snz-track' || key === 'data-snz-component') runtimeRequired(file, key)
       if (
         ['href', 'src', 'action', 'formaction', 'xlink:href'].includes(key) &&
-        value(key)
-          .replace(/[\t\n\r]/g, '')
-          .startsWith('javascript:')
+        URL.parse(value(key))?.protocol === 'javascript:'
       )
         runtimeRequired(file, 'a javascript: URL')
     }

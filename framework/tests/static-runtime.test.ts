@@ -73,3 +73,72 @@ test('static mode rejects invalid settings and runtime dependencies at their sou
     )
   }
 })
+
+const shellWith = (body: string) => `<html><head></head><body>${body}</body></html>`
+
+test('static navigation marks only the current same-origin page in shared nav', async () => {
+  const nav =
+    '<nav><a href="/" aria-current="page">Home</a><a href="/docs/?q=1#intro">Docs</a><a href="https://other.test/" aria-current="step">Other</a></nav>'
+  await withSite(
+    { ...files, 'src/shell.html': shellWith(nav + '<main></main>'), 'src/pages/docs.html': '<h1 id="intro">Docs</h1>' },
+    async (site) => {
+      await site.build()
+      expect(await site.dist('index.html')).toContain(nav)
+      expect(await site.dist('docs/index.html')).toContain(
+        nav.replace(' aria-current="page"', '').replace('>Docs', ' aria-current="page">Docs'),
+      )
+    },
+  )
+})
+
+test('static autoplay inherits manual activity from the shell', async () => {
+  await withSite(
+    {
+      ...files,
+      'src/shell.html': shellWith('<main data-active="manual"></main>'),
+      'src/pages/index.html': '<video autoplay></video>',
+    },
+    async (site) => {
+      await site.build()
+      expect(await site.dist('index.html')).toContain('<video autoplay>')
+    },
+  )
+})
+
+const nested = '<div><template shadowrootmode="open"><script src="/other.js"></script></template></div>'
+for (const markup of [
+  nested,
+  '<iframe srcdoc="&lt;script src=&quot;/other.js&quot;&gt;&lt;/script&gt;"></iframe>',
+  '<iframe srcdoc="<script src=/other.js></script>"></iframe>',
+  '<link rel="prefetch" href="/assets/js/other.js">',
+  '<link rel="prefetch" href="/assets/js/other.mjs?cache=1">',
+  '<a href="&#1;javascript:alert(1)">Open</a>',
+]) {
+  test('static mode rejects ' + markup, async () => {
+    await withSite(
+      {
+        ...files,
+        'src/app/other.js': 'console.log(1)',
+        'src/app/other.mjs': 'console.log(1)',
+        'src/shell.html': shellWith(markup + '<main></main>'),
+      },
+      async (site) => {
+        await expect(site.build()).rejects.toMatchObject({
+          file: 'src/shell.html',
+          message: expect.stringContaining('runtime'),
+        })
+      },
+    )
+  })
+}
+
+test('ordinary templates remain inert and intact', async () => {
+  const inert =
+    '<template>' +
+    nested +
+    '<iframe srcdoc="&lt;script&gt;"></iframe><link rel="prefetch" href="x.js"><nav><a href="/">Example</a></nav></template>'
+  await withSite({ ...files, 'src/shell.html': shellWith(inert + '<main></main>') }, async (site) => {
+    await site.build()
+    expect(await site.dist('index.html')).toContain(inert)
+  })
+})
