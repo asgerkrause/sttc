@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { chromium } from 'playwright-core'
 import { edit, observe } from './observe'
-import { compare } from './site'
+import { compare, publicationCheck } from './site'
 
 test('a same-document patch needs a fresh generation and complete output at publication', async () => {
   const browser = await chromium.launch()
@@ -66,7 +66,7 @@ test('a same-document patch needs a fresh generation and complete output at publ
         if (p && text && p.textContent !== text) p.textContent = text
       }, 25)
     })
-    const save = (value: string) => edit(page, source, value, value, () => compare(dist, clean, true))
+    const save = (value: string) => edit(page, source, value, value, publicationCheck(dist, clean))
     expect((await save('fresh')).update).toBe('patch')
     await expect(save('stale')).rejects.toThrow('stale generation after save')
     await page.waitForFunction(() => window.editFrames.has('stale'))

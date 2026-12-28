@@ -6,7 +6,7 @@ import { $ } from 'bun'
 import { chromium, type Browser } from 'playwright-core'
 import { summarize } from '../performance/checks'
 import { build, startServer, type Diagnostic } from '../performance/process'
-import { compare, rooms, site } from './site'
+import { compare, publicationCheck, rooms, site } from './site'
 import { edit, observe } from './observe'
 
 const baseline = '4b90e01c25ed2f0b6df65f6e249694566fe3920f'
@@ -81,9 +81,8 @@ async function sample(browser: Browser, size: number, pair: number, side: string
           phase = kind
           const clean = await reference({ path, source })
           if (preflight) {
-            await edit(page, join(root, 'src', path), source, text, () =>
-              compare(join(root, 'dist'), join(clean, 'dist'), true),
-            )
+            const check = publicationCheck(join(root, 'dist'), join(clean, 'dist'))
+            await edit(page, join(root, 'src', path), source, text, check)
             await log({ ...id, phase, atPublication: true, files: await parity(clean) })
             continue
           }

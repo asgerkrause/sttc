@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { readFileSync, readdirSync, lstatSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync, lstatSync } from 'node:fs'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fixture } from '../performance/fixture'
@@ -19,18 +19,33 @@ export async function site(root: string, size: number) {
   }
 }
 
-export function compare(actual: string, clean: string, atPublication = false) {
-  function check(path: string) {
-    const bytes = readFileSync(join(actual, path))
-    assert.ok(bytes.equals(readFileSync(join(clean, path))), 'stale output: ' + path)
+const paths = (root: string) => readdirSync(root, { recursive: true, encoding: 'utf8' }).sort()
+
+// Plan reads before the save. At the event, avoid traversing either tree
+// until the critical outputs and all expected changes have been checked.
+export function publicationCheck(actual: string, clean: string) {
+  const priority = new Set(['llms-full.txt', 'rooms/1/index.html', 'rooms/index.html'])
+  const previous = new Set(paths(actual))
+  for (const path of paths(clean)) {
+    const file = join(clean, path)
+    const present = previous.delete(path)
+    if (lstatSync(file).isFile() && (!present || !readFileSync(file).equals(readFileSync(join(actual, path))))) {
+      priority.add(path)
+    }
   }
-  // Read affected outputs before walking thousands of directory entries.
-  if (atPublication) {
-    check('llms-full.txt')
-    check('rooms/1/index.html')
-    check('rooms/index.html')
+  return () => {
+    for (const path of priority) checkBytes(actual, clean, path)
+    for (const path of previous) assert.ok(!existsSync(join(actual, path)), 'stale output: ' + path)
+    compare(actual, clean)
   }
-  const paths = (root: string) => readdirSync(root, { recursive: true, encoding: 'utf8' }).sort()
+}
+
+function checkBytes(actual: string, clean: string, path: string) {
+  const bytes = readFileSync(join(actual, path))
+  assert.ok(bytes.equals(readFileSync(join(clean, path))), 'stale output: ' + path)
+}
+
+export function compare(actual: string, clean: string) {
   const expected = paths(clean)
   assert.deepEqual(paths(actual), expected, 'output paths differ')
   let files = 0
@@ -39,7 +54,7 @@ export function compare(actual: string, clean: string, atPublication = false) {
     const entry = lstatSync(join(actual, path))
     if (lstatSync(file).isDirectory() && entry.isDirectory()) continue
     assert.ok(entry.isFile(), 'unexpected file type: ' + path)
-    check(path)
+    checkBytes(actual, clean, path)
     files++
   }
   return files
