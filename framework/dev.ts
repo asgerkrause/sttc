@@ -1,3 +1,4 @@
+import { Worker, parentPort } from 'node:worker_threads'
 import { lstatSync, readlinkSync, realpathSync, watch } from 'fs'
 import { lstat, readdir, stat } from 'fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'path'
@@ -34,14 +35,53 @@ function broadcast(event: string, data: unknown = {}) {
   }
 }
 
-async function runBuild() {
+let renderer: Worker | undefined
+
+// Keep the renderer warm only across page saves. Other inputs can change module resolution,
+// environment or the renderer itself. Start fresh for those and for folder recovery.
+function pageEdit(files: Map<string, string>) {
+  if (files.size !== builtFrom.size) return false
+  for (const [file, stamp] of files) {
+    if (builtFrom.get(file) === stamp) continue
+    if (!builtFrom.has(file) || !file.startsWith(join(src, 'pages') + sep) || !file.endsWith('.html')) return false
+  }
+  return true
+}
+
+async function buildPages() {
+  if (!renderer) {
+    renderer = new Worker(import.meta.path, { env: { ...process.env, SNZ_DEV: '1' } })
+    renderer.on('error', (error) => console.error(error))
+  }
+  const worker = renderer
+  return new Promise<number>((resolve) => {
+    function exited() {
+      renderer = undefined
+      resolve(1)
+    }
+    worker.once('exit', exited)
+    worker.once('message', (code: unknown) => {
+      worker.off('exit', exited)
+      resolve(code === 0 ? 0 : 1)
+    })
+    worker.postMessage('build')
+  })
+}
+
+async function coldBuild() {
+  await renderer?.terminate()
+  renderer = undefined
   const proc = spawn(['bun', join(packageRoot, 'build', 'index.ts')], {
     cwd: root,
     stdout: 'inherit',
     stderr: 'inherit',
     env: { ...process.env, SNZ_DEV: '1' },
   })
-  const code = await proc.exited
+  return proc.exited
+}
+
+async function runBuild(warm: boolean) {
+  const code = await (warm ? buildPages() : coldBuild())
   buildId = crypto.randomUUID()
   if (code !== 0) {
     console.error('Build failed')
@@ -68,9 +108,10 @@ async function check() {
   const changed = !Bun.deepEquals(files, builtFrom)
   const build = changed || performance.now() >= retryAt
   if (build) {
+    const warm = changed && pageEdit(files)
     builtFrom = files
     const folders = folderStamps(files, roots)
-    await runBuild()
+    await runBuild(warm)
     retryAt = Infinity
     // A folder move needs one prompt retry. Repeated editor temp files also change directory timestamps.
     if (!Bun.deepEquals(folders, folderStamps(files, roots))) retryAt = changed ? 0 : performance.now() + RESCAN_MS
@@ -93,7 +134,10 @@ function onWatch(_event: string, filename: string | null) {
   if (filename && shouldIgnoreWatch(filename)) return
   if (checking) changedWhileChecking = true
   // Later events must not keep pushing an already scheduled scan into the future.
-  else if (nextCheck > performance.now() + DEBOUNCE_MS) scheduleCheck(DEBOUNCE_MS)
+  else {
+    const delay = filename?.endsWith('.html') ? 4 : DEBOUNCE_MS
+    if (nextCheck > performance.now() + delay) scheduleCheck(delay)
+  }
 }
 
 function shouldIgnoreWatch(filename: string) {
@@ -454,8 +498,18 @@ async function scanSources() {
   return { files, roots }
 }
 
-await check()
-const server = await startServer()
-ready = true
-// Tools treat the URL as the ready signal, so it follows the watchers and the first build.
-console.log(`http://${server.hostname}:${server.port}`)
+if (parentPort) {
+  const port = parentPort
+  const { runBuildCli } = await import('./build/index')
+  port.on('message', async () => {
+    process.exitCode = 0
+    await runBuildCli()
+    port.postMessage(process.exitCode)
+  })
+} else {
+  await check()
+  const server = await startServer()
+  ready = true
+  // Tools treat the URL as the ready signal, so it follows the watchers and the first build.
+  console.log(`http://${server.hostname}:${server.port}`)
+}

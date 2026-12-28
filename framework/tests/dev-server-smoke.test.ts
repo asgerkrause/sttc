@@ -261,6 +261,35 @@ exit $code
 }
 
 describe.concurrent('dev server smoke', () => {
+  test('reuses the renderer for page saves and validates before publishing discovery', async () => {
+    const dir = await makeDevProject()
+    const gate = await tempDir('snz-dev-process-')
+    await writeFile(
+      join(gate, 'bun'),
+      `#!/bin/sh
+echo '[spawn]'
+exec "${process.execPath}" "$@"
+`,
+      { mode: 0o755 },
+    )
+    const page = join(dir, 'src/pages/docs.html')
+    await writeFile(page, '<h1>Original</h1>')
+    const dev = spawnDev(dir, { env: { PATH: `${gate}${delimiter}${process.env.PATH}` } })
+    const docs = (await dev.ready) + '/docs/'
+    for (const title of ['First save', 'Second save']) {
+      await writeFile(page, `<head><SEO title="${title}" /></head><h1>${title}</h1>`)
+      await waitFor(async () => (await text(docs)).body.includes(`>${title}</h1>`))
+      for (const path of ['docs/index.md', 'routes/docs.json', 'llms-full.txt'])
+        expect(await Bun.file(join(dir, 'dist', path)).text()).toContain(title)
+    }
+    await writeFile(page, '<h1>Broken</h1><a href="/missing/">Missing</a>')
+    await waitFor(async () => (await text(docs)).response.status === 500)
+    expect(await Bun.file(join(dir, 'dist/docs/index.md')).text()).toContain('Second save')
+    await writeFile(page, '<h1>Repaired</h1>')
+    await waitFor(async () => (await text(docs)).body.includes('>Repaired</h1>'))
+    expect(dev.count('[spawn]')).toBe(1)
+  }, 40_000)
+
   test('serves consecutive edits, deletions and recovery on a directory route', async () => {
     const dir = await makeDevProject()
     const page = join(dir, 'src', 'pages', 'docs.html')
