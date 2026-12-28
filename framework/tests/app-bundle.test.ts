@@ -1,3 +1,4 @@
+import { withSite } from './site'
 import { afterEach, describe, expect, test } from 'bun:test'
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'fs/promises'
 import { join } from 'path'
@@ -186,7 +187,7 @@ test('shares lazy dependencies, invalidates the whole import chain and removes s
   const entry = await build()
   const files = await readdir(dist)
   expect(await readFile(join(dist, entry), 'utf8')).not.toContain('heavy-one')
-  expect(files.length).toBeGreaterThan(1)
+  expect(files).toHaveLength(4)
   for (const name of files) expect(name).toMatch(/\.[a-f0-9]{8,}\.js$/)
   const first = await import(join(dist, entry))
   expect((await first.default()).value).toBe((await first.right()).value)
@@ -252,4 +253,78 @@ test('keeps a dynamic CSS import callable after removing temporary files', async
   const filename = await writeAppJs(app, dist, [])
   const bundled = await import(join(dist, filename))
   expect((await bundled.load()).default).toEqual({})
+})
+
+test.each(['sibling', 'nested'])('preserves setup inside a lazy module with a %s import', async (kind) => {
+  const root = await makeTempDir()
+  const dist = join(root, 'dist')
+  const app = join(root, 'app.ts')
+  await writeFile(
+    app,
+    'export const a = () => import("./lazy")' + (kind === 'sibling' ? ';export const b = () => import("./other")' : ''),
+  )
+  await writeFile(join(root, 'other.ts'), 'export {w} from "./widget"')
+  await writeFile(
+    join(root, 'lazy.ts'),
+    'import "./config"; import {w} from "./widget"; export const v = w' +
+      (kind === 'nested' ? ';export const b = () => import("./widget")' : ''),
+  )
+  await writeFile(join(root, 'config.ts'), 'globalThis.CFG = "set"')
+  await writeFile(join(root, 'widget.ts'), 'export const w = globalThis.CFG ?? "unset"')
+  const filename = await writeAppJs(app, dist, [])
+  const run = Bun.spawnSync(
+    [
+      process.execPath,
+      '-e',
+      `
+    const app = await import("./dist/${filename}")
+    const lazy = await app.a()
+    console.log(lazy.v, (await (app.b ?? lazy.b)()).w)
+  `,
+    ],
+    { cwd: root },
+  )
+  expect(run.exitCode, run.stderr.toString()).toBe(0)
+  expect(run.stdout.toString().trim()).toBe('set set')
+})
+
+test('an external static import leaves independent features lazy', async () => {
+  const root = await makeTempDir()
+  const dist = join(root, 'dist')
+  const app = join(root, 'app.ts')
+  await writeFile(app, 'import "https://example.com/script.js";export const load = () => import("./lazy")')
+  await writeFile(join(root, 'lazy.ts'), 'export const v="deferred"')
+  const entry = await writeAppJs(app, dist, [])
+  const code = await readFile(join(dist, entry), 'utf8')
+  expect(code).toContain('https://example.com/script.js')
+  expect(code).not.toContain('deferred')
+  expect(code).toContain('import("./app-chunk.')
+})
+
+test('full builds keep lazy URLs stable until a transitive dependency changes', async () => {
+  await withSite(
+    {
+      'src/app.ts': 'export const load = () => import("./lazy")',
+      'src/lazy.ts': 'export const load = () => import("./leaf")',
+      'src/leaf.ts': 'export const value = "before"',
+    },
+    async (site) => {
+      const dir = join(site.dir, 'dist/assets/js')
+      async function files() {
+        await site.build()
+        return (await readdir(dir)).filter((name) => name.startsWith('app')).sort()
+      }
+      const first = await files()
+      expect(first).toHaveLength(3)
+      expect(await files()).toEqual(first)
+      await site.write({ 'src/leaf.ts': 'export const value = "after"' })
+      const changed = await files()
+      expect(changed).toHaveLength(3)
+      for (const name of changed) expect(first).not.toContain(name)
+      const entry = changed.find((name) => name.startsWith('app.'))
+      if (!entry) throw new Error('Missing app entry')
+      const app = await import(join(dir, entry))
+      expect((await (await app.load()).load()).value).toBe('after')
+    },
+  )
 })

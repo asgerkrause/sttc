@@ -164,6 +164,7 @@ async function buildBrowserJs(
     format: 'esm',
     minify: true,
     splitting: options.splitting,
+    metafile: options.splitting,
     // A preload table from the first pass would point at temporary chunk names.
     modulePreload: false,
     sourcemap: 'none',
@@ -175,17 +176,19 @@ async function buildBrowserJs(
   const result = await Bun.build(config)
   if (!result.success || !options.splitting) return result
 
-  // Bun can hoist shared code ahead of earlier side effects in the entry.
-  // Bun 1.4 also turns import('./x.css') into a URL for a temporary stylesheet.
-  const entry = result.outputs.find((file) => file.kind === 'entry-point' && file.path.endsWith('.js'))
-  const cssChunk = result.outputs.some(
-    (file) => basename(file.path).startsWith('app-chunk.') && file.path.endsWith('.css'),
-  )
-  const shared =
-    entry &&
-    result.outputs.some((file) => file.kind === 'chunk') &&
-    new Bun.Transpiler().scanImports(await entry.text()).some((item) => item.kind === 'import-statement')
-  if (cssChunk || shared) return Bun.build({ ...config, splitting: false })
+  // A static chunk import runs before all code in its importer. If Bun combined
+  // several modules there, this can move a shared dependency ahead of setup.
+  const outputs = result.metafile?.outputs ?? {}
+  for (const [path, output] of Object.entries(outputs)) {
+    // Bun 1.4 turns import('./x.css') into a URL for a temporary stylesheet.
+    const cssChunk = path.startsWith('./app-chunk.') && path.endsWith('.css')
+    const shared = output.imports.filter(
+      (item) => item.kind === 'import-statement' && Object.hasOwn(outputs, item.path),
+    )
+    if (cssChunk || shared.length > 1 || (shared.length && Object.keys(output.inputs).length > 1)) {
+      return Bun.build({ ...config, splitting: false, metafile: false })
+    }
+  }
   return result
 }
 
