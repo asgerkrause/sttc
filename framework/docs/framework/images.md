@@ -14,7 +14,25 @@ The `Image` component is compiler-assisted. Build output includes:
 - native `srcset`, `sizes`, `loading`, and `decoding` attributes;
 - `fetchpriority="high"` for eager images.
 
-No wrapper, placeholder overlay, parallax, gradient, or image CSS ships. Projects control presentation.
+The starter wraps the image in an aspect-ratio box. Projects own its CSS.
+
+## Choosing a candidate
+
+The default `sizes="100vw"` tells the browser the image fills the viewport. For a card that stops growing at 640 CSS pixels, describe that layout explicitly.
+
+```html
+<Image src="hero" alt="Product interface" sizes="(max-width: 640px) 100vw, 640px" preview="true" />
+```
+
+Use `50vw` for half the viewport. A percentage such as `50%` or a bare width such as `640` can make the browser fall back to the full viewport. The build flags common invalid lengths. It does not evaluate your CSS. Check `currentSrc` in a fresh browser tab at each target width and pixel density.
+
+## Optional preview
+
+`preview="true"` puts a small WebP data URL in the image’s inline background. Its long edge is at most 10 pixels. The full image covers it when loaded. STTC skips alpha-capable WebP encodings so transparent pixels stay clear. Sites with a restrictive content security policy need to allow the inline style and data images to see the preview.
+
+The build caches one preview per master alongside the encode metadata. Only opted-in uses include its bytes, even when several tags share a master. Omitting `preview` adds no preview encode, markup, script or request. Existing projects with an explicit Image attribute contract can add `@attr preview=[true|false] Inline a small preview.` to opt in.
+
+## Encoding and caching
 
 `max` caps the long edge and `quality` sets the WebP quality. The defaults are 1200 and 82. STTC uses the largest `max` and `quality` requested for a master across the shell, pages, components, content templates, `{#each}` loops, and Markdown. When the largest responsive variant uses the same long edge as the main image, STTC writes both files from one WebP encode. A render without them counts as 1200 and 82. When a tag sets its own `max` or `quality`, the build composes the routes once before encoding to find these values. The values themselves must be written out on an `<Image src="name">` in the shell, a page, a component, or a content template. The build fails on a `max` or `quality` forwarded through a wrapper component, or written only in Markdown, unless such a tag for the same image has at least that value.
 

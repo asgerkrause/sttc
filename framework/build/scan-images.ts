@@ -8,7 +8,7 @@ import { discoverSourceRoutes } from './source-files'
 export const DEFAULT_IMAGE_MAX = 1200
 export const DEFAULT_IMAGE_QUALITY = 82
 
-export type ImageEncodeOptions = { max: number; quality: number }
+export type ImageEncodeOptions = { max: number; quality: number; preview?: boolean }
 
 export function imageNameFromSrc(value: string) {
   if (!value) {
@@ -47,7 +47,7 @@ export function imageEncodeOptionsFromAttrs(attrs: Record<string, string>): Imag
   const max = parsePositiveImageInteger(attrs.max, 'max') ?? DEFAULT_IMAGE_MAX
   const quality = parsePositiveImageInteger(attrs.quality, 'quality') ?? DEFAULT_IMAGE_QUALITY
   if (quality > 100) throw new BuildError('Image quality must be 1–100')
-  return { max, quality }
+  return { max, quality, preview: attrs.preview === 'true' }
 }
 
 /** Content templates as the content loader reads them: by name, also through a symlink. */

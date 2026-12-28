@@ -19,10 +19,11 @@ const HUGE_DIMENSION = 4000
 const DEFAULT_MEDIA_INPUT = 'src/images'
 
 type ImageVariant = { file: string; width: number }
-export type ImageMeta = { width: number; height: number; sizes?: number[]; variants?: ImageVariant[] }
+export type ImageMeta = { preview?: string; width: number; height: number; sizes?: number[]; variants?: ImageVariant[] }
 export type ImageSourceRoot = { dir: string; label: string }
 
 type EncodeSidecar = {
+  preview?: string
   srcMtime: number
   srcHash?: string
   outHash?: string
@@ -170,6 +171,9 @@ function escapeImageAttr(value: string) {
 export function resolveImageAttrs(meta: Record<string, ImageMeta>, attrs: Record<string, string>) {
   const name = imageNameFromSrc(attrs.src ?? '')
   imageEncodeOptionsFromAttrs(attrs)
+  if (attrs.preview !== undefined && attrs.preview !== 'true' && attrs.preview !== 'false') {
+    throw new BuildError('Image preview must be "true" or "false"')
+  }
   if (attrs.alt === undefined) {
     throw new BuildError(`Image "${name}" requires alt="…"`, {
       hint: 'Add useful alt text, or alt="" for decorative images.',
@@ -196,6 +200,18 @@ export function resolveImageAttrs(meta: Record<string, ImageMeta>, attrs: Record
   const responsive = attrs.responsive !== 'false'
   const srcset = responsive ? buildSrcset(name, dims.sizes, dims.variants) : ''
   const sizesAttr = attrs.sizes ?? (srcset ? '100vw' : '')
+  if (
+    !/[a-z]\(/i.test(sizesAttr) &&
+    /(?:^|[,)])\s*(?:\d*\.?\d+%|[1-9]\d*|-\d*\.?\d+[a-z]+)\s*(?:,|$)/i.test(sizesAttr)
+  ) {
+    throw new BuildError(`Image "${name}" sizes="${sizesAttr}" needs a nonnegative CSS length such as 640px or 50vw`, {
+      hint: 'Match the displayed width, e.g. sizes="(max-width: 640px) 100vw, 640px".',
+    })
+  }
+  const background =
+    attrs.preview === 'true' && dims.preview
+      ? ` style="background: url(${escapeImageAttr(dims.preview)}) center / cover no-repeat"`
+      : ''
   const srcsetMarkup = srcset ? ` srcset="${srcset}"` : ''
   const sizesMarkup = sizesAttr ? ` sizes="${escapeImageAttr(sizesAttr)}"` : ''
 
@@ -209,7 +225,7 @@ export function resolveImageAttrs(meta: Record<string, ImageMeta>, attrs: Record
     height,
     loading,
     imgTmp: '',
-    imgMain: `<img src="${src}"${srcsetMarkup}${sizesMarkup} alt="${escapeImageAttr(alt)}" width="${escapeImageAttr(width)}" height="${escapeImageAttr(height)}" loading="${escapeImageAttr(loading)}" decoding="async"${priority} />`,
+    imgMain: `<img src="${src}"${srcsetMarkup}${sizesMarkup} alt="${escapeImageAttr(alt)}" width="${escapeImageAttr(width)}" height="${escapeImageAttr(height)}" loading="${escapeImageAttr(loading)}" decoding="async"${priority}${background} />`,
   }
 }
 
@@ -383,7 +399,7 @@ export async function processImages(
   const files = (await rasterFiles(srcDir)).filter((file) => imageName(file) !== 'og')
   await mapConcurrent(files, CPU_CONCURRENCY, async (file) => {
     const name = imageName(file)
-    const { max, quality } = encodeOpts(name, options)
+    const { max, quality, preview } = encodeOpts(name, options)
     const out = join(distDir, `${name}.webp`)
     const sourceBytes = await readFile(file)
     const srcHash = sourceHash(sourceBytes)
@@ -411,7 +427,7 @@ export async function processImages(
       sidecarData.outHash !== undefined &&
       sidecarData.outHash === (await outputHash(distDir, files))
 
-    if (!fresh) {
+    if (!sidecarData || !fresh) {
       const encode = async (edge: number) => {
         const bytes = await new Bun.Image(sourceBytes).resize(edge, edge, FIT).webp({ quality }).bytes()
         const meta = await new Bun.Image(bytes).metadata()
@@ -438,15 +454,29 @@ export async function processImages(
         sizes: responsiveSizes,
         variants,
       }
-      await writeSidecar(sidecar, sidecarData)
       logger.log(`  image ${relative(srcDir, file)} → ${basename(out)} + ${responsiveSizes.length} sizes (q${quality})`)
     }
 
+    const needsPreview =
+      preview &&
+      sidecarData.preview !== '' &&
+      !/^data:image\/webp;base64,[A-Za-z0-9+/]+=*$/.test(sidecarData.preview ?? '')
+    if (needsPreview) {
+      const bytes = await readFile(out)
+      // Only simple lossy WebP (VP8) guarantees opaque pixels. Cache a skip for alpha-capable formats.
+      sidecarData.preview =
+        bytes.toString('ascii', 12, 16) === 'VP8 '
+          ? await new Bun.Image(bytes).resize(10, 10, FIT).webp({ quality: 50 }).dataurl()
+          : ''
+    }
+    if (!fresh || needsPreview) await writeSidecar(sidecar, sidecarData)
+
     meta[name] = {
-      width: sidecarData?.width ?? width,
-      height: sidecarData?.height ?? height,
-      sizes: sidecarData?.sizes,
-      variants: sidecarData?.variants,
+      preview: preview ? sidecarData.preview : undefined,
+      width: sidecarData.width ?? width,
+      height: sidecarData.height ?? height,
+      sizes: sidecarData.sizes,
+      variants: sidecarData.variants,
     }
   })
 
