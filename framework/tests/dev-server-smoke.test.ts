@@ -1,7 +1,7 @@
 import { afterAll, describe, expect, test } from 'bun:test'
-import { cp, mkdir, mkdtemp, realpath, rename, rm, stat, symlink, writeFile } from 'fs/promises'
+import { cp, mkdir, mkdtemp, realpath, rename, rm, stat, symlink, utimes, writeFile } from 'fs/promises'
 import { tmpdir } from 'os'
-import { delimiter, join } from 'path'
+import { join } from 'path'
 import { publishText } from '../build/incremental'
 import { createFixture, startServer } from './browser/fixture'
 
@@ -53,6 +53,7 @@ function spawnDev(
   })
 
   return {
+    kill: () => proc.kill(),
     ready: url.promise,
     exited: closed.then(([, , code]) => code),
     output: () => output,
@@ -61,11 +62,12 @@ function spawnDev(
 }
 
 /** Preload that logs every watcher dev opens or closes. It can also drop all events, or fail to watch one path. */
-async function watchProbe() {
+async function watchProbe(gate?: string) {
   const file = join(await tempDir('snz-dev-probe-'), 'probe.cjs')
   await writeFile(
     file,
-    `const fs = require('fs')
+    `${gate ? 'process.execPath = ' + JSON.stringify(join(gate, 'bun')) : ''}
+const fs = require('fs')
 const watch = fs.watch
 if (process.env.SLOW_SCAN || process.env.TRACE_SCANS) {
   const fsp = require('fs/promises')
@@ -263,8 +265,8 @@ exit $code
     { mode: 0o755 },
   )
   return spawnDev(dir, {
-    preload: await watchProbe(),
-    env: { DROP_EVENTS: '1', PATH: `${gate}${delimiter}${process.env.PATH}` },
+    preload: await watchProbe(gate),
+    env: { DROP_EVENTS: '1' },
   })
 }
 
@@ -277,6 +279,28 @@ async function copyRenderer() {
 }
 
 describe.concurrent('dev server smoke', () => {
+  test('prepares one child before readiness and uses the server Bun even without Bun on PATH', async () => {
+    const dir = await makeDevProject()
+    const framework = await copyRenderer()
+    const server = join(framework, 'dev.ts')
+    const source = await Bun.file(server).text()
+    await writeFile(
+      server,
+      source.replace('return { proc, ready:', "console.log('[prepared]', proc.pid)\n  return { proc, ready:"),
+    )
+    const page = join(dir, 'src/pages/docs.html')
+    await writeFile(page, '<p>Before</p>')
+    const dev = spawnDev(dir, { framework, env: { PATH: dir } })
+    const docs = (await dev.ready) + '/docs/'
+    await writeFile(page, '<p>Edited</p>')
+    expect(dev.count('[prepared]')).toBe(1)
+    await waitFor(async () => dev.count('[prepared]') === 2 && (await text(docs)).body.includes('<p>Edited</p>'))
+    expect(await Bun.file(join(dir, 'dist/docs/index.md')).text()).toContain('Edited')
+    dev.kill()
+    // Both output streams close only after the waiting child observes EOF.
+    await dev.exited
+  }, 40_000)
+
   test('publishes a warm edit when hard links are denied', async () => {
     const dir = await makeDevProject()
     const framework = await copyRenderer()
@@ -289,7 +313,10 @@ describe.concurrent('dev server smoke', () => {
     )
     await writeFile(
       server,
-      source.replace("['bun', import.meta.path", `['bun', '--preload', ${JSON.stringify(preload)}, import.meta.path`),
+      source.replace(
+        '[process.execPath, import.meta.path',
+        `[process.execPath, '--preload', ${JSON.stringify(preload)}, import.meta.path`,
+      ),
     )
     const dev = spawnDev(dir, { framework })
     const base = await dev.ready
@@ -681,7 +708,7 @@ exit $code
 `,
       { mode: 0o755 },
     )
-    const dev = spawnDev(dir, { env: { PATH: `${gate}${delimiter}${process.env.PATH}` } })
+    const dev = spawnDev(dir, { preload: await watchProbe(gate) })
     try {
       await waitFor(() => Bun.file(join(gate, 'built')).exists())
       expect(await Bun.file(join(dir, 'dist', 'docs', 'index.html')).text()).toContain('First')
@@ -700,16 +727,19 @@ exit $code
     const dir = await makeDevProject()
     const page = join(dir, 'src', 'pages', 'docs.html')
     await writeFile(page, '<h1>First</h1>')
+    const stamp = new Date('2024-01-01')
+    await utimes(page, stamp, stamp)
     const dev = spawnDev(dir, {
       preload: await watchProbe(),
       env: { DROP_EVENTS: '1', SLOW_SCAN: join(dir, 'src/pages') },
     })
     const base = await dev.ready
-    await writeFile(page, '<h1>Saved at once</h1>')
-    await waitFor(async () => (await text(`${base}/docs/`)).body.includes('Saved at once'))
+    await writeFile(page, '<h1>Later</h1>')
+    await utimes(page, stamp, stamp)
+    await waitFor(async () => (await text(`${base}/docs/`)).body.includes('Later'))
 
     await rename(page, join(dir, 'src', 'pages', 'guide.html'))
-    await waitFor(async () => (await text(`${base}/guide/`)).body.includes('Saved at once'))
+    await waitFor(async () => (await text(`${base}/guide/`)).body.includes('Later'))
     expect((await text(`${base}/docs/`)).response.status).toBe(404)
     await waitFor(async () => dev.output().includes('[slow scan]'))
     await rm(join(dir, 'src', 'pages', 'guide.html'))
@@ -921,6 +951,7 @@ exit $code
       await writeFile(
         join(gate, 'bun'),
         `#!/bin/sh
+if [ "$2" = "--stage-page" ]; then exec "${process.execPath}" "$@"; fi
 if [ ! -e src/pages/.first ]; then touch src/pages/.first
 elif [ ! -e src/pages/.second ]; then
   touch src/pages/.second
@@ -934,11 +965,10 @@ exec "${process.execPath}" "$@"
         { mode: 0o755 },
       )
       const dev = spawnDev(dir, {
-        preload: await watchProbe(),
+        preload: await watchProbe(gate),
         env: {
           DROP_EVENTS: change === 'ignored file' ? '1' : '',
           TRACE_SCANS: join(dir, 'src/pages'),
-          PATH: `${gate}${delimiter}${process.env.PATH}`,
         },
       })
       const base = await dev.ready
