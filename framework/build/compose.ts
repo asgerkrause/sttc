@@ -530,8 +530,9 @@ export function createComposer(
       file,
     })
     const fill = (text: string) => text.replace(SLOT_MARK_RE, (_, index) => slots[Number(index)] ?? '')
-    // Avoid filling twice when cleanup is already possible. A slot can also complete syntax such as cl{{slot}}="…".
-    if (!CLEANUP_RE.test(rendered)) {
+    // A broken component name can split a slot mark during tokenization. Keep its original diagnostic.
+    if (!CLEANUP_RE.test(rendered) && !/<[A-Z]/.test(rendered)) {
+      // A slot can complete an attribute name or an unset placeholder.
       const filled = fill(rendered)
       if (!CLEANUP_RE.test(filled)) return filled
     }

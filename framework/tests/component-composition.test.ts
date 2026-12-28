@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import { join } from 'path'
 import { createComposer, type ComposeInstance } from '../build/compose'
 import { BuildError } from '../build/errors'
+import { slotMark } from '../build/marks'
 import { withSite } from './site'
 
 type SiteFiles = Parameters<typeof withSite>[0]
@@ -400,6 +401,12 @@ describe('error lines', () => {
     const err = await failure(page('<p>1</p>\n<Wrap>\n<p>2</p>\n<Missing />\n</Wrap>', files))
     expect(where(err)).toBe('src/pages/t.html:4')
     expect(err.frames.at(-1)).toEqual({ file: 'src/pages/t.html', line: 2, label: '<Wrap />' })
+  })
+
+  test('an unfinished component name ending in a slot keeps its tokenizer diagnostic', async () => {
+    const err = await failure(page('<Box>bc</Box>', { Box: '<p>x</p>\n<A{{slot}}' }))
+    expect(where(err)).toBe('src/components/Box.html:2')
+    expect(err.message).toBe(`<Asttc /> has malformed attributes: <A${slotMark(0)}`)
   })
 
   test('a malformed component forwarded through a named slot keeps its page line', async () => {
