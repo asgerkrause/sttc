@@ -5,6 +5,7 @@ import { spawn } from 'bun'
 import { loadContentCollections } from './build/content'
 import { findDistFile, requestPath } from './build/dist-file'
 import { configuredImageRoots, type ImageSourceRoot } from './build/images'
+import { slugFromPageRel } from './build/source-files'
 import { isAssetPath } from './runtime/lib/paths.js'
 
 const packageRoot = import.meta.dir
@@ -72,11 +73,16 @@ function preparePage() {
 // A second message allows publication. EOF cancels either wait, including on server exit.
 let nextPage: ReturnType<typeof preparePage> | undefined
 
+function distInode() {
+  return lstatSync(dist, { throwIfNoEntry: false })?.ino
+}
+
 async function runBuild(current?: () => Promise<boolean>, source?: string) {
   const previous = snapshot
   snapshot = ''
   const pending = nextPage
   nextPage = undefined
+  let pageRoot: number | undefined
   let code: number
   if (current) {
     const { proc, ready } =
@@ -91,6 +97,8 @@ async function runBuild(current?: () => Promise<boolean>, source?: string) {
         await proc.exited
         return false
       }
+      // A full build swaps dist. Only a validated incremental publication keeps the directory.
+      if (source && previous) pageRoot = distInode()
       publishing = gate.promise
       proc.stdin.write('p')
     }
@@ -119,13 +127,16 @@ async function runBuild(current?: () => Promise<boolean>, source?: string) {
       env: { ...process.env, SNZ_DEV: '1' },
     }).exited
   }
+  const from = buildId
+  const incremental = snapshot && pageRoot && pageRoot === distInode()
   buildId = crypto.randomUUID()
   if (code !== 0) {
     snapshot = ''
     console.error('Build failed')
     broadcast('build-error')
   } else {
-    broadcast('reload')
+    const slug = incremental && source ? slugFromPageRel(source.slice('src/pages/'.length)) : undefined
+    broadcast('reload', slug ? { from, build: buildId, slug } : {})
   }
   return true
 }
@@ -208,21 +219,90 @@ function isBuildOutput(base: string) {
   return base === 'dist' || base.startsWith('dist.__') || base === '__build-error.html' || base === '.snz'
 }
 
-const HMR_CLIENT = `
-// Full reload is intentional: shell, global CSS, and the hashed app bundle can all change in one
-// build. A partial route swap could report success while leaving any of those assets stale.
+const HMR_CLIENT = String.raw`
 (() => {
   if (window.__snzHmr) return; window.__snzHmr = true
+  const client = document.currentScript
+  const url = location.href
   let reloading = false
+  let updating = false
   const reload = () => {
     if (reloading) return
     reloading = true
     location.reload()
   }
-  const es = new EventSource('/__snz/events?build=' + document.currentScript.dataset.build)
-  // A failed build reloads into the error page; the next good build reloads back to the site.
-  es.addEventListener('reload', reload)
-  es.addEventListener('build-error', reload)
+
+  // Keep the served tree separate from live state. Never treat a runtime mutation as an edit.
+  async function published(build) {
+    const response = await fetch(url, { cache: 'no-store', signal: AbortSignal.timeout(5000) })
+    if (!response.ok || response.redirected) return
+    const doc = new DOMParser().parseFromString(await response.text(), 'text/html')
+    const scripts = doc.querySelectorAll('script[src="/__snz/hmr.js"]')
+    if (scripts.length === 1 && scripts[0].dataset.build === build) return doc
+  }
+
+  function eligible() {
+    if (!document.documentElement.dataset.snzRoute || document.querySelectorAll('main').length !== 1) return false
+    if (document.querySelector('[data-snz-component], [contenteditable], template, noscript, iframe, base, [is]')) return false
+    for (const element of document.querySelectorAll('*')) {
+      if (element.localName.includes('-') || element.getAttributeNames().some(name => /^on/i.test(name))) return false
+    }
+    for (const script of document.scripts) {
+      if (script === client || script.type === 'application/ld+json') continue
+      if (script.type !== 'module' || !/^\/assets\/js\/router\.[a-f0-9]+\.js$/.test(script.getAttribute('src'))) return false
+    }
+
+    return true
+  }
+
+  function patch(before, after, build) {
+    if (!before || !after || !before.isEqualNode(document) || location.href !== url) return false
+    // Try one substitution on the detached copy, then require equality of the entire document.
+    const tree = doc => doc.createTreeWalker(doc.querySelector('body > main'), NodeFilter.SHOW_TEXT)
+    const old = tree(before), fresh = tree(after), live = tree(document)
+    while (old.nextNode() && fresh.nextNode() && live.nextNode()) {
+      const node = live.currentNode
+      const value = fresh.currentNode.data
+      if (node.data === value) continue
+      if (!node.parentElement.matches('p, h1, h2, h3, h4, h5, h6, span, strong, em, li, blockquote, figcaption')) return false
+      if (node.parentElement.closest('svg, math, button, select, textarea, output')) return false
+      old.currentNode.data = value
+      before.querySelector('script[src="/__snz/hmr.js"]').dataset.build = build
+      if (!before.isEqualNode(after)) return false
+
+      const { anchorNode, anchorOffset, focusNode, focusOffset } = getSelection()
+      node.data = value
+      if (anchorNode === node || focusNode === node) {
+        const clamp = (target, offset) => target === node ? Math.min(value.length, offset) : offset
+        getSelection().setBaseAndExtent(anchorNode, clamp(anchorNode, anchorOffset), focusNode, clamp(focusNode, focusOffset))
+      }
+      return true
+    }
+    return false
+  }
+
+  function connect(previous) {
+    const es = new EventSource('/__snz/events?build=' + client.dataset.build)
+    es.addEventListener('build-error', reload)
+    es.addEventListener('reload', async event => {
+      try {
+        const { from, build, slug } = JSON.parse(event.data)
+        if (!previous || updating || from !== client.dataset.build || !build || reloading) return reload()
+        if (document.documentElement.dataset.snzRoute !== slug) return reload()
+        updating = true
+        const [before, after] = await Promise.all([previous, published(build)])
+        if (reloading || !patch(before, after, build)) return reload()
+        client.dataset.build = build
+        updating = false
+        // Reconnect on the applied generation. A missed publication gets an immediate reload.
+        es.close()
+        connect(after)
+      } catch {
+        reload()
+      }
+    })
+  }
+  connect(eligible() && published(client.dataset.build).catch(() => undefined))
 })()
 `
 
