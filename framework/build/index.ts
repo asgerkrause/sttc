@@ -389,6 +389,12 @@ async function seedBuildCache(previousDist: string, stageDir: string, projectRoo
 }
 
 export async function build(options: BuildOptions = {}): Promise<BuildResult> {
+  return checkedBuild(options)
+}
+
+const superseded = Symbol('superseded dev build')
+
+async function checkedBuild(options: BuildOptions, current?: () => Promise<boolean>): Promise<BuildResult> {
   const context = options.context ?? createBuildContext(options)
   const logger = options.logger ?? console
   const totalStarted = performance.now()
@@ -421,6 +427,7 @@ export async function build(options: BuildOptions = {}): Promise<BuildResult> {
     await failOnReport(report, logger)
     result.timings.check = Math.round(performance.now() - t)
     t = performance.now()
+    if (current && !(await current())) throw superseded
     backupDir = await publishStagedDist(context, stageDir)
     result.timings.publish = Math.round(performance.now() - t)
     result.totalMs = Math.round(performance.now() - totalStarted)
@@ -745,7 +752,7 @@ pre { background: var(--error-card); padding: 1em; border-radius: 4px; overflow-
   } catch {}
 }
 
-export async function runBuildCli(command: 'build' | 'check' = 'build') {
+export async function runBuildCli(command: 'build' | 'check' = 'build', current?: () => Promise<boolean>) {
   const json = process.argv.includes('--json')
   const warnings: string[] = []
   const logger: BuildLogger = json
@@ -758,7 +765,7 @@ export async function runBuildCli(command: 'build' | 'check' = 'build') {
     : console
   const context = createBuildContext()
   try {
-    const result = await build({ context, logger })
+    const result = await checkedBuild({ context, logger }, current)
     // Clear any previous error banner
     try {
       await rm(join(context.distDir, '__build-error.html'), { force: true })
@@ -771,6 +778,7 @@ export async function runBuildCli(command: 'build' | 'check' = 'build') {
         process.argv.includes('--profile') ? { timings: result.timings, totalMs: result.totalMs } : undefined,
       )
   } catch (err) {
+    if (err === superseded || (current && !(await current()))) return
     await writeErrorPage(err, context)
     if (json) {
       printJsonResult(command, [diagnostic(err)], warnings)

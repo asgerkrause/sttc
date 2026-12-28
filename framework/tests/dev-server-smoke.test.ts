@@ -267,7 +267,48 @@ exit $code
   })
 }
 
+async function copyRenderer() {
+  const framework = join(await tempDir('snz-dev-crash-'), 'framework')
+  for (const path of ['build', 'runtime', 'dev.ts'])
+    await cp(join(packageRoot, path), join(framework, path), { recursive: true })
+  await cp(join(packageRoot, '../package.json'), join(framework, '../package.json'))
+  return framework
+}
+
 describe.concurrent('dev server smoke', () => {
+  test.each(['valid', 'broken'])(
+    'discards a superseded %s page before publishing or reloading',
+    async (state) => {
+      const dir = await makeDevProject()
+      const framework = await copyRenderer()
+      const entry = join(framework, 'build/index.ts')
+      const source = await Bun.file(entry).text()
+      await writeFile(
+        entry,
+        source.replace(
+          'await failOnReport(report, logger)',
+          `
+      if (await Bun.file('.replace').exists()) {
+        await rm('.replace')
+        await Bun.write('src/pages/docs.html', '<h1>Latest</h1>')
+      }
+      await failOnReport(report, logger)`,
+        ),
+      )
+      const page = join(dir, 'src/pages/docs.html')
+      await writeFile(page, '<h1>Original</h1>')
+      const dev = spawnDev(dir, { framework })
+      const docs = (await dev.ready) + '/docs/'
+      await writeFile(join(dir, '.replace'), '')
+      await writeFile(page, state === 'valid' ? '<h1>Old</h1>' : '<a href="/missing/">Old</a>')
+      await waitFor(async () => (await text(docs)).body.includes('>Latest</h1>'))
+      expect(dev.count('built ')).toBe(2)
+      expect(dev.count('Build failed')).toBe(0)
+      expect(await Bun.file(join(dir, 'dist/docs/index.md')).text()).toContain('Latest')
+    },
+    40_000,
+  )
+
   test('page saves pick up package entry changes and new public environment values', async () => {
     const dir = await makeDevProject()
     const pkg = join(dir, 'node_modules/choice')
@@ -298,10 +339,7 @@ describe.concurrent('dev server smoke', () => {
 
   test('recovers after the renderer dies while holding the build lock', async () => {
     const dir = await makeDevProject()
-    const framework = join(await tempDir('snz-dev-crash-'), 'framework')
-    for (const path of ['build', 'runtime', 'dev.ts'])
-      await cp(join(packageRoot, path), join(framework, path), { recursive: true })
-    await cp(join(packageRoot, '../package.json'), join(framework, '../package.json'))
+    const framework = await copyRenderer()
     const entry = join(framework, 'build/index.ts')
     const source = await Bun.file(entry).text()
     await writeFile(
