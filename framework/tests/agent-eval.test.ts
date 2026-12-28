@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test'
+import { unlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import { gradeRepair, inspectRepair, prepareRepair, prepareTask, gradeTask } from '../benchmarks/agent-eval'
 import { inspect, InfrastructureError } from '../benchmarks/graders/inspect'
@@ -256,13 +257,13 @@ browserTest(
   30_000,
 )
 
-for (const duplicate of [true, false])
+for (const duplicate of ['/services/', '/services', '/services/index.html', ''])
   browserTest(
     'navigation duplicate destination ' + duplicate,
     async () => {
       const root = await prepareTask('navigation')
       const path = join(root, 'src/shell.html')
-      const extra = duplicate ? '<a href="/services/">Service list</a>' : '<!-- Services -->'
+      const extra = duplicate ? `<a href="${duplicate}">Service list</a>` : '<!-- Services -->'
       await Bun.write(
         path,
         (await Bun.file(path).text()).replace('</nav>', extra + '<a href="/services/">Services</a></nav>'),
@@ -304,6 +305,14 @@ browserTest(
 for (const css of [
   'main{overflow:hidden}h1{width:900px}',
   'h2{opacity:0}',
+  'main{height:4px;overflow:hidden}',
+  'h2{position:absolute;height:1px;width:1px;overflow:hidden;clip:rect(0,0,0,0)}',
+  'h1{white-space:nowrap;overflow:hidden;font-size:120px}',
+  'h2{text-indent:-9999px;overflow:hidden}',
+  'h2{position:absolute;top:-500px}',
+  'h1{-webkit-text-fill-color:transparent}',
+  'h1 span{opacity:0}',
+  'main::after{content:"";position:fixed;inset:0;background:white;pointer-events:none}',
   'h2{color:rgb(0 0 0 / 1%)}',
   'h1{color:#f6efe3}',
   '',
@@ -314,7 +323,11 @@ for (const css of [
       const root = await prepareTask('branded-page')
       await Bun.write(
         join(root, 'src/pages/services.html'),
-        (css ? '' : '<p style="font-size:12px">Studio</p>') + services + '<style>' + css + '</style>',
+        (css ? '' : '<p style="font-size:12px">Studio</p>') +
+          services.replace('Design that lasts', '<span>Design that lasts</span>') +
+          '<style>' +
+          css +
+          '</style>',
       )
       await checkFixture(root, 'branded-page', css ? 'Unreadable' : undefined)
     },
@@ -339,4 +352,36 @@ browserTest(
     await expect(inspect(root, 'navigation')).rejects.toBeInstanceOf(InfrastructureError)
   },
   20_000,
+)
+
+for (const [name, markup, css, reason] of [
+  ['faint', details, 'summary:focus-visible{outline:3px solid rgb(0 0 0 / 2%)}', 'No visible focus'],
+  ['offset', details, 'summary:focus-visible{outline:3px solid black;outline-offset:8px}'],
+  ['icon', details.replace('Project details', 'Project details <span aria-hidden="true">+</span>'), ''],
+  ['group', details.replace('<details>', '<details name="x">'), ''],
+  ['invisible copy', details, 'details p{opacity:0}', 'Unreadable'],
+])
+  browserTest(
+    'disclosure regression ' + name,
+    async () => {
+      const root = await prepareTask('accessible-disclosure')
+      const home = join(root, 'src/pages/index.html')
+      await Bun.write(home, (await Bun.file(home).text()) + markup)
+      if (css) await Bun.write(join(root, 'src/styles.css'), css)
+      await checkFixture(root, 'accessible-disclosure', reason)
+    },
+    30_000,
+  )
+
+browserTest(
+  'deleted home fails the submission',
+  async () => {
+    const root = await prepareTask('build-error')
+    await Bun.write(join(root, 'src/app.ts'), 'document.documentElement.dataset.studio="north"')
+    await unlink(join(root, 'src/pages/index.html'))
+    const path = join(root, 'src/shell.html')
+    await Bun.write(path, (await Bun.file(path).text()).replace('<a href="/">Home</a>', ''))
+    await checkFixture(root, 'build-error', 'preview readiness HTTP 404')
+  },
+  30_000,
 )

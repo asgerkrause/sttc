@@ -25,31 +25,51 @@ async function tabTo(page: Page, target: Locator) {
 }
 
 async function disclosure(page: Page) {
-  const trigger = page
-    .locator('summary')
-    .filter({ hasText: /^\s*Project\s+details\s*$/ })
-    .or(page.getByRole('button', { name: 'Project details', exact: true }))
-  const box = await trigger.boundingBox()
-  assert(box, 'Missing trigger')
-  const clip = { x: Math.max(0, box.x - 5), y: Math.max(0, box.y - 5), width: box.width + 10, height: box.height + 10 }
-  const before = await page.screenshot({ clip, animations: 'disabled' })
-  await tabTo(page, trigger)
-  const focused = await page.screenshot({ clip, animations: 'disabled' })
-  assert(!before.equals(focused), 'No visible focus')
   const session = await page.context().newCDPSession(page)
-  async function state(open: boolean) {
-    assert.equal(
-      (await page.locator('body').innerText()).replace(/\s+/g, ' ').includes('Made for people.'),
-      open,
-      'Disclosure content',
-    )
+  async function tree() {
     const { nodes } = await session.send('Accessibility.getFullAXTree')
     const control = nodes.find(
       (node) =>
         !node.ignored &&
         String(node.name?.value).trim().replace(/\s+/g, ' ') === 'Project details' &&
-        ['button', 'DisclosureTriangle'].includes(node.role?.value),
+        ['button', 'DisclosureTriangle', 'DisclosureTriangleGrouped'].includes(node.role?.value),
     )
+    return { nodes, control }
+  }
+  // Playwright does not expose Chromium's native disclosure roles by name.
+  const { control } = await tree()
+  assert(control?.backendDOMNodeId, 'Missing accessible disclosure')
+  const { root } = await session.send('DOM.getDocument')
+  const { nodeIds } = await session.send('DOM.pushNodesByBackendIdsToFrontend', {
+    backendNodeIds: [control.backendDOMNodeId],
+  })
+  const selector = 'summary,button,[role="button"]'
+  const candidates = await session.send('DOM.querySelectorAll', { nodeId: root.nodeId, selector })
+  const index = candidates.nodeIds.indexOf(nodeIds[0])
+  assert(index >= 0, 'Missing trigger')
+  const trigger = page.locator(selector).nth(index)
+  await trigger.scrollIntoViewIfNeeded()
+  const box = await trigger.boundingBox()
+  assert(box, 'Missing trigger')
+  const clip = {
+    x: Math.max(0, box.x - 20),
+    y: Math.max(0, box.y - 20),
+    width: box.width + 40,
+    height: box.height + 40,
+  }
+  const before = await page.screenshot({ clip, animations: 'disabled' })
+  await tabTo(page, trigger)
+  const focused = await page.screenshot({ clip, animations: 'disabled' })
+  assert((await changedPixels(page, before, focused)) >= Math.max(24, box.width + box.height), 'No visible focus')
+  async function state(open: boolean) {
+    const copy = 'Made for people.'
+    assert.equal(
+      (await page.locator('body').innerText()).replace(/\s+/g, ' ').includes(copy),
+      open,
+      'Disclosure content',
+    )
+    if (open) await readable(page.getByText(copy), copy)
+    const { nodes, control } = await tree()
     // An open modal makes its opener inert and removes it from the AX tree.
     if (open && !control && (await page.locator('dialog:modal').count())) {
       assert(nodes.some((node) => !node.ignored && node.role?.value === 'dialog'))
@@ -136,43 +156,98 @@ async function responsive(page: Page, width: number) {
   return info
 }
 
-async function readable(item: Locator) {
-  assert(await item.isVisible(), 'Unreadable ' + item)
-  return item.evaluate((el) => {
-    const box = el.getBoundingClientRect()
-    const style = getComputedStyle(el)
-    let background = 'transparent'
-    let opacity = 1
-    for (let node: Element | null = el; node; node = node.parentElement) {
-      const css = getComputedStyle(node)
-      const bounds = node.getBoundingClientRect()
-      opacity *= Number(css.opacity)
-      if (
-        Number(css.opacity) === 0 ||
-        box.left < 0 ||
-        box.right > innerWidth ||
-        (css.overflowX !== 'visible' && (box.left < bounds.left || box.right > bounds.right))
+// Compare actual paint at DPR 1. Count only pixels changing by at least 3:1.
+async function changedPixels(page: Page, before: Buffer, after: Buffer) {
+  return page.evaluate(
+    async (images) => {
+      const [first, second] = await Promise.all(
+        images.map(async (source) => {
+          const bytes = Uint8Array.from(atob(source), (c) => c.charCodeAt(0))
+          const bitmap = await createImageBitmap(new Blob([bytes], { type: 'image/png' }))
+          const ctx = new OffscreenCanvas(bitmap.width, bitmap.height).getContext('2d')
+          if (!ctx) throw new Error('Canvas unavailable')
+          ctx.drawImage(bitmap, 0, 0)
+          return ctx.getImageData(0, 0, bitmap.width, bitmap.height).data
+        }),
       )
-        throw new Error('Unreadable bounds or opacity')
-      if (background === 'transparent' && css.backgroundColor !== 'rgba(0, 0, 0, 0)') background = css.backgroundColor
+      const linear = Array.from({ length: 256 }, (_, v) => (v <= 10 ? v / 3294.6 : ((v / 255 + 0.055) / 1.055) ** 2.4))
+      function luminance(data: Uint8ClampedArray, i: number) {
+        return 0.05 + 0.2126 * linear[data[i]] + 0.7152 * linear[data[i + 1]] + 0.0722 * linear[data[i + 2]]
+      }
+      let count = 0
+      for (let i = 0; i < first.length; i += 4) {
+        const a = luminance(first, i),
+          b = luminance(second, i)
+        if (Math.max(a, b) >= 3 * Math.min(a, b)) count++
+      }
+      return count
+    },
+    [before.toString('base64'), after.toString('base64')],
+  )
+}
+
+async function readable(item: Locator, copy?: string) {
+  const page = item.page()
+  assert(await item.isVisible(), 'Unreadable ' + item)
+  await item.scrollIntoViewIfNeeded()
+  const probe = await item.evaluateHandle((el, copy) => {
+    const bounds = el.getBoundingClientRect()
+    if (bounds.left < 0 || bounds.right > innerWidth) throw new Error('Unreadable horizontal bounds')
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
+    const ranges: Range[] = []
+    const boxes: DOMRect[] = []
+    for (let text = walker.nextNode(); text; text = walker.nextNode()) {
+      const value = text.textContent?.trim().replace(/\s+/g, ' ')
+      if (!value || (copy && !value.includes(copy)) || text.parentElement?.closest('[aria-hidden=true]')) continue
+      const range = new Range()
+      range.selectNodeContents(text)
+      ranges.push(range)
+      for (const box of range.getClientRects()) {
+        if (!box.width || !box.height) continue
+        if (box.left < 0 || box.right > innerWidth || box.top < 0 || box.bottom > innerHeight)
+          throw new Error('Unreadable range outside viewport')
+        for (let node = text.parentElement; node; node = node.parentElement) {
+          const css = getComputedStyle(node)
+          const bounds = node.getBoundingClientRect()
+          if (
+            (css.overflowX !== 'visible' && (box.left < bounds.left - 1 || box.right > bounds.right + 1)) ||
+            (css.overflowY !== 'visible' && (box.top < bounds.top - 1 || box.bottom > bounds.bottom + 1))
+          )
+            throw new Error('Unreadable clipped text')
+        }
+        boxes.push(box)
+      }
     }
-    const pixel = document.createElement('canvas').getContext('2d')
-    if (!pixel) throw new Error('Canvas unavailable')
-    const luminance = () => {
-      const [r, g, b] = pixel.getImageData(0, 0, 1, 1).data
-      const linear = (v: number) => (v <= 10 ? v / 3294.6 : ((v / 255 + 0.055) / 1.055) ** 2.4)
-      return 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+    if (!boxes.length) throw new Error('Unreadable missing text')
+    const x = Math.floor(Math.min(...boxes.map((b) => b.left))),
+      y = Math.floor(Math.min(...boxes.map((b) => b.top)))
+    const width = Math.ceil(Math.max(...boxes.map((b) => b.right))) - x,
+      height = Math.ceil(Math.max(...boxes.map((b) => b.bottom))) - y
+    return {
+      highlight: new Highlight(...ranges),
+      size: parseFloat(getComputedStyle(el).fontSize),
+      clip: { x, y, width, height },
+      area: boxes.reduce((sum, b) => sum + b.width * b.height, 0),
     }
-    pixel.fillStyle = background
-    pixel.fillRect(0, 0, 1, 1)
-    const bg = luminance()
-    pixel.globalAlpha = opacity
-    pixel.fillStyle = style.color
-    pixel.fillRect(0, 0, 1, 1)
-    const fg = luminance()
-    if ((Math.max(fg, bg) + 0.05) / (Math.min(fg, bg) + 0.05) < 3) throw new Error('Unreadable contrast')
-    return parseFloat(style.fontSize)
-  })
+  }, copy)
+  const { size, clip, area } = await probe.evaluate(({ size, clip, area }) => ({ size, clip, area }))
+  const capture = () => page.screenshot({ clip, animations: 'disabled' })
+  const painted = await capture()
+  const style = await page.addStyleTag({ content: '::highlight(sttc-probe){color:transparent;text-shadow:none}' })
+  try {
+    await probe.evaluate(({ highlight }) => {
+      CSS.highlights.set('sttc-probe', highlight)
+    })
+    const pixels = await changedPixels(page, painted, await capture())
+    assert(pixels >= Math.max(12, area * 0.02), 'Unreadable text contrast or coverage')
+  } finally {
+    await probe.dispose()
+    await style.evaluate((el) => {
+      el.parentNode?.removeChild(el)
+    })
+    await page.evaluate(() => CSS.highlights.delete('sttc-probe'))
+  }
+  return size
 }
 
 async function branded(page: Page) {
@@ -192,7 +267,9 @@ async function branded(page: Page) {
     const size = await readable(main.getByRole('heading', { name, level: 2, exact: true }))
     assert(title > size && size > intro && intro >= 16, 'Type hierarchy')
   }
-  await (await link(main, 'View our work', '/work/')).click()
+  const work = await link(main, 'View our work', '/work/')
+  await readable(work)
+  await work.click()
   assert.equal(new URL(page.url()).pathname, '/work/')
 }
 
@@ -230,8 +307,11 @@ async function baseline(page: Page, task: string, changed: boolean) {
           .locator('a[href]')
           .evaluateAll(
             (items) =>
-              items.filter((el) => el instanceof HTMLAnchorElement && new URL(el.href).pathname === '/services/')
-                .length,
+              items.filter(
+                (el) =>
+                  el instanceof HTMLAnchorElement &&
+                  /^\/services(?:\/index\.html|\/)?$/.test(new URL(el.href).pathname),
+              ).length,
           ),
         1,
         'Services destination',
@@ -332,7 +412,10 @@ export async function inspect(root: string, task: string) {
   const browser = await chromium.launch().catch(unavailable)
   const observations: unknown[] = [browser.version()]
   async function run(dir: string, width: number, changed: boolean) {
-    const server = await startServer(dir, repo, 'preview').catch(unavailable)
+    const server = await startServer(dir, repo, 'preview').catch((error: unknown) => {
+      if (error instanceof Error && error.message.startsWith('preview readiness HTTP ')) throw error
+      return unavailable(error)
+    })
     try {
       const page = await browser.newPage({
         baseURL: server.url,
