@@ -79,7 +79,10 @@ const IMPLIED_END = new Map(
     { ends: ['li'], within: ['ul', 'ol', 'menu'] },
     { ends: ['dt', 'dd'], within: ['dl'] },
     { ends: ['td', 'th'], within: ['tr', 'table'] },
-    { ends: ['tr'], within: ['table'] },
+    { ends: ['tr'], within: ['thead', 'tbody', 'tfoot', 'table'] },
+    { ends: ['thead', 'tbody', 'tfoot'], within: ['table'] },
+    { ends: ['option'], within: ['select', 'optgroup', 'datalist'] },
+    { ends: ['optgroup'], within: ['select', 'datalist'] },
   ].flatMap(({ ends, within }) =>
     ends.map((name) => [name, { ends, scope: new Set([...ends, ...within, 'template']) }] as const),
   ),
@@ -142,6 +145,8 @@ function parse(html: string) {
         ENDS_PARAGRAPH.has(name)
       )
         end(omittedDepth)
+      // A new group ends a standalone option as well as a preceding group.
+      if (name === 'optgroup' && open.at(-1)?.name === 'option') end(open.length - 1)
       const implied = IMPLIED_END.get(name)
       if (implied) {
         let depth = open.length - 1

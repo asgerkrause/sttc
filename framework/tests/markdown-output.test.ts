@@ -27,6 +27,26 @@ describe('agent-readable Markdown output', () => {
     expect(htmlToMarkdown('<div><p hidden>Old<p>Live</div>')).toBe('Live')
   })
 
+  test('omitted table section end tags keep hidden rows separate from visible siblings', () => {
+    expect(htmlToMarkdown('<table><tbody hidden><tr><td>OLD<tbody><tr><td>LIVE</table>')).toBe('| LIVE |\n| --- |')
+    const table = '<table><thead><tr><th>Plan<tbody hidden><tr><td>OLD<tbody><tr><td>LIVE</table>'
+    expect(htmlToMarkdown(table)).toBe('| Plan |\n| --- |\n| LIVE |')
+    expect(htmlToMarkdown(table.replace(' hidden', ''))).toBe('| Plan |\n| --- |\n| OLD |\n| LIVE |')
+    expect(htmlToMarkdown('<table><tbody hidden><tr><td>OLD<tfoot><tr><td>Total</table>')).toBe('| Total |\n| --- |')
+  })
+
+  test('omitted option and optgroup end tags keep visible choices after hidden ones', () => {
+    const select = '<select><option value="" hidden>Choose<option>09:00<option>10:00</select>'
+    expect(htmlToMarkdown(select)).toBe('09:0010:00')
+    expect(htmlToMarkdown(select.replace(' hidden', ''))).toBe('Choose09:0010:00')
+    expect(htmlToMarkdown('<datalist><option hidden>OLD<option>LIVE</datalist>')).toBe('LIVE')
+    expect(htmlToMarkdown('<select><option hidden>OLD<optgroup label="A"><option>LIVE</select>')).toBe('LIVE')
+    const groups =
+      '<select><optgroup label="A" hidden><option>OLD<option>STILL OLD<optgroup label="B"><option>LIVE</select>'
+    expect(htmlToMarkdown(groups)).toBe('LIVE')
+    expect(htmlToMarkdown(groups.replace(' hidden', ''))).toBe('OLDSTILL OLDLIVE')
+  })
+
   test('preserves headings, ordered lists, fenced code, tables, and definitions', () => {
     const markdown = htmlToMarkdown(`<head><title>Hidden</title></head>
 <h1>Guide</h1>
