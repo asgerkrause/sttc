@@ -305,6 +305,12 @@ function siteFactLines(site: SiteConfig): string[] {
   return lines
 }
 
+export function llmsHeading(site: SiteConfig, route: RouteRecord) {
+  return ['---', '', `# ${route.title}`, '', `URL: ${absoluteUrl(site.url, publicPathFromSlug(route.slug))}`, ''].join(
+    '\n',
+  )
+}
+
 async function writeLlmsTxt(
   distDir: string,
   site: SiteConfig,
@@ -351,7 +357,7 @@ async function writeLlmsTxt(
 
   const full = [...lines]
   for (const route of routes) {
-    full.push('---', '', `# ${route.title}`, '', `URL: ${absoluteUrl(site.url, publicPathFromSlug(route.slug))}`, '')
+    full.push(llmsHeading(site, route))
     full.push(markdownBySlug.get(route.slug) ?? htmlToMarkdown(route.renderedHtml ?? ''), '')
   }
   await writeFile(join(distDir, 'llms-full.txt'), full.join('\n'))

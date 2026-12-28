@@ -69,7 +69,8 @@ import { runChecks, failOnReport } from './check'
 import { routeSchemaExtras, writeDiscovery, type RouteRecord } from './discovery'
 import type { ComposeInstance } from './compose'
 import { writeComponentsReadme } from './docs'
-import { discoverSourceRoutes } from './source-files'
+import { identity, outputStamp, publishText, pageMarkup, stageText, type Snapshot } from './incremental'
+import { buildYear, discoverSourceRoutes } from './source-files'
 import { RouteGraph } from './route-graph'
 import { publicPathFromSlug } from '../runtime/lib/paths.js'
 import {
@@ -272,12 +273,12 @@ function writeStaticRoutes(
   extrasBySlug: Map<string, JsonLdNode[]>,
   site: SiteConfig,
   staticRoutes?: RouteGraph,
-) {
-  const titlesBySlug = Object.fromEntries(
+  titlesBySlug = Object.fromEntries(
     records
       .filter((record) => isPublicRoute(record) && record.slug !== '404')
       .map((record) => [record.slug, record.title]),
-  )
+  ),
+) {
   const shell = splitShell(shellHtml)
   // Synchronous, as in writeDiscovery.
   for (const record of records) {
@@ -295,6 +296,7 @@ function writeStaticRoutes(
     // Hosts serve a root 404.html for unmatched paths (Vercel, Netlify, static file servers).
     if (record.slug === '404') writeFileSync(join(distDir, '404.html'), html)
   }
+  return titlesBySlug
 }
 
 export type BuildOptions = BuildContextOptions & {
@@ -400,7 +402,12 @@ export async function build(options: BuildOptions = {}): Promise<BuildResult> {
 
 const superseded = Symbol('superseded dev build')
 
-async function checkedBuild(options: BuildOptions, current?: () => Promise<boolean>): Promise<BuildResult> {
+type Edit = { source: string; snapshot: Snapshot }
+async function checkedBuild(
+  options: BuildOptions,
+  current?: () => Promise<boolean>,
+  edit?: Edit,
+): Promise<BuildResult> {
   const context = options.context ?? createBuildContext(options)
   const logger = options.logger ?? console
   const totalStarted = performance.now()
@@ -414,27 +421,61 @@ async function checkedBuild(options: BuildOptions, current?: () => Promise<boole
 
   try {
     await rm(stageDir, { recursive: true, force: true })
-    await seedBuildCache(context.distDir, stageDir, context.rootDir)
-    const linkSources = new Map<string, BuildErrorFrame | null>()
-    result = await buildInto(stageContext, logger, linkSources)
-    result.timings.lock = lockMs
-    // A dev request can arrive during validation. Never serve a build that may still fail checks.
+    const capture =
+      process.send &&
+      (current || process.argv.includes('--dev-snapshot')) &&
+      process.env.SNZ_DEV === '1' &&
+      !context.flags.launch &&
+      !context.flags.allowBrokenLinks
+    let snapshot: Snapshot | undefined
+    function remember(state: Snapshot) {
+      snapshot = state
+    }
+    let changed: Awaited<ReturnType<typeof stageText>>
+    if (capture && current && edit) {
+      snapshot = edit.snapshot
+      changed = await stageText(context, stageDir, edit.source, snapshot, writeStaticRoutes).catch(() => undefined)
+      if (!changed) {
+        snapshot = undefined
+        await rm(stageDir, { recursive: true, force: true })
+      }
+    }
     let t = performance.now()
-    const report = await runChecks({
-      context: stageContext,
-      allowBrokenLinks: context.flags.allowBrokenLinks,
-      launch: context.flags.launch,
-      validatedBuildInputs: true,
-      linkSources,
-    })
-    const publicPath = (message: string) => message.replaceAll(stageDir, () => context.distDir)
-    report.errors = report.errors.map(publicPath)
-    report.warnings = report.warnings.map(publicPath)
+    let report
+    if (changed) {
+      result = { timings: {}, routes: [changed.slug], totalMs: 0 }
+      report = changed.report
+    } else {
+      await seedBuildCache(context.distDir, stageDir, context.rootDir)
+      const linkSources = new Map<string, BuildErrorFrame | null>()
+      result = await buildInto(stageContext, logger, linkSources, undefined, capture ? remember : undefined)
+
+      // A dev request can arrive during validation. Never serve a build that may still fail checks.
+      t = performance.now()
+      report = await runChecks({
+        context: stageContext,
+        allowBrokenLinks: context.flags.allowBrokenLinks,
+        launch: context.flags.launch,
+        validatedBuildInputs: true,
+        linkSources,
+      })
+      const publicPath = (message: string) => message.replaceAll(stageDir, () => context.distDir)
+      report.errors = report.errors.map(publicPath)
+      report.warnings = report.warnings.map(publicPath)
+    }
+    result.timings.lock = lockMs
     await failOnReport(report, logger)
     result.timings.check = Math.round(performance.now() - t)
     t = performance.now()
     if (current && !(await current())) throw superseded
-    backupDir = await publishStagedDist(context, stageDir)
+    if (changed) publishText(context.distDir, stageDir, changed.files)
+    else backupDir = await publishStagedDist(context, stageDir)
+    if (snapshot && process.send) {
+      try {
+        snapshot.output = changed ? changed.stamp(changed.files) : outputStamp(context.distDir)()
+        process.send(JSON.stringify(snapshot))
+      } catch {}
+    }
     result.timings.publish = Math.round(performance.now() - t)
     result.totalMs = Math.round(performance.now() - totalStarted)
     if (process.argv.includes('--profile')) {
@@ -444,10 +485,10 @@ async function checkedBuild(options: BuildOptions, current?: () => Promise<boole
           .join(' · ') + ` · total ${result.totalMs}ms`,
       )
     } else {
-      logger.log(`built ${result.routes.length} routes in ${result.totalMs}ms`)
+      logger.log(`built ${changed ? '1 route' : result.routes.length + ' routes'} in ${result.totalMs}ms`)
     }
     // Delete only on success. A failed restore must leave the backup intact.
-    await rm(backupDir, { recursive: true, force: true }).catch(() => {})
+    if (backupDir) await rm(backupDir, { recursive: true, force: true }).catch(() => {})
     return result
   } catch (err) {
     if (backupDir) await restorePublishedDist(context, backupDir)
@@ -463,6 +504,7 @@ async function buildInto(
   logger: BuildLogger,
   linkSources: Map<string, BuildErrorFrame | null>,
   encodePlan?: Record<string, ImageEncodeOptions>,
+  capture?: (snapshot: Snapshot) => void,
 ): Promise<BuildResult> {
   assertImageApi()
 
@@ -577,8 +619,12 @@ async function buildInto(
   }))
   for (const owner of staticOwners) routeGraph.register(owner)
 
+  const structures = new Map<string, string>()
   const routeScripts = await mapConcurrent(sourceRoutes, IO_CONCURRENCY, async (route, index) => {
-    const routeRaw = markLines(readFileSync(route.sourcePath, 'utf8'), 'links')
+    const source = readFileSync(route.sourcePath, 'utf8')
+    const structure = capture && pageMarkup(source)
+    if (structure) structures.set(route.slug, structure)
+    const routeRaw = markLines(source, 'links')
     const { html: routeHtml, data: routeData } = await extractTemplateData(routeRaw, {
       file: route.sourceRel,
       projectRoot: context.rootDir,
@@ -646,7 +692,7 @@ async function buildInto(
       await pruneStaleImages(imagesDist, join(imageCacheRoot, 'images'), right)
     }
     linkSources.clear()
-    const result = await buildInto(context, logger, linkSources, imageOptions)
+    const result = await buildInto(context, logger, linkSources, imageOptions, capture)
     result.timings['image-plan'] = Math.round(performance.now() - t0 - result.totalMs)
     return result
   }
@@ -713,7 +759,7 @@ async function buildInto(
     routerJsFile === null
       ? staticMarkup(composedShell, 'src/shell.html', true)
       : withHashedScripts(composedShell, appJsFile, routerJsFile, emptyApp)
-  writeStaticRoutes(
+  const titles = writeStaticRoutes(
     context.distDir,
     shellWithApp,
     routeRecords,
@@ -721,6 +767,22 @@ async function buildInto(
     site,
     noRuntime ? routeGraph : undefined,
   )
+  if (capture) {
+    const pages: Record<string, string> = Object.create(null)
+    for (const record of routeRecords) {
+      const structure = structures.get(record.slug)
+      if (structure && Object.hasOwn(titles, record.slug)) pages[record.slug] = identity(structure, record)
+    }
+    capture({
+      shell: shellWithApp,
+      scripts: scriptBlocks,
+      images: imageMeta,
+      titles,
+      pages,
+      year: buildYear(),
+      output: '',
+    })
+  }
   tick('static-output', t)
 
   const total = Math.round(performance.now() - t0)
@@ -776,7 +838,7 @@ pre { background: var(--error-card); padding: 1em; border-radius: 4px; overflow-
   } catch {}
 }
 
-export async function runBuildCli(command: 'build' | 'check' = 'build', current?: () => Promise<boolean>) {
+export async function runBuildCli(command: 'build' | 'check' = 'build', current?: () => Promise<boolean>, edit?: Edit) {
   const json = process.argv.includes('--json')
   const warnings: string[] = []
   const logger: BuildLogger = json
@@ -789,7 +851,7 @@ export async function runBuildCli(command: 'build' | 'check' = 'build', current?
     : console
   const context = createBuildContext()
   try {
-    const result = await checkedBuild({ context, logger }, current)
+    const result = await checkedBuild({ context, logger }, current, edit)
     // Clear any previous error banner
     try {
       await rm(join(context.distDir, '__build-error.html'), { force: true })
