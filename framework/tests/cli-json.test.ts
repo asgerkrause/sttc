@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from 'bun:test'
 import { existsSync } from 'fs'
-import { mkdir, mkdtemp, rm, writeFile } from 'fs/promises'
+import { mkdir, mkdtemp, readdir, rm, writeFile } from 'fs/promises'
 import { tmpdir } from 'os'
 import { join } from 'path'
 
@@ -289,4 +289,31 @@ test('build runs in the CLI process and releases the project lock after failure 
   expect(retry.profile).toEqual({ timings: expect.any(Object), totalMs: expect.any(Number) })
   expect(existsSync(join(dir, 'dist/index.html'))).toBe(true)
   expect(existsSync(join(dir, 'dist/__build-error.html'))).toBe(false)
+})
+
+test('build and check inline the same public values after Bun reloads environment files', async () => {
+  const dir = await fixture()
+  await writeFile(join(dir, 'src/app.ts'), 'console.log("L=" + process.env.PUBLIC_L)')
+  const bundle = async (command: string, ...options: string[]) => {
+    const proc = Bun.spawnSync([process.execPath, ...options, cli, command, '--json'], {
+      cwd: dir,
+      env: { PATH: process.env.PATH },
+    })
+    expect(consume(proc.stdout.toString(), proc.exitCode).outcome).toBe('success')
+    const js = join(dir, 'dist/assets/js')
+    const app = (await readdir(js)).find((name) => name.startsWith('app.'))
+    if (!app) throw new Error('Missing app bundle')
+    return Bun.file(join(js, app)).text()
+  }
+  await writeFile(join(dir, '.env'), 'NODE_ENV=production\nPUBLIC_K=base\n')
+  await writeFile(join(dir, '.env.production'), 'PUBLIC_L=prod\n')
+  const production = await bundle('build')
+  expect(production).toContain('"L=prod"')
+  expect(production).toBe(await bundle('check'))
+
+  await rm(join(dir, '.env'))
+  await writeFile(join(dir, '.env.development'), 'PUBLIC_L=dev\n')
+  const development = await bundle('build', '--no-env-file')
+  expect(development).toContain('"L=dev"')
+  expect(development).toBe(await bundle('check', '--no-env-file'))
 })
