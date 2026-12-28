@@ -19,14 +19,26 @@ export function createAgent({ allow } = {}) {
 
   function disclosures() {
     const entries = []
-    for (const button of document.querySelectorAll(controls)) {
+    // showModal() makes the rest of the document inert without an inert attribute.
+    const modals = document.querySelectorAll('dialog:modal')
+    if (modals.length > 1) return []
+    const scope = modals[0] ?? document
+    for (const button of scope.querySelectorAll(controls)) {
+      if (!(button instanceof HTMLButtonElement)) continue
       const name = publicName(button)
       const id = button.getAttribute('aria-controls')
       const state = button.getAttribute('aria-expanded')
       if (!name || !id || /\s/.test(id) || (state !== 'true' && state !== 'false')) continue
       const targets = document.querySelectorAll(`[id="${CSS.escape(id)}"]`)
       const panel = targets[0]
-      if (targets.length !== 1 || panel.contains(button) || button.contains(panel) || panel.closest(excluded)) continue
+      if (
+        targets.length !== 1 ||
+        !scope.contains(panel) ||
+        panel.contains(button) ||
+        button.contains(panel) ||
+        panel.closest(excluded)
+      )
+        continue
       const open = state === 'true'
       let identity = identities.get(button)
       if (
@@ -96,8 +108,10 @@ export function createAgent({ allow } = {}) {
     }
     const event = new CustomEvent('snz:before-disclosure', { detail, bubbles: true, cancelable: true })
     if (!match.button.dispatchEvent(event) || !resolve()) return false
+    const restoreFocus = !open && match.panel.contains(document.activeElement)
     identities.delete(match.button)
     match.button.setAttribute('aria-expanded', String(open))
+    if (restoreFocus) match.button.focus()
     return true
   }
 

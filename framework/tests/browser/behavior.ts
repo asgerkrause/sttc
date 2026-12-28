@@ -208,6 +208,71 @@ async function agentDisclosure(page: Page, url: string) {
     return { denied, opened, stale, closed }
   })
   assert.deepEqual(decisions, { denied: false, opened: true, stale: false, closed: true })
+  const focus = await page.evaluate(async () => {
+    const button = document.querySelector('header button')
+    const link = document.querySelector('#menu a')
+    const other = document.querySelector('article button')
+    if (!(button instanceof HTMLButtonElement && link instanceof HTMLElement && other instanceof HTMLElement))
+      throw new Error('Missing focus targets')
+    const agent = window.createAgent({ allow: () => true })
+    const [{ ref }] = agent.snapshot()
+    button.click()
+    button.click()
+    const reversed = agent.snapshot()[0].ref === ref
+    button.click()
+    const stale = await agent.act({ ref, action: 'close' })
+    link.focus()
+    const close = () => agent.act({ ref: agent.snapshot()[0].ref, action: 'close' })
+    await close()
+    const restored = document.activeElement === button
+    button.click()
+    other.focus()
+    await close()
+    return { reversed, stale, restored, untouched: document.activeElement === other }
+  })
+  const modal = await page.evaluate(async () => {
+    const dialog = document.createElement('dialog')
+    document.body.append(dialog)
+    const button = document.querySelector('header button')
+    const nav = document.getElementById('menu')
+    if (!button || !nav) throw new Error('Missing disclosure')
+    const attempts = []
+    for (const phase of ['before', 'allow', 'event']) {
+      const agent = window.createAgent({
+        allow: () => {
+          if (phase === 'allow') dialog.showModal()
+          return true
+        },
+      })
+      const [{ ref }] = agent.snapshot()
+      if (phase === 'before') dialog.showModal()
+      if (phase === 'event') button.addEventListener('snz:before-disclosure', () => dialog.showModal(), { once: true })
+      attempts.push(await agent.act({ ref, action: 'open' }), agent.snapshot().length > 0)
+      dialog.close()
+      button.setAttribute('aria-expanded', 'false')
+    }
+    const agent = window.createAgent()
+    dialog.append(button)
+    button.setAttribute('aria-expanded', 'true')
+    dialog.showModal()
+    const outside = agent.snapshot()
+    dialog.append(nav)
+    const inside = agent.query('Menu')[0].links
+    const second = document.createElement('dialog')
+    document.body.append(second)
+    second.showModal()
+    const stacked = agent.snapshot()
+    second.close()
+    dialog.close()
+    return { attempts, outside, inside, stacked }
+  })
+  assert.deepEqual(
+    { focus, modal },
+    {
+      focus: { reversed: true, stale: false, restored: true, untouched: true },
+      modal: { attempts: Array(6).fill(false), outside: [], inside: ['Docs'], stacked: [] },
+    },
+  )
 }
 
 async function disclosureFocus(page: Page) {
