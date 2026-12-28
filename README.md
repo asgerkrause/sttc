@@ -19,6 +19,8 @@ bun run dev
 
 `create` copies the starter into a new or empty directory and refuses to write into a non-empty one. `bun run dev` builds the site, serves `dist/` on `http://127.0.0.1:3000` by default, and reloads the tab after each rebuild.
 
+Try the [story and signup example](./framework/docs/framework/marketing-recipe.md) to edit one title across two pages and test a failed signup, retry and conversion. After `bun install`, open `node_modules/@byak/sttc/framework/docs/framework/marketing-recipe.md` in the created site.
+
 For a marketing site, follow the [brief and launch walkthrough](templates/default/.agents/skills/snz-marketing/SKILL.md). People and agents use the same source and commands. In an installed site, `bun run new --help` shows examples without changing files. After an upgrade, `bun run skills sync --check` reports pending updates. Run `bun run skills sync` to apply them. A local edit stops the sync before it writes anything.
 
 ## Features
@@ -118,6 +120,7 @@ bun install
 bun run framework:verify
 bun run browser:install
 bun run test:browser --seeds
+bun framework/tests/browser/marketing-recipe.ts
 ```
 
 `framework:verify` typechecks, runs `check`, runs the framework tests, and exercises fresh creation and a customized historical consumer with the packed package. Browser behavior and seeded regression checks run separately through `test:browser`; CI runs both gates. Browser tooling is development-only. CI runs these gates on Bun 1.4.4 and 1.5.0.
