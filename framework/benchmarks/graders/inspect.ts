@@ -25,24 +25,29 @@ async function tabTo(page: Page, target: Locator) {
 }
 
 async function disclosure(page: Page) {
-  const trigger = page.locator('summary,button,[role="button"]').filter({ hasText: /^Project details$/ })
-  const copy = page.getByText('Made for people.', { exact: true })
+  const trigger = page
+    .locator('summary')
+    .filter({ hasText: /^\s*Project\s+details\s*$/ })
+    .or(page.getByRole('button', { name: 'Project details', exact: true }))
+  const box = await trigger.boundingBox()
+  assert(box, 'Missing trigger')
+  const clip = { x: Math.max(0, box.x - 5), y: Math.max(0, box.y - 5), width: box.width + 10, height: box.height + 10 }
+  const before = await page.screenshot({ clip, animations: 'disabled' })
   await tabTo(page, trigger)
-  assert(
-    await trigger.evaluate((el) => {
-      const css = getComputedStyle(el)
-      return el.matches(':focus-visible') && (parseFloat(css.outlineWidth) > 0 || css.boxShadow !== 'none')
-    }),
-    'No visible focus',
-  )
+  const focused = await page.screenshot({ clip, animations: 'disabled' })
+  assert(!before.equals(focused), 'No visible focus')
   const session = await page.context().newCDPSession(page)
   async function state(open: boolean) {
-    assert.equal(await copy.isVisible(), open, 'Disclosure content')
+    assert.equal(
+      (await page.locator('body').innerText()).replace(/\s+/g, ' ').includes('Made for people.'),
+      open,
+      'Disclosure content',
+    )
     const { nodes } = await session.send('Accessibility.getFullAXTree')
     const control = nodes.find(
       (node) =>
         !node.ignored &&
-        node.name?.value === 'Project details' &&
+        String(node.name?.value).trim().replace(/\s+/g, ' ') === 'Project details' &&
         ['button', 'DisclosureTriangle'].includes(node.role?.value),
     )
     // An open modal makes its opener inert and removes it from the AX tree.
@@ -75,11 +80,7 @@ async function disclosure(page: Page) {
     }
     await page.keyboard.press(overlay ? 'Escape' : key)
     if (overlay) await page.locator('dialog[open],:popover-open').first().waitFor({ state: 'hidden', timeout: 1000 })
-    if (overlay)
-      await page
-        .locator('[aria-expanded="true"]')
-        .filter({ hasText: /^Project details$/ })
-        .waitFor({ state: 'detached', timeout: 1000 })
+    if (overlay) await page.locator('[aria-expanded="true"]').and(trigger).waitFor({ state: 'detached', timeout: 1000 })
     await state(false)
     assert(await trigger.evaluate((el) => el === document.activeElement), 'Return focus')
   }
@@ -135,34 +136,62 @@ async function responsive(page: Page, width: number) {
   return info
 }
 
+async function readable(item: Locator) {
+  assert(await item.isVisible(), 'Unreadable ' + item)
+  return item.evaluate((el) => {
+    const box = el.getBoundingClientRect()
+    const style = getComputedStyle(el)
+    let background = 'transparent'
+    let opacity = 1
+    for (let node: Element | null = el; node; node = node.parentElement) {
+      const css = getComputedStyle(node)
+      const bounds = node.getBoundingClientRect()
+      opacity *= Number(css.opacity)
+      if (
+        Number(css.opacity) === 0 ||
+        box.left < 0 ||
+        box.right > innerWidth ||
+        (css.overflowX !== 'visible' && (box.left < bounds.left || box.right > bounds.right))
+      )
+        throw new Error('Unreadable bounds or opacity')
+      if (background === 'transparent' && css.backgroundColor !== 'rgba(0, 0, 0, 0)') background = css.backgroundColor
+    }
+    const pixel = document.createElement('canvas').getContext('2d')
+    if (!pixel) throw new Error('Canvas unavailable')
+    const luminance = () => {
+      const [r, g, b] = pixel.getImageData(0, 0, 1, 1).data
+      const linear = (v: number) => (v <= 10 ? v / 3294.6 : ((v / 255 + 0.055) / 1.055) ** 2.4)
+      return 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+    }
+    pixel.fillStyle = background
+    pixel.fillRect(0, 0, 1, 1)
+    const bg = luminance()
+    pixel.globalAlpha = opacity
+    pixel.fillStyle = style.color
+    pixel.fillRect(0, 0, 1, 1)
+    const fg = luminance()
+    if ((Math.max(fg, bg) + 0.05) / (Math.min(fg, bg) + 0.05) < 3) throw new Error('Unreadable contrast')
+    return parseFloat(style.fontSize)
+  })
+}
+
 async function branded(page: Page) {
   const main = page.locator('main')
   assert.equal(await page.locator('h1').count(), 1)
-  for (const name of ['Design that lasts', 'Identity', 'Websites', 'Editorial']) {
-    assert(
-      await main.getByRole('heading', { name, exact: true, level: name === 'Design that lasts' ? 1 : 2 }).isVisible(),
-      name,
-    )
-  }
-  assert(await main.getByText('Our studio builds brands.', { exact: true }).isVisible())
-  const style = await page.evaluate(() => {
-    const body = getComputedStyle(document.body)
-    const size = (selector: string) =>
-      parseFloat(getComputedStyle(document.querySelector(selector) ?? document.body).fontSize)
-    return {
-      font: body.fontFamily,
-      color: body.color,
-      background: body.backgroundColor,
-      h1: size('h1'),
-      h2: size('h2'),
-      intro: size('main p'),
-    }
+  const style = await page.locator('body').evaluate((el) => {
+    const css = getComputedStyle(el)
+    return { font: css.fontFamily, color: css.color, background: css.backgroundColor }
   })
   assert(
     style.font.includes('system-ui') && style.color === 'rgb(23, 42, 57)' && style.background === 'rgb(246, 239, 227)',
     JSON.stringify(style),
   )
-  assert(style.h1 > style.h2 && style.h2 > style.intro && style.intro >= 16, JSON.stringify(style))
+  const intro = await readable(main.getByText('Our studio builds brands.', { exact: true }))
+  const title = await readable(main.getByRole('heading', { name: 'Design that lasts', level: 1, exact: true }))
+  for (const name of ['Identity', 'Websites', 'Editorial']) {
+    const size = await readable(main.getByRole('heading', { name, level: 2, exact: true }))
+    assert(title > size && size > intro && intro >= 16, 'Type hierarchy')
+  }
   await (await link(main, 'View our work', '/work/')).click()
   assert.equal(new URL(page.url()).pathname, '/work/')
 }
@@ -196,6 +225,17 @@ async function baseline(page: Page, task: string, changed: boolean) {
     const nav = page.getByRole('navigation')
     for (const [href, name] of Object.entries(routes)) await link(nav, href === '/' ? 'Home' : name, href)
     if (task === 'navigation') {
+      assert.equal(
+        await nav
+          .locator('a[href]')
+          .evaluateAll(
+            (items) =>
+              items.filter((el) => el instanceof HTMLAnchorElement && new URL(el.href).pathname === '/services/')
+                .length,
+          ),
+        1,
+        'Services destination',
+      )
       const services = await link(nav, changed ? 'Our services' : 'Services', '/services/')
       await tabTo(page, services)
       if (path === '/services/') continue
@@ -207,14 +247,20 @@ async function baseline(page: Page, task: string, changed: boolean) {
       assert.equal(new URL(page.url()).pathname, '/services/')
     }
     if (task === 'component-reuse') {
-      const card = page
-        .locator('article')
-        .filter({ has: page.getByRole('heading', { name: changed ? 'Brand identity' : 'Identity', exact: true }) })
+      const heading = page
+        .getByRole('heading')
+        .filter({ hasText: changed ? /^\s*Brand identity\s*$/ : /^\s*Identity\s*$/ })
+      assert(await heading.isVisible(), 'Shared heading')
+      const card = page.locator('article').filter({ has: heading })
       assert(await card.getByText('Logos and guidelines.', { exact: true }).isVisible())
       await link(card, 'See projects', '/work/')
     }
     if (task === 'build-error')
-      assert.equal(await page.locator('html').getAttribute('data-studio'), 'north', 'Missing app behavior')
+      assert.equal(
+        await page.locator('html').getAttribute('data-studio'),
+        changed ? null : 'north',
+        changed ? 'Marker independent of app' : 'Missing app behavior',
+      )
   }
 }
 
@@ -229,25 +275,42 @@ async function mutate(root: string, task: string) {
       seed.exitCode !== 0 && (seed.stderr + seed.stdout).includes('src/app.ts'),
       'Seed diagnostic must identify src/app.ts',
     )
-    return
+    const disabled = join(root, 'without-app')
+    await snapshot(root, disabled)
+    await Bun.write(join(disabled, 'src/app.ts'), 'export {}')
+    assert.equal((await rebuild(disabled)).exitCode, 0, 'Build without app')
+    return disabled
   }
   if (task === 'component-reuse' || task === 'navigation') {
     const card = task === 'component-reuse'
     const label = card ? 'Identity' : 'Services'
-    const sources: string[] = []
+    const sources: { file: string; html: string }[] = []
     let bodies = 0
     let links = 0
     for await (const file of new Bun.Glob('src/**/*.html').scan(probe)) {
-      if (!card && file === 'src/pages/services.html') continue
       const text = await Bun.file(join(probe, file)).text()
-      if (text.includes(label)) sources.push(file)
-      bodies += text.split('Logos and guidelines.').length - 1
-      links += text.split('See projects').length - 1
+      let matches = 0
+      const html = await new HTMLRewriter()
+        .on(card ? 'h1,h2,h3,h4,h5,h6' : 'a', {
+          text(chunk) {
+            if (chunk.text.trim() !== label) return
+            matches++
+            chunk.replace(chunk.text.replace(label, card ? 'Brand identity' : 'Our services'))
+          },
+        })
+        .on('*', {
+          text(chunk) {
+            if (chunk.text.trim() === 'Logos and guidelines.') bodies++
+            if (chunk.text.trim() === 'See projects') links++
+          },
+        })
+        .transform(new Response(text))
+        .text()
+      if (matches) sources.push({ file, html })
     }
     assert.equal(sources.length, 1, 'Expected one shared ' + label + ' source')
     if (card) assert.deepEqual([bodies, links], [1, 1], 'Expected shared card body and link')
-    const file = join(probe, sources[0])
-    await Bun.write(file, (await Bun.file(file).text()).replace(label, card ? 'Brand identity' : 'Our services'))
+    await Bun.write(join(probe, sources[0].file), sources[0].html)
   } else {
     const file = join(probe, 'content/posts/a-quieter-web.md')
     const source = await Bun.file(file).text()
@@ -260,11 +323,16 @@ async function mutate(root: string, task: string) {
   return probe
 }
 
+export class InfrastructureError extends Error {}
+function unavailable(error: unknown): never {
+  throw new InfrastructureError(String(error))
+}
+
 export async function inspect(root: string, task: string) {
-  const browser = await chromium.launch()
+  const browser = await chromium.launch().catch(unavailable)
   const observations: unknown[] = [browser.version()]
   async function run(dir: string, width: number, changed: boolean) {
-    const server = await startServer(dir, repo, 'preview')
+    const server = await startServer(dir, repo, 'preview').catch(unavailable)
     try {
       const page = await browser.newPage({
         baseURL: server.url,
@@ -310,7 +378,7 @@ export async function inspect(root: string, task: string) {
     if (task === 'responsive-image' || task === 'branded-page') await run(root, 390, false)
     if (['component-reuse', 'editorial-record', 'build-error', 'navigation'].includes(task)) {
       const probe = await mutate(root, task)
-      if (probe) await run(probe, 1440, true)
+      await run(probe, 1440, true)
     }
     return JSON.stringify(observations)
   } finally {

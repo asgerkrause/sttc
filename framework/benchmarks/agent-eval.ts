@@ -6,7 +6,7 @@ import { createFixture, validateFixture } from './bench'
 import schema from './agent-results.schema.json'
 import { north } from './graders/fixtures'
 import { repo, snapshot, rebuild } from './graders/build'
-import { inspect } from './graders/inspect'
+import { inspect, InfrastructureError } from './graders/inspect'
 
 const scratch = join(repo, '.snz/benchmarks/agent-tasks')
 
@@ -97,11 +97,13 @@ export async function gradeTask(root: string, task: string, allowBrokenLinks = f
   const checks: Awaited<ReturnType<typeof inspectRepair>> = [
     { name: 'build', status: exitCode === 0 ? 'pass' : 'fail', evidence },
   ]
+  let unavailable = false
   if (task === 'broken-link') checks.push(...(await inspectRepair(evidenceDir)))
   else if (exitCode === 0) {
     try {
       checks.push({ name: task, status: 'pass', evidence: await inspect(evidenceDir, task) })
     } catch (error) {
+      unavailable = error instanceof InfrastructureError
       checks.push({ name: task, status: 'fail', evidence: String(error) })
     }
   }
@@ -139,7 +141,11 @@ export async function gradeTask(root: string, task: string, allowBrokenLinks = f
       budgetToolCalls: null,
       spendLimit: null,
     },
-    outcome: checks.every((check) => check.status === 'pass') ? 'pass' : 'fail',
+    outcome: unavailable
+      ? 'infrastructure-invalid'
+      : checks.every((check) => check.status === 'pass')
+        ? 'pass'
+        : 'fail',
     checks,
     interventions: {
       rescues: 0,

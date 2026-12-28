@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test'
 import { join } from 'node:path'
 import { gradeRepair, inspectRepair, prepareRepair, prepareTask, gradeTask } from '../benchmarks/agent-eval'
+import { inspect, InfrastructureError } from '../benchmarks/graders/inspect'
 import schema from '../benchmarks/agent-results.schema.json'
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -226,4 +227,116 @@ test.skipIf(Bun.env.STTC_AGENT_BROWSER !== '1')(
     expect(good.result.outcome, JSON.stringify(good.result.checks)).toBe('pass')
   },
   60_000,
+)
+
+const browserTest = test.skipIf(Bun.env.STTC_AGENT_BROWSER !== '1')
+async function checkFixture(root: string, task: string, reason?: string) {
+  const { result } = await gradeTask(root, task)
+  expect(result.checks[0].status).toBe('pass')
+  expect(result.outcome, JSON.stringify(result.checks)).toBe(reason ? 'fail' : 'pass')
+  if (reason) expect(result.checks.at(-1)?.evidence).toContain(reason)
+}
+
+browserTest(
+  'shared card ignores comments and attributes',
+  async () => {
+    const root = await prepareTask('component-reuse')
+    await Bun.write(
+      join(root, 'src/components/Service.html'),
+      '<!-- @desc Identity card. -->\n' +
+        card.replace('<article>', '<article aria-label="Identity">') +
+        '<!-- See projects -->',
+    )
+    for (const name of ['index', 'work', 'about']) {
+      const path = join(root, 'src/pages/' + name + '.html')
+      await Bun.write(path, (await Bun.file(path).text()) + '<Service />')
+    }
+    await checkFixture(root, 'component-reuse')
+  },
+  30_000,
+)
+
+for (const duplicate of [true, false])
+  browserTest(
+    'navigation duplicate destination ' + duplicate,
+    async () => {
+      const root = await prepareTask('navigation')
+      const path = join(root, 'src/shell.html')
+      const extra = duplicate ? '<a href="/services/">Service list</a>' : '<!-- Services -->'
+      await Bun.write(
+        path,
+        (await Bun.file(path).text()).replace('</nav>', extra + '<a href="/services/">Services</a></nav>'),
+      )
+      await checkFixture(root, 'navigation', duplicate ? 'Services destination' : undefined)
+    },
+    30_000,
+  )
+
+for (const css of ['outline:none', 'outline:3px solid transparent', ''])
+  browserTest(
+    'disclosure focus ' + (css || 'with nested summary and bare text'),
+    async () => {
+      const root = await prepareTask('accessible-disclosure')
+      const home = join(root, 'src/pages/index.html')
+      await Bun.write(
+        home,
+        (await Bun.file(home).text()) +
+          (css ? details : '<details><summary> <span>Project details</span> </summary>Made for people.</details>'),
+      )
+      if (css) await Bun.write(join(root, 'src/styles.css'), 'summary:focus-visible{' + css + '}')
+      await checkFixture(root, 'accessible-disclosure', css ? 'No visible focus' : undefined)
+    },
+    30_000,
+  )
+
+browserTest(
+  'hardcoded marker cannot replace the app',
+  async () => {
+    const root = await prepareTask('build-error')
+    await Bun.write(join(root, 'src/app.ts'), '')
+    const shell = join(root, 'src/shell.html')
+    await Bun.write(shell, (await Bun.file(shell).text()).replace('<html ', '<html data-studio="north" '))
+    await checkFixture(root, 'build-error', 'independent of app')
+  },
+  30_000,
+)
+
+for (const css of [
+  'main{overflow:hidden}h1{width:900px}',
+  'h2{opacity:0}',
+  'h2{color:rgb(0 0 0 / 1%)}',
+  'h1{color:#f6efe3}',
+  '',
+])
+  browserTest(
+    'branded copy ' + (css || 'with eyebrow before intro'),
+    async () => {
+      const root = await prepareTask('branded-page')
+      await Bun.write(
+        join(root, 'src/pages/services.html'),
+        (css ? '' : '<p style="font-size:12px">Studio</p>') + services + '<style>' + css + '</style>',
+      )
+      await checkFixture(root, 'branded-page', css ? 'Unreadable' : undefined)
+    },
+    30_000,
+  )
+
+test('missing Chromium is infrastructure-invalid and exits nonzero', async () => {
+  const root = await prepareTask('navigation')
+  const proc = Bun.spawnSync(
+    [process.execPath, join(import.meta.dir, '../benchmarks/agent-eval.ts'), 'grade', root, 'navigation'],
+    { env: { ...Bun.env, PLAYWRIGHT_BROWSERS_PATH: join(root, 'missing') } },
+  )
+  expect(proc.exitCode).toBe(1)
+  const result: unknown = await Bun.file(proc.stdout.toString().trim()).json()
+  expect(result).toMatchObject({ outcome: 'infrastructure-invalid' })
+}, 20_000)
+
+browserTest(
+  'preview startup failure is an infrastructure error',
+  async () => {
+    const root = await prepareTask('navigation')
+    await expect(inspect(root, 'navigation')).rejects.toBeInstanceOf(InfrastructureError)
+  },
+  20_000,
 )
