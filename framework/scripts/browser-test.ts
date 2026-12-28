@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { chromium } from 'playwright-core'
 import { checkDevReconnect } from '../tests/browser/dev-reconnect'
+import { checkLazy } from '../tests/browser/lazy'
 import { checkSeeds } from '../tests/browser/seeds'
 import { cases } from '../tests/browser/behavior'
 import { createFixture, startServer } from '../tests/browser/fixture'
@@ -24,6 +25,8 @@ try {
           console.error(`FAIL ${name}`, error)
         }
       }
+      await checkLazy(browser)
+      console.log('PASS lazy module loads once on first activation and stays out of the cold page')
       if (process.argv.includes('--seeds')) await checkSeeds(browser, preview.url, fixture.root)
       const saveMs = await checkDevReconnect(browser, fixture.root, fixture.repo)
       console.log('PASS stale dev error page reloads after repair')
