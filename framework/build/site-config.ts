@@ -23,6 +23,7 @@ const SITE_KEYS = [
   'image',
   'ogImage',
   'scroll',
+  'runtime',
   'organization',
   'brand',
   'product',
@@ -381,7 +382,9 @@ function decodeUrl(raw: string, value: string) {
   )
 }
 
-export function parseSiteConfig(raw: string, file = 'src/site.json'): SiteConfig {
+type BuildSiteConfig = SiteConfig & { runtime?: 'none' }
+
+export function parseSiteConfig(raw: string, file = 'src/site.json'): BuildSiteConfig {
   let parsed: Json
   try {
     parsed = JSON.parse(raw)
@@ -398,7 +401,7 @@ export function parseSiteConfig(raw: string, file = 'src/site.json'): SiteConfig
   const name = requiredString(raw, parsed, 'name')
   const url = requiredString(raw, parsed, 'url')
   const description = requiredString(raw, parsed, 'description')
-  const site: SiteConfig = { name, url, description }
+  const site: BuildSiteConfig = { name, url, description }
   for (const key of ['locale', 'twitter', 'image', 'ogImage'] as const)
     setDefined(site, key, optionalString(raw, parsed, key))
   const scroll = parsed.scroll
@@ -410,6 +413,13 @@ export function parseSiteConfig(raw: string, file = 'src/site.json'): SiteConfig
       'site.json "scroll" must be "lenis" or "native"',
       'Use "lenis" for smooth scrolling or "native" to exclude Lenis from the build.',
     )
+  }
+  if (parsed.runtime !== undefined) {
+    if (parsed.runtime !== 'none')
+      fail(raw, 'runtime', 'site.json "runtime" must be "none" when set', 'Omit "runtime" to keep window.snz.')
+    if (scroll !== 'native')
+      fail(raw, 'runtime', '"runtime": "none" requires native scrolling', 'Set "scroll": "native" or remove "runtime".')
+    site.runtime = parsed.runtime
   }
   site.url = decodeUrl(raw, url)
 

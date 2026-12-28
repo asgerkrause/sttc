@@ -1,7 +1,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'fs'
 import { mkdir, readFile, rename, rm, stat, writeFile } from 'fs/promises'
 import { join } from 'path'
-import { createComposer } from './compose'
+import { createComposer, runtimeRequired, staticMarkup } from './compose'
 import { prepareComponents } from './components'
 import {
   bundleComponentCss,
@@ -576,7 +576,7 @@ async function buildInto(
       data: { site, ...routeData },
       index,
     })
-    return routeScriptBlocks(route.slug, scripts)
+    return routeScriptBlocks(route.slug, scripts, route.sourceRel)
   })
   scriptBlocks.push(...routeScripts.flat())
 
@@ -678,17 +678,28 @@ async function buildInto(
 
   t = performance.now()
   const jsDir = join(context.distDir, 'assets', 'js')
-  const appJsFile = await writeAppJs(await sourceAppFile(context.rootDir), jsDir, scriptBlocks)
-  const routerJsFile = await writeRouterJs(sourceRouterFile(), jsDir)
+  const app = await sourceAppFile(context.rootDir)
+  const noRuntime = site.runtime === 'none'
+  if (noRuntime && scriptBlocks.length) runtimeRequired(scriptBlocks[0].file ?? app, scriptBlocks[0].label + ' script')
+  const appJsFile = await writeAppJs(app, jsDir, scriptBlocks)
+  const appPath = join(jsDir, appJsFile)
+  const emptyApp = Bun.file(appPath).size === 0
+  if (noRuntime) {
+    if (!emptyApp) runtimeRequired(app, 'a nonempty app bundle')
+    await rm(appPath)
+  }
+  const routerJsFile = noRuntime ? null : await writeRouterJs(sourceRouterFile(), jsDir)
   tick('app', t)
 
   t = performance.now()
-  const shellWithApp = withHashedScripts(
-    composedShell,
-    appJsFile,
-    routerJsFile,
-    Bun.file(join(jsDir, appJsFile)).size === 0,
-  )
+  const shellWithApp =
+    routerJsFile === null
+      ? staticMarkup(composedShell, 'src/shell.html', true)
+      : withHashedScripts(composedShell, appJsFile, routerJsFile, emptyApp)
+  if (noRuntime) {
+    for (const record of routeRecords)
+      staticMarkup(record.renderedHtml ?? '', routeGraph.get(record.slug)?.source ?? record.slug)
+  }
   writeStaticRoutes(context.distDir, shellWithApp, routeRecords, schemaExtrasBySlug, site)
   tick('static-output', t)
 
