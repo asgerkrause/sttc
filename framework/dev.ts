@@ -34,14 +34,62 @@ function broadcast(event: string, data: unknown = {}) {
   }
 }
 
-async function runBuild() {
-  const proc = spawn(['bun', join(packageRoot, 'build', 'index.ts')], {
+function pageEdit(files: Map<string, string>) {
+  if (files.size !== builtFrom.size) return false
+  for (const [file, stamp] of files) {
+    if (builtFrom.get(file) === stamp) continue
+    if (!builtFrom.has(file) || !file.startsWith(join(src, 'pages') + sep) || !file.endsWith('.html')) return false
+  }
+  return true
+}
+
+// A fresh child owns the lock. Only page edits may stage during the editor's save window.
+function preparePage() {
+  const ready = Promise.withResolvers<boolean>()
+  const proc = spawn(['bun', import.meta.path, '--stage-page'], {
     cwd: root,
+    stdin: 'pipe',
     stdout: 'inherit',
     stderr: 'inherit',
     env: { ...process.env, SNZ_DEV: '1' },
+    ipc: (message: unknown) => ready.resolve(message === 'ready'),
   })
-  const code = await proc.exited
+  return { proc, ready: Promise.race([ready.promise, proc.exited.then(() => false)]) }
+}
+
+// A prepared process has never built the project. Its first stdin byte starts staging,
+// its second allows publication. EOF cancels either wait, including on server exit.
+let nextPage: ReturnType<typeof preparePage> | undefined
+
+async function runBuild(current?: () => Promise<boolean>) {
+  const pending = nextPage
+  nextPage = undefined
+  let code: number
+  if (current) {
+    const { proc, ready } =
+      pending && pending.proc.exitCode === null && !pending.proc.signalCode ? pending : preparePage()
+    proc.stdin.write('s')
+    await proc.stdin.flush()
+    if (await ready) {
+      if (!(await current())) {
+        proc.stdin.end()
+        await proc.exited
+        return false
+      }
+      proc.stdin.write('p')
+    }
+    proc.stdin.end()
+    code = await proc.exited
+    if (code === 0) nextPage = preparePage()
+  } else {
+    pending?.proc.stdin.end()
+    code = await spawn(['bun', join(packageRoot, 'build', 'index.ts')], {
+      cwd: root,
+      stdout: 'inherit',
+      stderr: 'inherit',
+      env: { ...process.env, SNZ_DEV: '1' },
+    }).exited
+  }
   buildId = crypto.randomUUID()
   if (code !== 0) {
     console.error('Build failed')
@@ -49,6 +97,7 @@ async function runBuild() {
   } else {
     broadcast('reload')
   }
+  return true
 }
 
 /** The source files as they were just before the last build started. */
@@ -57,9 +106,10 @@ let checkTimer: ReturnType<typeof setTimeout> | undefined
 let previousIdleScanMs = 0
 let retryAt = Infinity
 let nextCheck = 0
+let settleAt = 0
 
 /** Build when a source file differs from the last build. Watch events only make this run sooner. */
-async function check() {
+async function check(): Promise<void> {
   checking = true
   changedWhileChecking = false
   const started = performance.now()
@@ -67,11 +117,27 @@ async function check() {
   const scanMs = performance.now() - started
   const changed = !Bun.deepEquals(files, builtFrom)
   const build = changed || performance.now() >= retryAt
+  const early = settleAt
+  settleAt = 0
   if (build) {
+    const page = changed && pageEdit(files)
+    // Mixed edits and renames need a normal scan after the editor finishes writing.
+    if (!page && early) {
+      await Bun.sleep(Math.max(0, early - performance.now()))
+      return check()
+    }
     builtFrom = files
     const folders = folderStamps(files, roots)
-    await runBuild()
-    retryAt = Infinity
+    async function current() {
+      const remaining = early - performance.now()
+      if (remaining > 0) await Bun.sleep(remaining)
+      const latest = await scanSources()
+      return Bun.deepEquals(files, latest.files) && Bun.deepEquals(folders, folderStamps(latest.files, latest.roots))
+    }
+
+    // Only the early attempt can be discarded. The normal retry must make progress under continuous saves.
+    const published = await runBuild(page && early ? current : undefined)
+    retryAt = published ? Infinity : 0
     // A folder move needs one prompt retry. Repeated editor temp files also change directory timestamps.
     if (!Bun.deepEquals(folders, folderStamps(files, roots))) retryAt = changed ? 0 : performance.now() + RESCAN_MS
   }
@@ -91,6 +157,11 @@ function scheduleCheck(delay: number) {
 
 function onWatch(_event: string, filename: string | null) {
   if (filename && shouldIgnoreWatch(filename)) return
+  if (!checking && retryAt === Infinity && !settleAt && filename?.endsWith('.html')) {
+    settleAt = performance.now() + DEBOUNCE_MS
+    scheduleCheck(1)
+    return
+  }
   if (checking) changedWhileChecking = true
   // Later events must not keep pushing an already scheduled scan into the future.
   else if (nextCheck > performance.now() + DEBOUNCE_MS) scheduleCheck(DEBOUNCE_MS)
@@ -318,11 +389,12 @@ async function fileStamps(dir: string, recursive: boolean, seen = new Set<string
       if (entry.isDirectory()) {
         return recursive && entry.name !== '.git' && entry.name !== 'node_modules' ? fileStamps(path, true, seen) : []
       }
-      if (shouldIgnoreWatch(entry.name)) return []
+      const environment = dir === root && /^\.env(?:\.(?:development|production|test))?(?:\.local)?$/.test(entry.name)
+      if (!environment && shouldIgnoreWatch(entry.name)) return []
       // `sttc dev > dev.log` in the project root must not rebuild on its own output.
       if (dir === root && /\.(log|out)$/.test(entry.name)) return []
       const file = await stat(path).catch(() => null)
-      if (entry.isSymbolicLink() && file?.isDirectory()) {
+      if (!environment && entry.isSymbolicLink() && file?.isDirectory()) {
         const target = resolveNow(path)
         if (!isSourceFolder(target)) return []
         // A module link can switch between two directories whose files are already tracked.
@@ -454,8 +526,20 @@ async function scanSources() {
   return { files, roots }
 }
 
-await check()
-const server = await startServer()
-ready = true
-// Tools treat the URL as the ready signal, so it follows the watchers and the first build.
-console.log(`http://${server.hostname}:${server.port}`)
+if (process.argv[2] === '--stage-page') {
+  const { runBuildCli } = await import('./build/index')
+  const reader = Bun.stdin.stream().getReader()
+  let permission: Promise<boolean> | undefined
+  async function ask() {
+    if (!process.send) return false
+    process.send('ready')
+    return !(await reader.read()).done
+  }
+  if (!(await reader.read()).done) await runBuildCli('build', () => (permission ??= ask()))
+} else {
+  await check()
+  const server = await startServer()
+  ready = true
+  // Tools treat the URL as the ready signal, so it follows the watchers and the first build.
+  console.log(`http://${server.hostname}:${server.port}`)
+}
