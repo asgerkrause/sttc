@@ -219,6 +219,12 @@ function isBuildOutput(base: string) {
   return base === 'dist' || base.startsWith('dist.__') || base === '__build-error.html' || base === '.snz'
 }
 
+// Pin the shipped starter bytes. Both copies under src/app are editable, even in a template checkout.
+const scrollHashes = new Map([
+  ['/assets/js/scroll.js', '77d09669abc74db03a5cfa6011d644f839d2ddb553767c1377cd6777708e7cb5'],
+  ['/assets/js/vendor/lenis.min.js', '855b818ae3aa0f2eea78af8bbcd44c22ad68c9e5b5a4a75dec7f358418490cd8'],
+])
+
 const HMR_CLIENT = String.raw`
 (() => {
   if (window.__snzHmr) return; window.__snzHmr = true
@@ -241,22 +247,56 @@ const HMR_CLIENT = String.raw`
     if (scripts.length === 1 && scripts[0].dataset.build === build) return doc
   }
 
-  function eligible() {
-    if (!document.documentElement.dataset.snzRoute || document.querySelectorAll('main').length !== 1) return false
-    if (document.querySelector('[data-snz-component], [contenteditable], template, noscript, iframe, base, [is]')) return false
-    for (const element of document.querySelectorAll('*')) {
+  // Check the response that actually loaded, even if dist has since been replaced.
+  function stock(path) {
+    const entries = performance.getEntriesByName(new URL(path, url).href, 'resource')
+    return entries.length === 1 && entries[0].initiatorType === 'script' &&
+      entries[0].serverTiming?.some(metric => metric.name === 'snz-stock')
+  }
+
+  function eligible(doc) {
+    if (!doc.documentElement.dataset.snzRoute || doc.querySelectorAll('main').length !== 1) return false
+    if (doc.querySelector('[data-snz-component], [contenteditable], template, noscript, iframe, base, [is]')) return false
+    for (const element of doc.querySelectorAll('*')) {
       if (element.localName.includes('-') || element.getAttributeNames().some(name => /^on/i.test(name))) return false
     }
-    for (const script of document.scripts) {
-      if (script === client || script.type === 'application/ld+json') continue
-      if (script.type !== 'module' || !/^\/assets\/js\/router\.[a-f0-9]+\.js$/.test(script.getAttribute('src'))) return false
+    let router = false, scroll = false, rules = false
+    for (const script of doc.querySelectorAll('script')) {
+      if (script.matches('script[src="/__snz/hmr.js"]') || script.type === 'application/ld+json') continue
+      if (doc === document && script.matches('script[src="/assets/js/vendor/lenis.min.js"]')) continue
+      if (!router && /^<script src="\/assets\/js\/router\.[a-f0-9]{8}\.js" type="module"><\/script>$/.test(script.outerHTML)) router = true
+      else if (!rules && script.outerHTML === '<script type="speculationrules">{"prefetch":[{"source":"document","where":{"href_matches":"/*"},"eagerness":"moderate"}]}</script>') rules = true
+      else if (!scroll && script.outerHTML === '<script src="/assets/js/scroll.js" defer=""></script>') scroll = true
+      else return false
     }
 
-    return true
+    return { router, scroll }
+  }
+
+  // Mirror syncNavCurrent and the starter bootstrap only on the detached document.
+  function matchesLive(served) {
+    const scripts = eligible(served)
+    if (!scripts || served.querySelector('nav a[aria-current]')) return false
+    const doc = served.cloneNode(true)
+    const path = value => value.endsWith('/') ? value : value + '/'
+    for (const link of scripts.router ? doc.querySelectorAll('nav a[href]') : []) {
+      const target = new URL(link.getAttribute('href'), url)
+      if (target.origin === location.origin && path(target.pathname) === path(location.pathname)) link.setAttribute('aria-current', 'page')
+    }
+    if (scripts.scroll) {
+      if (!stock('/assets/js/scroll.js')) return false
+      if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        if (!stock('/assets/js/vendor/lenis.min.js') || !window.lenis || window.lenis.isScrolling === 'smooth') return false
+        doc.head.insertAdjacentHTML('beforeend', '<link rel="stylesheet" href="/assets/css/lenis.css"><script src="/assets/js/vendor/lenis.min.js" defer></script>')
+        doc.documentElement.classList.add('lenis')
+        if (window.lenis.isScrolling === 'native') doc.documentElement.classList.add('lenis-scrolling')
+      }
+    }
+    return doc.isEqualNode(document)
   }
 
   function patch(before, after, build) {
-    if (!before || !after || !before.isEqualNode(document) || location.href !== url) return false
+    if (!before || !after || location.href !== url || !matchesLive(before)) return false
     // Try one substitution on the detached copy, then require equality of the entire document.
     const tree = doc => doc.createTreeWalker(doc.querySelector('body > main'), NodeFilter.SHOW_TEXT)
     const old = tree(before), fresh = tree(after), live = tree(document)
@@ -302,7 +342,7 @@ const HMR_CLIENT = String.raw`
       }
     })
   }
-  connect(eligible() && published(client.dataset.build).catch(() => undefined))
+  connect(eligible(document) && published(client.dataset.build).catch(() => undefined))
 })()
 `
 
@@ -346,6 +386,13 @@ async function handleRequest(req: Request) {
   const found = await findDistFile(dist, path)
   const wantsHtml = found ? found.path.endsWith('.html') : !isAssetPath(path)
   if (wantsHtml && (await errorPage.exists())) return htmlResponse(await errorPage.text(), requestedBuild, 500)
+  const hash = scrollHashes.get(path)
+  if (found && hash && found.path === path) {
+    const bytes = await found.file.bytes()
+    const headers = new Headers({ 'Content-Type': 'text/javascript', 'Cache-Control': 'no-store' })
+    if (new Bun.CryptoHasher('sha256').update(bytes).digest('hex') === hash) headers.set('Server-Timing', 'snz-stock')
+    return new Response(bytes, { headers })
+  }
   if (found) return wantsHtml ? htmlResponse(await found.file.text(), requestedBuild) : new Response(found.file)
 
   if (isAssetPath(path)) return new Response('Not found', { status: 404 })
