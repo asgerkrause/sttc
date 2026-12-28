@@ -36,11 +36,19 @@ function broadcast(event: string, data: unknown = {}) {
 
 function pageEdit(files: Map<string, string>) {
   if (files.size !== builtFrom.size) return false
+  const edits: string[] = []
   for (const [file, stamp] of files) {
     if (builtFrom.get(file) === stamp) continue
     if (!builtFrom.has(file) || !file.startsWith(join(src, 'pages') + sep) || !file.endsWith('.html')) return false
+    edits.push(relative(root, file).split(sep).join('/'))
   }
-  return true
+  return edits
+}
+
+let snapshot = ''
+let publishing: Promise<void> | undefined
+function remember(message: unknown) {
+  if (typeof message === 'string') snapshot = message
 }
 
 // A fresh child owns the lock. Only page edits may stage during the editor's save window.
@@ -52,39 +60,60 @@ function preparePage() {
     stdout: 'inherit',
     stderr: 'inherit',
     env: { ...process.env, SNZ_DEV: '1' },
-    ipc: (message: unknown) => ready.resolve(message === 'ready'),
+    ipc: (message: unknown) => {
+      if (message === 'ready') ready.resolve(true)
+      else remember(message)
+    },
   })
   return { proc, ready: Promise.race([ready.promise, proc.exited.then(() => false)]) }
 }
 
-// A prepared process has never built the project. Its first stdin byte starts staging,
-// its second allows publication. EOF cancels either wait, including on server exit.
+// A prepared process has never built the project. One JSON line starts staging.
+// A second message allows publication. EOF cancels either wait, including on server exit.
 let nextPage: ReturnType<typeof preparePage> | undefined
 
-async function runBuild(current?: () => Promise<boolean>) {
+async function runBuild(current?: () => Promise<boolean>, source?: string) {
+  const previous = snapshot
+  snapshot = ''
   const pending = nextPage
   nextPage = undefined
   let code: number
   if (current) {
     const { proc, ready } =
       pending && pending.proc.exitCode === null && !pending.proc.signalCode ? pending : preparePage()
-    proc.stdin.write('s')
+    const request = source && previous ? `{"source":${JSON.stringify(source)},"snapshot":${previous}}` : 'null'
+    proc.stdin.write(request + '\n')
     await proc.stdin.flush()
+    const gate = Promise.withResolvers<void>()
     if (await ready) {
       if (!(await current())) {
         proc.stdin.end()
         await proc.exited
         return false
       }
+      publishing = gate.promise
       proc.stdin.write('p')
     }
     proc.stdin.end()
     code = await proc.exited
+    // A killed publisher may have replaced only part of the output. Repair it under
+    // the same request gate before exposing any of those files.
+    if (publishing && code !== 0 && !(await Bun.file(join(dist, '__build-error.html')).exists())) {
+      try {
+        return await runBuild()
+      } finally {
+        gate.resolve()
+        publishing = undefined
+      }
+    }
+    gate.resolve()
+    publishing = undefined
     if (code === 0) nextPage = preparePage()
   } else {
     pending?.proc.stdin.end()
-    code = await spawn(['bun', join(packageRoot, 'build', 'index.ts')], {
+    code = await spawn(['bun', join(packageRoot, 'build', 'index.ts'), '--dev-snapshot'], {
       cwd: root,
+      ipc: remember,
       stdout: 'inherit',
       stderr: 'inherit',
       env: { ...process.env, SNZ_DEV: '1' },
@@ -92,6 +121,7 @@ async function runBuild(current?: () => Promise<boolean>) {
   }
   buildId = crypto.randomUUID()
   if (code !== 0) {
+    snapshot = ''
     console.error('Build failed')
     broadcast('build-error')
   } else {
@@ -136,7 +166,8 @@ async function check(): Promise<void> {
     }
 
     // Only the early attempt can be discarded. The normal retry must make progress under continuous saves.
-    const published = await runBuild(page && early ? current : undefined)
+    const single = page && page.length === 1 && retryAt === Infinity ? page[0] : undefined
+    const published = await runBuild((page && early) || single ? current : undefined, single)
     retryAt = published ? Infinity : 0
     // A folder move needs one prompt retry. Repeated editor temp files also change directory timestamps.
     if (!Bun.deepEquals(folders, folderStamps(files, roots))) retryAt = changed ? 0 : performance.now() + RESCAN_MS
@@ -229,6 +260,7 @@ async function handleRequest(req: Request) {
   }
 
   // If the most recent build failed, serve the error banner for all HTML requests.
+  if (publishing) await publishing
   const requestedBuild = buildId // Capture before reading files across a possible rebuild.
   const errorPage = Bun.file(join(dist, '__build-error.html'))
   const found = await findDistFile(dist, path)
@@ -535,7 +567,14 @@ if (process.argv[2] === '--stage-page') {
     process.send('ready')
     return !(await reader.read()).done
   }
-  if (!(await reader.read()).done) await runBuildCli('build', () => (permission ??= ask()))
+  let request = ''
+  const decoder = new TextDecoder()
+  while (!request.endsWith('\n')) {
+    const next = await reader.read()
+    if (next.done) break
+    request += decoder.decode(next.value, { stream: true })
+  }
+  if (request.endsWith('\n')) await runBuildCli('build', () => (permission ??= ask()), JSON.parse(request))
 } else {
   await check()
   const server = await startServer()

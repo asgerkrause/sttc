@@ -1,7 +1,8 @@
 import { afterAll, describe, expect, test } from 'bun:test'
-import { cp, mkdir, mkdtemp, realpath, rename, rm, symlink, writeFile } from 'fs/promises'
+import { cp, mkdir, mkdtemp, realpath, rename, rm, stat, symlink, writeFile } from 'fs/promises'
 import { tmpdir } from 'os'
 import { delimiter, join } from 'path'
+import { publishText } from '../build/incremental'
 import { createFixture, startServer } from './browser/fixture'
 
 const stops: (() => Promise<void>)[] = []
@@ -276,6 +277,174 @@ async function copyRenderer() {
 }
 
 describe.concurrent('dev server smoke', () => {
+  test('publishes a warm edit when hard links are denied', async () => {
+    const dir = await makeDevProject()
+    const framework = await copyRenderer()
+    const server = join(framework, 'dev.ts')
+    const source = await Bun.file(server).text()
+    const preload = join(dir, 'deny.cjs')
+    await writeFile(
+      preload,
+      "console.log('[deny links]'); require('fs').linkSync = () => { throw Object.assign(new Error('links denied'), {code:'EPERM'}) }",
+    )
+    await writeFile(
+      server,
+      source.replace("['bun', import.meta.path", `['bun', '--preload', ${JSON.stringify(preload)}, import.meta.path`),
+    )
+    const dev = spawnDev(dir, { framework })
+    const base = await dev.ready
+    await writeFile(join(dir, 'src/pages/index.html'), '<h1>After rebuild</h1>')
+    await waitFor(async () => dev.count('built ') === 2 || dev.count('Build failed') > 0)
+    expect(dev.output()).toContain('[deny links]')
+    expect(dev.output()).toContain('built 1 route in')
+    expect((await text(base)).body).toContain('>After rebuild</h1>')
+  }, 40_000)
+
+  test('a component attribute edit refreshes route and site schema', async () => {
+    const dir = await makeDevProject()
+    await writeFile(
+      join(dir, 'src/components/Faq.html'),
+      '<!--\n  @schema Question name=q\n  @attr q! Question.\n-->\n<p>{{q}}</p>',
+    )
+    const page = join(dir, 'src/pages/index.html')
+    await writeFile(page, '<Faq q="Old question" />')
+    const dev = spawnDev(dir)
+    await dev.ready
+    await writeFile(page, '<Faq q="New question" />')
+    await waitFor(async () => dev.count('built ') === 2)
+    for (const file of ['routes/index.json', 'site.jsonld']) {
+      const output = await Bun.file(join(dir, 'dist', file)).text()
+      expect(output).toContain('New question')
+      expect(output).not.toContain('Old question')
+    }
+  }, 40_000)
+
+  test('a repeated discovery section updates only the original route', async () => {
+    const dir = await makeDevProject()
+    const page = join(dir, 'src/pages/docs.html')
+    await writeFile(page, '<head><SEO title="Guide" /></head><p>First</p>')
+    await writeFile(
+      join(dir, 'src/pages/copy.html'),
+      '<p>---</p><h1>Guide</h1><p>URL: https://example.com/docs/</p><p>First</p>',
+    )
+    const dev = spawnDev(dir)
+    await dev.ready
+    const full = Bun.file(join(dir, 'dist/llms-full.txt'))
+    const before = await full.text()
+    const section = '---\n\n# Guide\n\nURL: https://example.com/docs/\n\nFirst\n'
+    expect(before.split(section)).toHaveLength(3)
+    await writeFile(page, '<head><SEO title="Guide" /></head><p>Second</p>')
+    await waitFor(async () => dev.count('built ') === 2)
+    const at = before.lastIndexOf(section)
+    expect(await full.text()).toBe(before.slice(0, at) + before.slice(at).replace('First', 'Second'))
+  }, 40_000)
+
+  test('a failed last replacement rolls back both Markdown copies and the aggregate', async () => {
+    const dir = await tempDir('snz-dev-rollback-')
+    const stage = join(dir, 'stage')
+    await mkdir(stage)
+    const files = ['route.md', 'index.md', 'llms-full.txt', 'index.html']
+    for (const name of files) {
+      await writeFile(join(dir, name), 'old ' + name)
+      if (name !== 'index.html') await writeFile(join(stage, name), 'new ' + name)
+    }
+    expect(() => publishText(dir, stage, files)).toThrow('ENOENT')
+    expect(await Bun.file(join(stage, 'llms-full.txt')).exists()).toBe(false)
+    for (const name of files) expect(await Bun.file(join(dir, name)).text()).toBe('old ' + name)
+  })
+
+  test('repairs a child death between Markdown and HTML before serving the save', async () => {
+    const dir = await makeDevProject()
+    const framework = await copyRenderer()
+    const entry = join(framework, 'build/incremental.ts')
+    const source = await Bun.file(entry).text()
+    await writeFile(
+      entry,
+      source.replace(
+        'renameSync(join(stage, file), target)',
+        `
+      renameSync(join(stage, file), target)
+      process.exit(1)`,
+      ),
+    )
+    const page = join(dir, 'src/pages/docs.html')
+    await writeFile(page, '<h1>Original</h1>')
+    const dev = spawnDev(dir, { framework })
+    const docs = (await dev.ready) + '/docs/'
+    await writeFile(page, '<h1>Recovered</h1>')
+    await waitFor(async () => (await Bun.file(join(dir, 'dist/routes/docs.md')).text()).includes('Recovered'))
+    expect((await text(docs)).body).toContain('>Recovered</h1>')
+    for (const file of ['docs/index.md', 'llms-full.txt']) {
+      expect(await Bun.file(join(dir, 'dist', file)).text()).toContain('Recovered')
+    }
+    expect(dev.count('built 3 routes')).toBe(2)
+  }, 40_000)
+
+  test('invalidates checked output on tampering, metadata and markup edits', async () => {
+    const dir = await makeDevProject()
+    const page = join(dir, 'src/pages/docs.html')
+    const body = '<head><SEO title="Parent" /></head><h1>Original</h1>'
+    await writeFile(page, body)
+    await mkdir(join(dir, 'src/pages/docs'))
+    await writeFile(join(dir, 'src/pages/docs/child.html'), '<h1>Child</h1>')
+    const dev = spawnDev(dir)
+    const base = await dev.ready
+    const child = join(dir, 'dist/docs/child/index.html')
+    await writeFile(child, 'stale')
+    await writeFile(page, body.replace('Original', 'New'))
+    await waitFor(async () => dev.count('built 4 routes') === 2)
+    expect(await Bun.file(child).text()).toContain('Parent')
+    await writeFile(page, body.replace('Parent', 'Updated'))
+    await waitFor(async () => dev.count('built 4 routes') === 3)
+    expect(await Bun.file(child).text()).toContain('Updated')
+    await writeFile(page, body + '<a href="/missing/">Broken</a>')
+    await waitFor(async () => (await text(base + '/docs/')).response.status === 500)
+    await writeFile(page, body.replace('Original', 'Restored'))
+    await waitFor(async () => (await text(base + '/docs/')).body.includes('>Restored</h1>'))
+    await writeFile(page, body.replace('Original', '/__snz/hmr'))
+    await waitFor(async () => (await text(base + '/docs/')).response.status === 500)
+    expect(dev.output()).toContain('HMR client leaked')
+  }, 40_000)
+
+  test('warm nested body saves match every clean output byte', async () => {
+    const dir = await makeDevProject()
+    const clean = await makeDevProject()
+    const page = 'src/pages/docs/index.html'
+    const initial = '  <head><SEO title="Guide" /></head><h1>Guide</h1><p>First</p>\n'
+    for (const root of [dir, clean]) {
+      await mkdir(join(root, 'src/pages/docs'))
+      await writeFile(join(root, page), initial)
+      await writeFile(join(root, 'src/pages/docs/child.html'), '<h1>Child</h1>')
+    }
+    const dev = spawnDev(dir)
+    const docs = (await dev.ready) + '/docs/'
+    const output = join(dir, 'dist')
+    const untouched = join(output, 'docs/child/index.html')
+    const original = await stat(untouched)
+    const files = (root: string) => Array.from(new Bun.Glob('**/*').scanSync({ cwd: root, onlyFiles: true })).sort()
+    let builds = 1
+    for (const title of ['Second', 'Third &amp; final']) {
+      const body = initial.replace('First', title).replace('<h1>Guide', '<h1>' + title)
+      await writeFile(join(dir, page), body)
+      builds++
+      await waitFor(async () => dev.count('built ') === builds && (await text(docs)).body.includes('<p>' + title))
+      await writeFile(join(clean, page), body)
+      const proc = Bun.spawn([process.execPath, join(packageRoot, 'build/index.ts')], {
+        cwd: clean,
+        env: { ...process.env, SNZ_DEV: '1' },
+        stderr: 'inherit',
+      })
+      expect(await proc.exited).toBe(0)
+      const reference = join(clean, 'dist')
+      expect(files(output)).toEqual(files(reference))
+      for (const file of files(reference)) {
+        expect(await Bun.file(join(output, file)).bytes(), file).toEqual(await Bun.file(join(reference, file)).bytes())
+      }
+      await Bun.sleep(120)
+    }
+    expect((await stat(untouched)).ino).toBe(original.ino)
+  }, 40_000)
+
   test.each(['valid', 'broken'])(
     'discards a superseded %s page before publishing or reloading',
     async (state) => {

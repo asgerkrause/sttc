@@ -64,10 +64,7 @@ export async function runChecks(opts: CheckOptions = {}): Promise<CheckReport> {
     context.distDir,
     (page, readFailure) => ({
       readFailure,
-      ...inspectBuiltPage(page, !!opts.allowBrokenLinks, site?.url),
-      imageWarnings: imageSizeWarnings(page),
-      emitted: inspectEmittedPage(page),
-      discovery: readDiscoveryHead(page),
+      ...pageChecks(page, !!opts.allowBrokenLinks, site?.url),
       launch: opts.launch ? inspectLaunchPage(page) : undefined,
     }),
     opts.launch,
@@ -283,6 +280,23 @@ function inspectBuiltPage({ file, html, tokens, tags }: Page, allowBrokenLinks: 
   errors.push(...placeholderErrors(file, blankComments(html, tokens)))
   const links = allowBrokenLinks ? [] : openTags(tags, 'a', 'area', 'link').flatMap(rootLinks)
   return { file, errors, assets: pageAssetRefs(tokens, siteUrl), links }
+}
+
+function pageChecks(page: Page, allowBrokenLinks: boolean, siteUrl?: string) {
+  return {
+    ...inspectBuiltPage(page, allowBrokenLinks, siteUrl),
+    imageWarnings: imageSizeWarnings(page),
+    emitted: inspectEmittedPage(page),
+    discovery: readDiscoveryHead(page),
+  }
+}
+
+// Reuse the last successful cross-page checks only while all their inputs agree.
+export function checkPageEdit(file: string, before: string, after: string, siteUrl: string) {
+  const facts = (html: string) => pageChecks(readPage(file, html, false), false, siteUrl)
+  const next = facts(after)
+  if (!Bun.deepEquals(facts(before), next)) return
+  return { errors: next.errors, warnings: next.imageWarnings }
 }
 
 export async function checkBuiltOutput(distDir: string, fail: (m: string) => void, allowBrokenLinks: boolean) {

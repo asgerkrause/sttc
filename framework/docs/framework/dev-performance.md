@@ -4,7 +4,37 @@ On an HTML watch event, dev schedules a scan after 1 ms. If only existing pages 
 
 After a successful page edit, dev prepares one child for the next save. It imports the renderer and waits for permission to start its first and only build. An idle child used 28.3 MiB resident memory in one Linux measurement. Other tracked changes, including root environment files, discard that child. Environment values inherited when dev starts still require a restart to change. Each build owns its lock under a separate PID. Production builds use the same checks and publication path as before.
 
-## Measurements
+## Warm body edits
+
+After a checked dev build, the server keeps the shell, titles, script inputs, image metadata and route fingerprints in memory. A fresh child can reuse them for one existing public page when its head, tags, component inputs and discovery metadata agree. It composes that page again, including heading IDs, and compares its check results with the last validated HTML. It also checks output file stamps and rebuilds the project CSS and app in staging to catch changed imports, package resolution and public environment values.
+
+A hit replaces four files under the build lock. They are the route HTML, both Markdown copies and `llms-full.txt`. Dev holds requests during replacement and announces the build after the child exits. Each file replacement is atomic. An independent process reading `dist` directly during publication could see different revisions across files. Dev rolls back ordinary write failures and rebuilds after a publisher dies mid-update.
+
+A cache miss runs a full build. Examples include a new or deleted page, multiple changed files, a changed SEO title, route scripts or styles, template syntax, a changed component attribute, an ambiguous section in `llms-full.txt`, and an unexpected output change. The server still reloads the document on success.
+
+### 1,000-page comparison
+
+On Linux x64, run the `routes` fixture from `framework/benchmarks/bench.ts` at scale `1000` (plus its 404). Start separate dev servers for `4b90e01` and this change. Connect to each event stream before editing. Replace `Deterministic body 0-0.` in the home page's first Card with `Probe 1.` through `Probe 11.`, alternating which server goes first. Time from immediately before the synchronous save through the `reload` event. Between pairs, build a third copy from scratch with `SNZ_DEV=1` and compare every path and byte against both servers. This measures validated publication. Browser rendering is a separate interval.
+
+Each cell shows baseline → incremental in milliseconds. Startup ends when dev prints its URL. The first edit is separate. Warm medians use the middle pair of ten saves. With ten samples the nearest-rank p95 is the slowest save. A miss means the individual warm pair fell short of 10×.
+
+| Bun | Startup | First edit | Warm median | Warm p95 | Median speedup | Warm misses |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1.4.4 | 1512 → 1244 | 1286 → 145 | 1294 → 98.5 | 1717 → 133 | 13.1× | 1/10 |
+| 1.5.0 | 1140 → 1244 | 1334 → 123 | 1225.5 → 112 | 1430 → 145 | 10.9× | 1/10 |
+
+The earlier `built` log line excludes child cleanup. From save to that line, the warm median fell from 1,172.5 to 87 ms on Bun 1.4.4 (13.5×) and from 1,090.5 to 99 ms on Bun 1.5.0 (11.0×).
+
+All 22 paired saves matched all 4,012 files per build. Bun 1.4.4 missed 10× on the first edit. Bun 1.5.0 started 104 ms slower in this single startup sample.
+
+Warm publication samples in save order, in milliseconds
+
+- Bun 1.4.4 baseline — 1168, 1207, 1717, 1428, 1341, 1253, 1210, 1350, 1335, 1252
+- Bun 1.4.4 incremental — 133, 93, 104, 102, 87, 86, 102, 90, 95, 116
+- Bun 1.5.0 baseline — 1140, 1232, 1430, 1297, 1202, 1096, 1219, 1370, 1108, 1252
+- Bun 1.5.0 incremental — 104, 114, 114, 110, 107, 96, 118, 145, 102, 119
+
+## Earlier four-route measurements
 
 On Linux x64 with Bun 1.5.0 and headless Chromium, 30 consecutive edits to the synthetic four-route browser fixture gave these times in milliseconds. Each column includes the first save. The baseline was `a962001`.
 
