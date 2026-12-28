@@ -271,13 +271,11 @@ const HMR_CLIENT = String.raw`
       if (!before.isEqualNode(after)) return false
 
       const { anchorNode, anchorOffset, focusNode, focusOffset } = getSelection()
-      const x = scrollX, y = scrollY
       node.data = value
       if (anchorNode === node || focusNode === node) {
         const clamp = (target, offset) => target === node ? Math.min(value.length, offset) : offset
         getSelection().setBaseAndExtent(anchorNode, clamp(anchorNode, anchorOffset), focusNode, clamp(focusNode, focusOffset))
       }
-      scrollTo({ left: x, top: y, behavior: 'instant' })
       return true
     }
     return false

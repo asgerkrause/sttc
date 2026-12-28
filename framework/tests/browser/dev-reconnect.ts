@@ -77,10 +77,10 @@ async function checkLiveText(browser: Browser, repo: string) {
     const rooms = await fixture(root, false, 0)
     await rooms.save('Rooms')
     const file = join(root, 'src/pages/docs.html')
-    const save = (text: string, extra = '') =>
+    const save = (text: string, extra = '', row = 'Reading here') =>
       writeFile(
         file,
-        `${extra}<section id="intro" style="height:300vh"><h1>Docs</h1><p>${text}</p><input aria-label="Draft"></section>`,
+        `${extra}<section id="intro" style="height:300vh"><h1>Docs</h1><p>${text}</p><input aria-label="Draft"><p id="row" style="margin-top:600px">${row}</p></section>`,
       )
     await save('Original')
     const dev = await startServer(root, repo, 'dev')
@@ -132,6 +132,17 @@ async function checkLiveText(browser: Browser, repo: string) {
       await page.getByText('Third version').waitFor({ timeout: 5000 })
       assert.equal(await origin(), initial)
       assert.deepEqual(await page.evaluate(() => [getSelection()?.anchorOffset, getSelection()?.focusOffset]), [5, 1])
+      // Keep the visible row anchored when earlier copy wraps onto more lines.
+      const rowTop = () => page.locator('#row').evaluate((row) => row.getBoundingClientRect().top)
+      await page.evaluate(() => {
+        getSelection()?.removeAllRanges()
+        scrollTo(0, 600)
+      })
+      const beforeWrap = await rowTop()
+      await save('Longer paragraph ' + 'above the viewport '.repeat(24))
+      await page.getByText('Longer paragraph', { exact: false }).waitFor({ timeout: 5000 })
+      assert.equal(await origin(), initial)
+      assert.equal(await rowTop(), beforeWrap, 'a patch must preserve the reading position')
       // The response to a patch request must carry the advertised generation.
       const prior = await waitForBuild(url, 200)
       await page.route(url, (route) => route.fulfill({ contentType: 'text/html', body: prior.html }), { times: 1 })
@@ -174,6 +185,11 @@ async function checkLiveText(browser: Browser, repo: string) {
       assert.ok((await readFile(join(root, 'dist/docs/index.html'), 'utf8')).includes('After drift'))
       await save('Recovered')
       await page.getByText('Recovered').waitFor({ timeout: 5000 })
+      const recovered = await origin()
+      await save('Two changes', '', 'Updated row')
+      await page.getByText('Two changes').waitFor({ timeout: 5000 })
+      assert.notEqual(await origin(), recovered, 'two changed text nodes require a reload')
+      assert.equal(await page.locator('#row').textContent(), 'Updated row')
       for (const extra of [
         '<span data-snz-component="One Two">Mount</span>',
         '<script>document.title = "Mounted"</script>',
