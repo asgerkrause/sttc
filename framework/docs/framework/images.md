@@ -24,11 +24,11 @@ The default `sizes="100vw"` tells the browser the image fills the viewport. For 
 <Image src="hero" alt="Product interface" sizes="(max-width: 640px) 100vw, 640px" preview="true" />
 ```
 
-Use `50vw` for half the viewport. A percentage such as `50%` or a bare width such as `640` can make the browser fall back to the full viewport. The build flags common invalid lengths. It does not evaluate your CSS. Check `currentSrc` in a fresh browser tab at each target width and pixel density.
+Use `50vw` for half the viewport. A percentage such as `50%` or a bare width such as `640` can make the browser fall back to the full viewport. Build and check warn about common invalid lengths only when the image has a `srcset`. They preserve the authored value. It does not evaluate your CSS. Check `currentSrc` in a fresh browser tab at each target width and pixel density.
 
 ## Optional preview
 
-`preview="true"` puts a small WebP data URL in the image’s inline background. Its long edge is at most 10 pixels. The full image covers it when loaded. STTC skips alpha-capable WebP encodings so transparent pixels stay clear. Sites with a restrictive content security policy need to allow the inline style and data images to see the preview.
+`preview="true"` puts a small WebP data URL in the image’s inline background. Its long edge is at most 10 pixels. Enable previews only when the loaded image fills its box, as in the starter. The background stays in place after loading and can show through padding or letterboxing with `object-fit: contain`. STTC skips WebPs with alpha so transparent pixels stay clear. Sites with a restrictive content security policy need to allow the inline style and data images to see the preview.
 
 The build caches one preview per master alongside the encode metadata. Only opted-in uses include its bytes, even when several tags share a master. Omitting `preview` adds no preview encode, markup, script or request. Existing projects with an explicit Image attribute contract can add `@attr preview=[true|false] Inline a small preview.` to opt in.
 

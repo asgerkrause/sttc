@@ -65,12 +65,14 @@ export async function runChecks(opts: CheckOptions = {}): Promise<CheckReport> {
     (page, readFailure) => ({
       readFailure,
       ...inspectBuiltPage(page, !!opts.allowBrokenLinks, site?.url),
+      imageWarnings: imageSizeWarnings(page),
       emitted: inspectEmittedPage(page),
       discovery: readDiscoveryHead(page),
       launch: opts.launch ? inspectLaunchPage(page) : undefined,
     }),
     opts.launch,
   )
+  for (const page of pages) warnings.push(...page.imageWarnings)
   const frames = await checkBuiltFiles(context.distDir, fail, pages, site?.url, opts.linkSources)
   await checkEmittedFiles(context.distDir, context.srcDir, fail, opts.launch ? warn : () => {}, pages)
   await checkDiscoveryArtifacts(context, site, fail, pages)
@@ -249,6 +251,20 @@ function placeholderErrors(file: string, html: string) {
     )
   }
   return errors
+}
+
+function imageSizeWarnings({ file, html, tags }: Page) {
+  const warnings: string[] = []
+  for (const img of openTags(tags, 'img')) {
+    const sizes = attrOf(img, 'sizes')
+    if (!sizes || !attrOf(img, 'srcset')?.trim() || /[a-z]\(/i.test(sizes)) continue
+    if (/(?:^|[,)])\s*(?:\d*\.?\d+%|[1-9]\d*|-\d*\.?\d+[a-z]+)\s*(?:,|$)/i.test(sizes)) {
+      warnings.push(
+        `${prettyFileLine(file, html, img.index)}: image ${attrOf(img, 'src') ?? ''} sizes="${sizes}" needs a nonnegative CSS length.\n  hint: Match the displayed width, e.g. sizes="(max-width: 640px) 100vw, 640px".`,
+      )
+    }
+  }
+  return warnings
 }
 
 function inspectBuiltPage({ file, html, tokens, tags }: Page, allowBrokenLinks: boolean, siteUrl?: string) {

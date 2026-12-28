@@ -23,7 +23,7 @@ export type ImageMeta = { preview?: string; width: number; height: number; sizes
 export type ImageSourceRoot = { dir: string; label: string }
 
 type EncodeSidecar = {
-  preview?: string
+  preview?: string | null
   srcMtime: number
   srcHash?: string
   outHash?: string
@@ -200,14 +200,6 @@ export function resolveImageAttrs(meta: Record<string, ImageMeta>, attrs: Record
   const responsive = attrs.responsive !== 'false'
   const srcset = responsive ? buildSrcset(name, dims.sizes, dims.variants) : ''
   const sizesAttr = attrs.sizes ?? (srcset ? '100vw' : '')
-  if (
-    !/[a-z]\(/i.test(sizesAttr) &&
-    /(?:^|[,)])\s*(?:\d*\.?\d+%|[1-9]\d*|-\d*\.?\d+[a-z]+)\s*(?:,|$)/i.test(sizesAttr)
-  ) {
-    throw new BuildError(`Image "${name}" sizes="${sizesAttr}" needs a nonnegative CSS length such as 640px or 50vw`, {
-      hint: 'Match the displayed width, e.g. sizes="(max-width: 640px) 100vw, 640px".',
-    })
-  }
   const background =
     attrs.preview === 'true' && dims.preview
       ? ` style="background: url(${escapeImageAttr(dims.preview)}) center / cover no-repeat"`
@@ -459,20 +451,21 @@ export async function processImages(
 
     const needsPreview =
       preview &&
-      sidecarData.preview !== '' &&
+      sidecarData.preview !== null &&
       !/^data:image\/webp;base64,[A-Za-z0-9+/]+=*$/.test(sidecarData.preview ?? '')
     if (needsPreview) {
       const bytes = await readFile(out)
-      // Only simple lossy WebP (VP8) guarantees opaque pixels. Cache a skip for alpha-capable formats.
-      sidecarData.preview =
-        bytes.toString('ascii', 12, 16) === 'VP8 '
-          ? await new Bun.Image(bytes).resize(10, 10, FIT).webp({ quality: 50 }).dataurl()
-          : ''
+      // VP8X also carries color profiles. Only its alpha flag rules out a background.
+      // Null records transparency. Older empty strings must be checked again.
+      const transparent = bytes.toString('ascii', 12, 16) === 'VP8X' && (bytes[20] & 0x10) !== 0
+      sidecarData.preview = transparent
+        ? null
+        : await new Bun.Image(bytes).resize(10, 10, FIT).webp({ quality: 50 }).dataurl()
     }
     if (!fresh || needsPreview) await writeSidecar(sidecar, sidecarData)
 
     meta[name] = {
-      preview: preview ? sidecarData.preview : undefined,
+      preview: preview ? (sidecarData.preview ?? undefined) : undefined,
       width: sidecarData.width ?? width,
       height: sidecarData.height ?? height,
       sizes: sidecarData.sizes,

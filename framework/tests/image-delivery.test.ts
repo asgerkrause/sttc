@@ -1,5 +1,7 @@
 import { expect, spyOn, test } from 'bun:test'
-import { resolveImageAttrs } from '../build/images'
+import { crc32, deflateSync } from 'zlib'
+import { createBuildContext } from '../build/build-context'
+import { runChecks } from '../build/check'
 import { withSite } from './site'
 
 const pixel = Buffer.from(
@@ -76,15 +78,6 @@ test('forwarding a preview works without a literal image name or custom max', as
   )
 })
 
-test('size diagnostics identify the image and suggest a CSS length', () => {
-  const render = (sizes: string) =>
-    resolveImageAttrs({ hero: { width: 1200, height: 600 } }, { src: 'hero', alt: '', sizes })
-  for (const sizes of ['50%', '640', '-1px', '(max-width: 640px) 100%, 640px'])
-    expect(() => render(sizes)).toThrow(/hero.*sizes.*640px/)
-  expect(render('calc(100vw - 2rem)').imgMain).toContain('sizes="calc(100vw - 2rem)"')
-  expect(render('(max-width: 640px) 100vw, 640px').imgMain).toContain('sizes="(max-width: 640px) 100vw, 640px"')
-})
-
 test('transparent images never reveal a preview through the loaded pixels', async () => {
   const transparent = Buffer.from(
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNgYAAAAAMAASsJTYQAAAAASUVORK5CYII=',
@@ -99,6 +92,68 @@ test('transparent images never reveal a preview through the loaded pixels', asyn
     async (site) => {
       await site.build()
       expect(await site.dist('index.html')).not.toContain('data:image')
+    },
+  )
+})
+
+test('opaque ICC JPEG and PNG get previews even with an old cached skip', async () => {
+  const jpg = await new Bun.Image(pixel).resize(40, 20, { fit: 'fill' }).jpeg().buffer()
+  const profile = Buffer.alloc(132)
+  profile.writeUInt32BE(profile.length)
+  profile.write('acsp', 36)
+  const data = Buffer.concat([Buffer.from('iCCPtest\0\0'), deflateSync(profile)])
+  const chunk = Buffer.alloc(data.length + 8)
+  chunk.writeUInt32BE(data.length - 4)
+  data.copy(chunk, 4)
+  chunk.writeUInt32BE(crc32(data), data.length + 4)
+  const app2 = Buffer.concat([Buffer.from([255, 226, 0, 148]), Buffer.from('ICC_PROFILE\0\x01\x01'), profile])
+  await withSite(
+    {
+      'src/components/Image.html': '<figure>{{imgMain}}</figure>',
+      'src/images/card.png': Buffer.concat([pixel.subarray(0, 33), chunk, pixel.subarray(33)]),
+      'src/images/hero.jpg': Buffer.concat([jpg.subarray(0, 2), app2, jpg.subarray(2)]),
+      'src/pages/index.html': '<h1>Home</h1>' + preview + preview.replace('hero', 'card'),
+    },
+    async (site) => {
+      await site.build()
+      const html = await site.dist('index.html')
+      expect(html.match(/data:image\/webp;base64,/g)).toHaveLength(2)
+      const cache = Bun.file(site.dir + '/node_modules/.cache/sttc/images/hero.json')
+      await Bun.write(cache, (await cache.text()).replace(/"preview":"[^"]*"/, '"preview":""'))
+      await site.build()
+      expect(await site.dist('index.html')).toBe(html)
+    },
+  )
+})
+
+test('invalid sizes warn only with srcset and preserve authored values', async () => {
+  const sizes = [
+    '100%',
+    '640',
+    '-1px',
+    '(max-width: 640px) 100%, 640px',
+    'calc(100vw - 2rem)',
+    '(max-width: 640px) 100vw, 640px',
+  ]
+  await withSite(
+    {
+      'src/components/Image.html': '<figure>{{imgMain}}</figure>',
+      'src/images/hero.png': await new Bun.Image(pixel).resize(400, 200, { fit: 'fill' }).png().bytes(),
+      'src/pages/index.html':
+        '<h1>Home</h1><Image src="hero" alt="" responsive="false" sizes="100%" />' +
+        sizes.map((value) => `<Image src="hero" alt="" sizes="${value}" />`).join(''),
+    },
+    async (site) => {
+      await site.build()
+      expect(await site.dist('index.html')).toContain('hero.webp" sizes="100%"')
+      const report = await runChecks({ context: createBuildContext({ rootDir: site.dir }) })
+      expect(report.errors).toEqual([])
+      const warnings = report.warnings.filter((w) => w.includes('sizes='))
+      expect(warnings).toHaveLength(4)
+      for (const value of sizes.slice(0, 4))
+        expect(
+          warnings.some((w) => w.includes('hero.webp') && w.includes(`sizes="${value}"`) && w.includes('640px')),
+        ).toBe(true)
     },
   )
 })
