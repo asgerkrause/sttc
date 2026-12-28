@@ -116,6 +116,15 @@ async function createProject(targetArg: string | undefined) {
   console.log('  Site walkthrough in .agents/skills/snz-marketing/SKILL.md')
 }
 
+// A second Bun startup can load a different mode after .env sets NODE_ENV.
+async function hasEnvFiles() {
+  try {
+    return (await readdir(process.cwd())).some((name) => /^\.env(?:\.|$)/i.test(name))
+  } catch {
+    return true
+  }
+}
+
 if (!cmd) usage()
 if (cmd === 'help' || args.includes('--help') || args.includes('-h')) {
   const topic = cmd === 'help' ? rest[0] : cmd
@@ -137,11 +146,16 @@ if (cmd !== 'new' && cmd !== 'skills') {
   const flags = cmd === 'build' ? buildFlags : cmd === 'check' || cmd === 'doctor' ? checkFlags : []
   for (const arg of rest) if (arg !== '--' && !flags.includes(arg)) invalid(arg)
 }
-const proc = spawn(['bun', join(frameworkRoot, entry), ...rest], {
-  cwd: process.cwd(),
-  stdout: 'inherit',
-  stderr: 'inherit',
-  stdin: 'inherit',
-  env: process.env,
-})
-process.exit(await proc.exited)
+if (cmd === 'build' && !(await hasEnvFiles())) {
+  const { runBuildCli } = await import('../build/index')
+  await runBuildCli()
+} else {
+  const proc = spawn(['bun', join(frameworkRoot, entry), ...rest], {
+    cwd: process.cwd(),
+    stdout: 'inherit',
+    stderr: 'inherit',
+    stdin: 'inherit',
+    env: process.env,
+  })
+  process.exit(await proc.exited)
+}
