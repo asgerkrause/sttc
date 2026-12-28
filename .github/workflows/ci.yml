@@ -41,6 +41,9 @@ jobs:
       - name: Install Chromium
         run: bun run browser:install --with-deps
 
+      - name: Benchmark browser regressions
+        run: bun test framework/benchmarks/performance
+
       - name: Browser behavior and seeded regressions
         run: bun run test:browser --seeds
 
