@@ -34,3 +34,22 @@ bun run test:browser --seeds
 [Agent task protocol](./agent-tasks.md) defines eight fixed tasks, matched outcomes across STTC/Astro/plain HTML, budgets, fresh sessions, retained failures and separate human review. [Result schema](./agent-results.schema.json) distinguishes observations, unknown measurements and not-run work. Renderer performance sample thresholds above are not agent-study statistical justification.
 
 `bun test framework/tests/agent-eval.test.ts` validates one bounded broken-link grader against actual generated good/bad STTC artifacts. Evidence remains in `.snz/benchmarks/agent-tasks/`. This is grader validation, not measured AI productivity; no comparative agent trials have run. See the protocol for preparing a fresh attempt and the remaining baseline/grader work before comparison.
+
+## Paired visitor and editor measurements
+
+Run from the repository root with Git history, tar, Bun dependencies and the pinned Chromium shell installed.
+
+```bash
+bun run browser:install
+bun test framework/benchmarks/performance
+bun framework/benchmarks/performance/run.ts
+```
+
+The runner extracts the renderer at `a962001c5f419ba253972e13c70d029a7a8696a0` and committed `HEAD`. It runs 30 pairs per fixture sequentially, alternating which revision goes first. Both render the same three routes with native scrolling and the default shell script references. The static page uses native details. The interactive page dynamically imports 4,096 synthetic booking references. The slot varies by pair. This stresses import timing. The payload size does not represent a typical site. The static fixture measures the default runtime, so test any explicit zero-script mode separately.
+
+- Clean and edit measure wall time through CLI exit including production checks, first in a new directory and then after a heading and title edit. `editBuildMs` is the renderer’s reported production build time inside that second command.
+- Visible measures from the start of a third write in dev through detection of the new visible heading on an animation frame in Chromium, including automation overhead. Each stage checks the heading, both Markdown copies and route JSON.
+- A fresh browser context loads the edited production page on loopback. Usable is the first frame with an enabled, laid-out control. LCP and peak CLS session window are sampled at network idle (500 ms quiet). Tab and Enter must open the arrival details or show and focus the selected booking confirmation.
+- Bytes sum compressed response bodies from Resource Timing at idle and cumulatively through the first successful interaction. The preview server must gzip script responses. `idleAppBytes` excludes the router. Per-request paths and sizes accompany each sample.
+
+The printed directory under `.snz/benchmarks/` retains site files and `raw.jsonl` with versions, pair starts, measurements and failures. The first failure stops the run. Only complete runs report median and nearest-rank p95 for each fixture and revision. Keep interrupted runs separate. These are local comparisons without retries or outlier removal.
