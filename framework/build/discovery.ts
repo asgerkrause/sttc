@@ -1,6 +1,6 @@
 // Agent-readable discovery projections, driven by RouteRecord after each route is composed.
 
-import { mkdirSync, writeFileSync } from 'fs'
+import { mkdirSync } from 'fs'
 import { writeFile } from 'fs/promises'
 import { join } from 'path'
 import {
@@ -24,6 +24,7 @@ import { extractHtmlMetadata } from './html'
 import { GENERATOR_NAME, GENERATOR_VERSION } from './version'
 import { htmlToMarkdown } from './markdown-output'
 import { BuildError } from './errors'
+import { IO_CONCURRENCY, mapConcurrent } from './concurrency'
 
 export type RouteRecord = {
   slug: string
@@ -248,8 +249,7 @@ export async function writeDiscovery(distDir: string, input: DiscoveryInput) {
   const featured = featuredRoutes(site, publicRoutes)
   const markdownBySlug = new Map<string, string>()
 
-  // Synchronous: for many small files, handing each one to a thread costs more than writing it.
-  for (const route of publicRoutes) {
+  await mapConcurrent(publicRoutes, IO_CONCURRENCY, async (route) => {
     const jsonPath = distFromPublicPath(distDir, routeJsonPathFromSlug(route.slug))
     const markdownPath = distFromPublicPath(distDir, routeMarkdownPathFromSlug(route.slug))
     const publicMarkdownPath = distFromPublicPath(distDir, publicMarkdownPathFromSlug(route.slug))
@@ -259,9 +259,9 @@ export async function writeDiscovery(distDir: string, input: DiscoveryInput) {
     const markdown = htmlToMarkdown(route.renderedHtml ?? '')
     const markdownFile = `${markdown}\n`
     markdownBySlug.set(route.slug, markdown)
-    writeFileSync(markdownPath, markdownFile)
-    writeFileSync(publicMarkdownPath, markdownFile)
-    writeFileSync(
+    await writeFile(markdownPath, markdownFile)
+    await writeFile(publicMarkdownPath, markdownFile)
+    await writeFile(
       jsonPath,
       JSON.stringify(
         {
@@ -280,7 +280,7 @@ export async function writeDiscovery(distDir: string, input: DiscoveryInput) {
         2,
       ),
     )
-  }
+  })
 
   await Promise.all([
     writeLlmsTxt(distDir, site, publicRoutes, contentByslug, markdownBySlug, featured),
