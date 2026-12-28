@@ -3,10 +3,10 @@ import { buildErrorAt, BuildError, lineOf, type BuildErrorFrame } from './errors
 import { resolveImageAttrs, type ImageMeta } from './images'
 import { rejectStyleInRoute } from './extract-css'
 import { HEAD_WRAPPER_RE } from './extract-js'
-import { absoluteUrl, buildSchemaGraph, type SiteConfig } from './seo'
+import { absoluteUrl, buildSchemaGraph } from './seo'
 import { loadSiteConfig as readSiteConfig } from './site-config'
 import { buildYear } from './source-files'
-import { publicMarkdownPathFromSlug, routeJsonPathFromSlug, slugFromPath } from '../runtime/lib/paths.js'
+import { publicPath, publicMarkdownPathFromSlug, routeJsonPathFromSlug, slugFromPath } from '../runtime/lib/paths.js'
 import {
   blankComments,
   closingToken,
@@ -17,6 +17,7 @@ import {
   markLines,
   parseAttrs,
   readAttr,
+  readAttrs,
   rootLinks,
   setAttr,
   type ComponentMatch,
@@ -45,6 +46,122 @@ const TAG_ATTR_RE = new RegExp(`([\\s/]+)([^\\s"'<>/=]+)(?:(\\s*=\\s*)("[^"]*"|'
 // An HTML tag up to its end, or to a component in one of its attributes.
 const TAG_START_RE = new RegExp(`^<[a-z][^\\s/>]*(?:${TAG_ATTR_RE.source})*`)
 const SEO_ATTRS = new Set(['title', 'description', 'image', 'ogImage', 'path', 'unlisted'])
+
+export function runtimeRequired(file: string, feature: string): never {
+  throw new BuildError(`"runtime": "none" is incompatible with ${feature}`, {
+    file,
+    hint: 'Remove the behavior or omit "runtime" in src/site.json to keep JavaScript.',
+  })
+}
+
+/** Match the runtime's syncNavCurrent on the final document, leaving template contents alone. */
+export function staticNavigation(html: string, page: URL) {
+  let inTemplate = false
+  return new HTMLRewriter()
+    .on('template', {
+      element(el) {
+        if (inTemplate) return
+        inTemplate = true
+        el.onEndTag(() => {
+          inTemplate = false
+        })
+      },
+    })
+    .on('nav a[href]', {
+      element(el) {
+        if (inTemplate) return
+        const url = URL.parse(decodeEntities(el.getAttribute('href') ?? ''), page)
+        if (url?.origin !== page.origin) return
+        if (publicPath(url.pathname) === publicPath(page.pathname)) el.setAttribute('aria-current', 'page')
+        else el.removeAttribute('aria-current')
+      },
+    })
+    .transform(html)
+}
+
+export function staticMarkup(html: string, file: string, shell = false) {
+  let out = ''
+  let cursor = 0
+  let manualUntil = 0
+  // documentTokens skips both iframe attributes and active declarative shadow roots.
+  let inert = ''
+  let depth = 0
+  for (const { kind, name, attrs, index, end } of htmlTokens(html)) {
+    const tag = name.toLowerCase()
+    if (inert) {
+      if (tag === inert && kind === 'close' && --depth === 0) inert = ''
+      else if (tag === 'template' && tag === inert && kind === 'open') depth++
+      continue
+    }
+    if (kind !== 'open' && kind !== 'raw') continue
+    if (
+      tag === 'noscript' ||
+      (tag === 'template' && !/^(open|closed)$/i.test(decodeEntities(readAttr(attrs, 'shadowrootmode') ?? '')))
+    ) {
+      inert = tag
+      depth = 1
+      continue
+    }
+    if (
+      shell &&
+      tag === 'script' &&
+      [
+        '<script src="/router.js" type="module"></script>',
+        '<script src="/assets/js/app.js" type="module"></script>',
+        '<script src="/assets/js/scroll.js" defer></script>',
+      ].includes(html.slice(index, end))
+    ) {
+      out += html.slice(cursor, index)
+      cursor = end
+      continue
+    }
+    // HTML keeps the first occurrence of a duplicate attribute.
+    const attributes = new Map<string, string>()
+    for (const [key, raw] of readAttrs(attrs)) {
+      if (!attributes.has(key)) attributes.set(key, raw)
+    }
+    const value = (key: string) =>
+      decodeEntities(attributes.get(key) ?? '')
+        .trim()
+        .toLowerCase()
+    if (
+      tag === 'script' &&
+      (attributes.has('src') ||
+        !['application/json', 'application/ld+json', 'speculationrules'].includes(value('type')))
+    )
+      runtimeRequired(file, '<script>')
+    if (index >= manualUntil && attributes.get('data-active') === 'manual')
+      manualUntil = closingToken(htmlTokens(html, end), name)?.end ?? end
+    if (index >= manualUntil && (tag === 'video' || tag === 'audio') && attributes.has('autoplay'))
+      runtimeRequired(file, 'autoplay with automatic pause (use data-active="manual" for native playback)')
+    if (tag === 'iframe' && attributes.has('srcdoc')) staticMarkup(decodeEntities(attributes.get('srcdoc') ?? ''), file)
+    if (tag === 'link') {
+      const rel = value('rel').split(/\s+/)
+      if (
+        rel.includes('modulepreload') ||
+        value('as') === 'script' ||
+        (rel.includes('prefetch') && /\.m?js(?:[?#]|$)/i.test(value('href').replace(/[\t\n\r]/g, '')))
+      )
+        runtimeRequired(file, 'script preload or prefetch')
+    }
+    if (
+      tag === 'button' &&
+      attributes.has('aria-controls') &&
+      attributes.has('aria-expanded') &&
+      !attributes.has('data-snz-ignore')
+    )
+      runtimeRequired(file, 'a disclosure button (use <details> and <summary>)')
+    for (const key of attributes.keys()) {
+      if (/^on[a-z]+$/.test(key) || key === 'data-snz-track' || key === 'data-snz-component') runtimeRequired(file, key)
+      if (
+        ['href', 'src', 'action', 'formaction', 'xlink:href'].includes(key) &&
+        URL.parse(value(key))?.protocol === 'javascript:'
+      )
+        runtimeRequired(file, 'a javascript: URL')
+    }
+  }
+  return out + html.slice(cursor)
+}
 
 /** STTC supplies the generator for every page, including pages without a route head. */
 function withoutGenerator(html: string) {
@@ -136,12 +253,12 @@ export function createComposer(
   dataByComponent = new Map<string, TemplateContext>(),
   options: { siteFile?: string; linkSources?: Map<string, BuildErrorFrame | null> } = {},
 ) {
-  let siteConfig: SiteConfig | null = null
+  let siteConfig: Awaited<ReturnType<typeof readSiteConfig>> | null = null
   // Routes compose at the same time, so each one carries its own slug.
   const currentRoute = new AsyncLocalStorage<string>()
   const sources: Omit<Origin, 'line'>[] = []
 
-  async function loadSiteConfig(): Promise<SiteConfig> {
+  async function loadSiteConfig() {
     if (siteConfig) return siteConfig
     siteConfig = await readSiteConfig(options.siteFile ?? 'src/site.json')
     return siteConfig
@@ -714,9 +831,12 @@ export function createComposer(
       preserveUnknownPlaceholders: true,
     })
     if (scroll === 'native') {
-      substituted = substituted
-        .replace(/\s+data-scroll=(['"])[^'"]*\1/i, '')
-        .replace(/\n?[ \t]*<script\b[^>]*\bsrc=(['"])\/assets\/js\/scroll\.js\1[^>]*><\/script>[ \t]*/i, '')
+      substituted = substituted.replace(/\s+data-scroll=(['"])[^'"]*\1/i, '')
+      if (site.runtime !== 'none')
+        substituted = substituted.replace(
+          /\n?[ \t]*<script\b[^>]*\bsrc=(['"])\/assets\/js\/scroll\.js\1[^>]*><\/script>[ \t]*/i,
+          '',
+        )
     }
     return withoutGenerator(await composeAuthored(substituted, fileHint))
   }
