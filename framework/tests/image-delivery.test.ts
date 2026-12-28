@@ -1,5 +1,5 @@
 import { expect, spyOn, test } from 'bun:test'
-import { crc32, deflateSync } from 'zlib'
+import { crc32, inflateSync } from 'zlib'
 import { createBuildContext } from '../build/build-context'
 import { runChecks } from '../build/check'
 import { withSite } from './site'
@@ -96,31 +96,53 @@ test('transparent images never reveal a preview through the loaded pixels', asyn
   )
 })
 
-test('opaque ICC JPEG and PNG get previews even with an old cached skip', async () => {
+test('profiled JPEG and PNG previews omit ICC data and replace stale previews and skips', async () => {
   const jpg = await new Bun.Image(pixel).resize(40, 20, { fit: 'fill' }).jpeg().buffer()
-  const profile = Buffer.alloc(132)
-  profile.writeUInt32BE(profile.length)
-  profile.write('acsp', 36)
-  const data = Buffer.concat([Buffer.from('iCCPtest\0\0'), deflateSync(profile)])
+  // Synthetic sRGB profile from Little CMS cmsCreate_sRGBProfile, compressed for the PNG iCCP chunk.
+  const compressed = Buffer.from(
+    'eJyVkL9LAnEYxj+nhVGGQw0RDjdYNGhEQTSaDS4SYgZqLXreqeCP4+4kpDVoaRAaopashv6DWoPWgiAogojmxn4tIRdfFZTAoXd5Pzwvz8P3+4AjUlRK5kAQSmXLiIVDciKZkl1vuPHiZpaltGLqy9FohL7z/YAk9n1AZPG/GcmqpgLSELCo6IYFUhCIbFm64D1gXMmnsyA1AL+RSKZAuhF6ps2vgnNt/hRsxGMr4BCZcq6HMz2s5I0SOGYAX6lYVTrvET9xq+X1NWAS8GISI0wImQxVChSxCFCgDH18cy3fKhVkFCro1DAokCOPhR+ZKiYqMhoGKipFaqL3v32a2sJ8O90dgsEX2/6YAtc+NOu2/XNi281TcD7DVbnrrzRg6Quc9a7mOwbPDlxcd7XMAVzuwsSTnjbSLckJODQN3s9hNAljdzC80e6qc+fsEeLbELmFwyOY1sCz+QuIGGhI',
+    'base64',
+  )
+  const profile = inflateSync(compressed)
+  const data = Buffer.concat([Buffer.from('iCCPtest\0\0'), compressed])
   const chunk = Buffer.alloc(data.length + 8)
   chunk.writeUInt32BE(data.length - 4)
   data.copy(chunk, 4)
   chunk.writeUInt32BE(crc32(data), data.length + 4)
-  const app2 = Buffer.concat([Buffer.from([255, 226, 0, 148]), Buffer.from('ICC_PROFILE\0\x01\x01'), profile])
+  const app2 = Buffer.concat([Buffer.from([255, 226, 0, 0]), Buffer.from('ICC_PROFILE\0\x01\x01'), profile])
+  app2.writeUInt16BE(app2.length - 2, 2)
   await withSite(
     {
       'src/components/Image.html': '<figure>{{imgMain}}</figure>',
       'src/images/card.png': Buffer.concat([pixel.subarray(0, 33), chunk, pixel.subarray(33)]),
       'src/images/hero.jpg': Buffer.concat([jpg.subarray(0, 2), app2, jpg.subarray(2)]),
-      'src/pages/index.html': '<h1>Home</h1>' + preview + preview.replace('hero', 'card'),
+      'src/pages/index.html': '<h1>Home</h1>' + plain,
     },
     async (site) => {
       await site.build()
-      const html = await site.dist('index.html')
-      expect(html.match(/data:image\/webp;base64,/g)).toHaveLength(2)
+      const master = Bun.file(site.dir + '/dist/assets/images/hero.webp')
+      const original = await master.bytes()
+      const variant = Bun.file(site.dir + '/dist/assets/images/hero-40.webp')
+      const originalVariant = await variant.bytes()
       const cache = Bun.file(site.dir + '/node_modules/.cache/sttc/images/hero.json')
-      await Bun.write(cache, (await cache.text()).replace(/"preview":"[^"]*"/, '"preview":""'))
+      const stale = await new Bun.Image(original).resize(10, 5).webp({ quality: 50 }).dataurl()
+      const card = Bun.file(site.dir + '/node_modules/.cache/sttc/images/card.json')
+      await Bun.write(cache, (await cache.text()).replace('{', '{"preview":"' + stale + '",'))
+      await Bun.write(card, (await card.text()).replace('{', '{"preview":"",'))
+      await site.write({ 'src/pages/index.html': '<h1>Home</h1>' + preview + preview.replace('hero', 'card') })
       await site.build()
+      const html = await site.dist('index.html')
+      const previews = [...html.matchAll(/data:image\/webp;base64,([A-Za-z0-9+/=]+)/g)]
+      expect(previews).toHaveLength(2)
+      for (const match of previews) {
+        const bytes = Buffer.from(match[1], 'base64')
+        expect(bytes.length).toBeLessThan(256)
+        expect(bytes.includes('ICCP')).toBe(false)
+        expect((await new Bun.Image(bytes).metadata()).width).toBeLessThanOrEqual(10)
+      }
+      await site.build()
+      expect(await master.bytes()).toEqual(original)
+      expect(await variant.bytes()).toEqual(originalVariant)
       expect(await site.dist('index.html')).toBe(html)
     },
   )
