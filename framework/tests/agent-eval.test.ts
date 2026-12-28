@@ -102,6 +102,11 @@ const card = '<article><h2>Identity</h2><p>Logos and guidelines.</p><a href="/wo
 const services =
   '<h1>Design that lasts</h1><p>Our studio builds brands.</p><h2>Identity</h2><h2>Websites</h2><h2>Editorial</h2><a href="/work/">View our work</a>'
 const details = '<details><summary>Project details</summary><p>Made for people.</p></details>'
+const modal = `<button aria-expanded="false" onclick="this.setAttribute('aria-expanded','true');this.nextElementSibling.showModal()">Project details</button>
+<dialog onclose="this.previousElementSibling.setAttribute('aria-expanded','false')"><p>Made for people.</p></dialog>`
+const popover =
+  '<button popovertarget="info">Project details</button><div id="info" popover><p>Made for people.</p></div>'
+
 const image = '<Image src="study" alt="Blue geometric study" max="1600" sizes="100vw" />'
 const recordSource =
   '---\ntitle: A quieter web\ndate: 2026-01-15\ndescription: Notes on simplicity.\n---\n\nStart with less.\n'
@@ -215,11 +220,7 @@ test.skipIf(Bun.env.STTC_AGENT_BROWSER !== '1')(
   async () => {
     const root = await prepareTask('accessible-disclosure')
     const home = join(root, 'src/pages/index.html')
-    const source =
-      (await Bun.file(home).text()) +
-      `
-    <button aria-expanded="false" onclick="this.setAttribute('aria-expanded','true');this.nextElementSibling.showModal()">Project details</button>
-    <dialog onclose="this.previousElementSibling.setAttribute('aria-expanded','false')"><p>Made for people.</p></dialog>`
+    const source = (await Bun.file(home).text()) + modal
     await Bun.write(home, source.replace('<dialog ', '<dialog oncancel="event.preventDefault()" '))
     const bad = await gradeTask(root, 'accessible-disclosure')
     expect(bad.result.checks.at(-1)?.evidence).toContain('Timeout')
@@ -465,3 +466,64 @@ for (const [layout, css, reachable] of [
       30_000,
     )
 }
+
+for (const [name, markup, css, reason] of [
+  ['modal', modal, 'main{overflow:hidden}'],
+  ['popover', popover, 'main{overflow-x:hidden}'],
+  ['bare popover', popover.replace('<p>Made for people.</p>', 'Made for people.'), 'main{overflow:hidden}'],
+  [
+    'stationary page',
+    modal
+      .replace(
+        'this.nextElementSibling.showModal()',
+        'this.nextElementSibling.dataset.y=scrollY;this.nextElementSibling.showModal()',
+      )
+      .replace(
+        'onclose="',
+        'onclose="if(scrollY!==Number(this.dataset.y))throw Error(&quot;Page scrolled under modal&quot;);',
+      ),
+    'main{padding-block:1200px}dialog{margin-top:100px}',
+  ],
+  ['rounded card', '<div class="card">' + modal + '</div>', '.card{overflow:hidden;border-radius:20px}'],
+  ['inside scroll', modal, 'main{overflow:hidden}dialog{height:100px;overflow:auto}dialog p{margin-top:400px}'],
+  ['locked modal', modal, 'dialog{height:100px;overflow:hidden}dialog p{margin-top:400px}', 'Unreadable'],
+  ['clipped popover', popover, '[popover]{height:4px;overflow:clip;padding:0}', 'Unreadable'],
+  ['hidden copy', popover, 'main{overflow:hidden}[popover] p{opacity:0}', 'Unreadable text contrast'],
+  ['nonmodal', modal.replace('showModal()', 'show()'), 'main{overflow:hidden}dialog{top:400px}', 'Unreadable'],
+])
+  browserTest(
+    'overlay measurement ' + name,
+    async () => {
+      const root = await prepareTask('accessible-disclosure')
+      const home = join(root, 'src/pages/index.html')
+      await Bun.write(home, (await Bun.file(home).text()) + markup + '<style>' + css + '</style>')
+      await checkFixture(root, 'accessible-disclosure', reason)
+    },
+    30_000,
+  )
+
+for (const [name, css, reason] of [
+  ['auto', '.row{overflow-x:auto}'],
+  ['nested', '.row{overflow-x:scroll}main{height:60vh;overflow-y:auto}.row{margin-top:900px}'],
+  ['locked root', 'html{overflow:hidden}.row{overflow-x:auto}'],
+  ['constrained', '.row{width:360px;overflow-x:auto}'],
+  ['clipped row', '.row{width:360px;overflow-x:clip}', 'Unreadable'],
+  ['locked row', '.row{overflow-x:hidden}', 'Unreadable'],
+  ['locked outer', 'main{overflow:hidden}.row{margin-left:1600px;width:350px;overflow-x:auto}', 'Unreadable'],
+  ['page overflow', '', 'Horizontal overflow at 390'],
+])
+  browserTest(
+    'horizontal services ' + name,
+    async () => {
+      const root = await prepareTask('branded-page')
+      const page = services
+        .replace('<h2>Identity', '<div class="row"><h2>Identity')
+        .replace('Editorial</h2>', 'Editorial</h2></div>')
+      await Bun.write(
+        join(root, 'src/pages/services.html'),
+        page + '<style>.row{display:flex}h2{flex:0 0 320px}' + css + '</style>',
+      )
+      await checkFixture(root, 'branded-page', reason)
+    },
+    30_000,
+  )

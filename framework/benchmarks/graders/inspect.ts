@@ -30,28 +30,36 @@ async function positionForMeasurement(item: Locator) {
     const html = getComputedStyle(root)
     // Only a fully visible root propagates the body's overflow to the viewport.
     const viewport = html.overflowX === 'visible' && html.overflowY === 'visible' ? document.body : root
-    const center = () => {
-      const box = el.getBoundingClientRect()
-      return box.top + box.height / 2
-    }
+    // A native top-layer element still clips its children, but escapes its ancestors.
+    const layer = el.closest('dialog:modal,:popover-open')
+    const stop = layer ? layer.parentElement : viewport
+    const scrollable = (overflow: string) => overflow === 'auto' || overflow === 'scroll'
     // Work outwards. scrollIntoView can move hidden containers that wheel input cannot.
-    for (let node = el.parentElement; node && node !== viewport; node = node.parentElement) {
-      const overflow = getComputedStyle(node).overflowY
-      if (overflow === 'visible') continue
-      const top = node.getBoundingClientRect().top + node.clientTop
-      const locked = overflow === 'hidden' || overflow === 'clip'
+    for (let node = el.parentElement; node && node !== stop; node = node.parentElement) {
+      const { overflowX, overflowY } = getComputedStyle(node)
+      if (overflowX === 'visible' && overflowY === 'visible') continue
+      const bounds = node.getBoundingClientRect()
+      const left = bounds.left + node.clientLeft
+      const top = bounds.top + node.clientTop
+      const target = el.getBoundingClientRect()
       node.scrollTo({
-        top: locked ? 0 : node.scrollTop + center() - top - node.clientHeight / 2,
+        left: scrollable(overflowX) ? node.scrollLeft + target.left - left + (target.width - node.clientWidth) / 2 : 0,
+        top: scrollable(overflowY) ? node.scrollTop + target.top - top + (target.height - node.clientHeight) / 2 : 0,
         behavior: 'instant',
       })
       const box = el.getBoundingClientRect()
-      if (box.bottom < top || box.top > top + node.clientHeight) throw new Error('Unreadable beyond scroll container')
+      if (overflowY !== 'visible' && (box.bottom < top || box.top > top + node.clientHeight))
+        throw new Error('Unreadable beyond scroll container')
     }
-    const overflow = getComputedStyle(viewport).overflowY
-    window.scrollTo({
-      top: overflow === 'hidden' || overflow === 'clip' ? 0 : scrollY + center() - innerHeight / 2,
-      behavior: 'instant',
-    })
+    if (!layer) {
+      const overflow = getComputedStyle(viewport).overflowY
+      const target = el.getBoundingClientRect()
+      window.scrollTo({
+        top:
+          overflow === 'hidden' || overflow === 'clip' ? 0 : scrollY + target.top + (target.height - innerHeight) / 2,
+        behavior: 'instant',
+      })
+    }
     const box = el.getBoundingClientRect()
     if (box.bottom < 0 || box.top > innerHeight) throw new Error('Unreadable beyond scroll lock')
   })
@@ -262,6 +270,7 @@ async function readable(item: Locator, copy?: string) {
               (box.top < bounds.top - tolerance || box.bottom > bounds.bottom + tolerance))
           )
             throw new Error('Unreadable clipped text')
+          if (node.matches('dialog:modal,:popover-open')) break
         }
         boxes.push(box)
       }
