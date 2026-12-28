@@ -11,10 +11,16 @@ import { childPath } from '../performance/process'
 import { check, checkBuild, notice, original, site, type Stack } from './site'
 
 const repo = resolve(import.meta.dir, '../../..')
+const pairs = process.argv.includes('--smoke') ? 1 : 30
+const dirty = (await $`git status --porcelain`.cwd(repo).quiet()).stdout.length > 0
+if (dirty && pairs > 1) {
+  console.error('Full measurements require a clean checkout')
+  process.exit(1)
+}
+const revision = (await $`git rev-parse HEAD`.cwd(repo).text()).trim()
 const dir = await mkdtemp(join(tmpdir(), 'astro-edit-'))
 console.log(dir)
 const log = (data: Record<string, unknown>) => appendFile(join(dir, 'raw.jsonl'), JSON.stringify(data) + '\n')
-const pairs = process.argv.includes('--smoke') ? 1 : 30
 const env = {
   ...process.env,
   PATH: childPath(),
@@ -29,6 +35,23 @@ assert.equal(child, Bun.version)
 const astro = join(dir, 'node_modules/astro')
 const samples = new Map<string, number[]>()
 
+// Only one CLI runs at a time. Its detached POSIX group includes the server
+// spawned by sttc dev, which inherits the CLI's output pipes.
+let group: number | undefined
+function stop() {
+  if (group === undefined) return
+  try {
+    process.kill(-group, 'SIGKILL')
+  } catch (error) {
+    if (!(error instanceof Error && 'code' in error && error.code === 'ESRCH')) throw error
+  }
+  group = undefined
+}
+process.on('exit', stop)
+process.on('SIGHUP', () => process.exit(129))
+process.on('SIGINT', () => process.exit(130))
+process.on('SIGTERM', () => process.exit(143))
+
 function launch(root: string, stack: Stack, mode: 'build' | 'dev') {
   const command =
     stack === 'astro'
@@ -37,10 +60,18 @@ function launch(root: string, stack: Stack, mode: 'build' | 'dev') {
           mode,
           ...(mode === 'dev' ? ['--ignore-lock', '--host', '127.0.0.1', '--port', '0'] : []),
         ]
-      : mode === 'dev'
-        ? [join(repo, 'framework/dev.ts')]
-        : [join(repo, 'framework/cli/sttc.ts'), mode]
-  return Bun.spawn([process.execPath, ...command], { cwd: root, env, stdout: 'pipe', stderr: 'pipe' })
+      : [join(repo, 'framework/cli/sttc.ts'), mode]
+  const proc = Bun.spawn([process.execPath, ...command], {
+    cwd: root,
+    env,
+    detached: true,
+    stdout: 'pipe',
+    stderr: 'pipe',
+  })
+  group = proc.pid
+  // A failed CLI can leave descendants holding stdout open.
+  void proc.exited.then(stop)
+  return proc
 }
 
 // Calibrate before launch on about:blank and before each save, including across reloads.
@@ -166,7 +197,7 @@ async function sample(page: Page, size: number, pair: number, stack: Stack, orde
       }
     } finally {
       clearTimeout(timeout)
-      server.kill()
+      stop()
       await server.exited
       await output
       stderr = await errors
@@ -186,7 +217,8 @@ assert.equal(version, '7.5.3')
 const browser = await chromium.launch()
 try {
   await log({
-    revision: (await $`git rev-parse HEAD`.cwd(repo).text()).trim(),
+    revision,
+    dirty,
     bun: Bun.version,
     child,
     astro: version,

@@ -46,7 +46,7 @@ test('frames require visible text in the viewport', async () => {
     await page.setContent(
       html('Rooms').replace('<p>', '<p hidden>').replace('<aside>', '<aside style="margin-top:200vh">'),
     )
-    await page.evaluate(observe)
+    await page.evaluate(observe, undefined)
     await page.waitForFunction(() => window.editFrames.has('Rooms'))
     expect(await page.evaluate(() => Array.from(window.editFrames.keys()))).toEqual(['Rooms'])
     await page.locator('p').evaluate((p) => p.removeAttribute('hidden'))
