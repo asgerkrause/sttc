@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+Upgrading from 0.3.3? Start with the [migration checklist](https://github.com/asgerkrause/sttc/blob/main/framework/docs/framework/consumer-upgrades.md). Existing projects keep their own templates, CSS and scripts.
+
+### New options
+
+- Load YAML, JSON and Markdown records with typed collection loaders. Validate fields, resolve records by slug and select rows in order. Existing collections still read only Markdown by default.
+- Generate editor types and check nested template paths with `bun node_modules/@byak/sttc/framework/build/editor-types.ts`. This check runs separately from a build.
+- Read dotted site settings such as `{{site.name}}` in the shell and components. Local data takes precedence.
+- Set `"runtime": "none"` with native scrolling to build without the page runtime. The build rejects scripts and controls that need it. Native scrolling alone keeps `window.snz`.
+- Import the optional agent bridge to let a site approve opening or closing marked disclosures. Links remain read-only.
+- Opt into a small cached WebP background with `<Image preview="true" ... />`. Build and check warn about common invalid responsive `sizes` values.
+
+### Changes to existing sites
+
+- Keep literal dynamic app imports lazy when safe. Deploy all of `dist/assets/js/`, including hashed chunks. Skip the starter app request when its bundle is empty. Browser bundles default to development on Bun 1.4 and 1.5.
+- Reuse one WebP encode when a responsive variant matches the main image.
+- Omit hidden subtrees and closed dialogs from route Markdown and `llms-full.txt`. Closed details and `hidden="until-found"` remain searchable. Use `data-snz-no-markdown` to omit CSS-controlled states.
+- Replace authored generator meta tags with one STTC tag. Check route identity and canonical URLs against discovery files, including both Markdown copies. Trace broken literal links back to source when possible.
+- Reject unsupported CLI options. Show command help without writing files. Launch checks reject retained build errors and scaffold descriptions of `...` or `TODO`.
+- Validate staged dev builds before serving them, discard superseded saves and recover watches when linked sources or media folders move. Reduce repeated builds during editor writes.
+- Add a marketing guide and report pending managed skill updates with `skills sync --check`. New route scaffolds use the local Section contract and new content templates derive canonical paths from routes. Starter styles keep focus visible inside open details.
+
+### Rendering and validation fixes
+
 - Fix a build that never finished when components put two or more external scripts on one page.
 - Keep `$` sequences such as `$$` and `US$"` unchanged in page text, titles, and JSON-LD. They could insert other parts of the page or fail the build.
 - Accept attributes, line breaks, and comments in the shell's empty `<main>`. These published every page without its content. A shell with no empty `<main>` now fails the build.
