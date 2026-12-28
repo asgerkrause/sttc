@@ -120,10 +120,11 @@ bun install
 bun run framework:verify
 bun run browser:install
 bun run test:browser --seeds
-bun framework/tests/browser/marketing-recipe.ts
 ```
 
 `framework:verify` typechecks, runs `check`, runs the framework tests, and exercises fresh creation and a customized historical consumer with the packed package. Browser behavior and seeded regression checks run separately through `test:browser`; CI runs both gates. Browser tooling is development-only. CI runs these gates on Bun 1.4.4 and 1.5.0.
+
+Run `bun framework/tests/browser/marketing-recipe.ts` manually to check signup validation, retry and conversion in Chromium. CI skips this example.
 
 For faster local feedback with Bun 1.5, run these optional checks from the repository root.
 

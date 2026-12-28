@@ -58,7 +58,19 @@ if (import.meta.main) {
           assert.equal(await email.inputValue(), 'reader@example.test')
           assert.deepEqual(await tracks(), [])
           assert.equal(await button.textContent(), 'Try again')
-          assert.ok(await button.evaluate((element) => element.matches(':focus')))
+          const schemes: Array<'light' | 'dark'> = ['light', 'dark']
+          for (const colorScheme of schemes) {
+            await page.emulateMedia({ colorScheme })
+            const visible = await button.evaluate((element) => {
+              const style = getComputedStyle(element)
+              return (
+                element.matches(':focus-visible') &&
+                style.outlineStyle !== 'none' &&
+                style.outlineColor !== getComputedStyle(document.body).backgroundColor
+              )
+            })
+            assert.ok(visible, colorScheme + ' retry focus ring')
+          }
           await page.keyboard.press('Enter')
           await status.filter({ hasText: 'Demo signup confirmed' }).waitFor()
           assert.ok(await button.isDisabled())

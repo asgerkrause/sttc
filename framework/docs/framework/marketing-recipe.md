@@ -14,7 +14,7 @@ Start in a fresh site after `bunx @byak/sttc@latest create my-site`, `cd my-site
 
 ```html
 <head>
-  <SEO title="Rail notes" description="Field notes from overnight trains in Scandinavia." />
+  <SEO title="Rail notes" description="Field notes from overnight train journeys across Scandinavia." />
 </head>
 <script type="application/json" data-snz src="story.json"></script>
 
@@ -60,7 +60,7 @@ This synthetic endpoint runs in memory. It returns 503 on the first valid attemp
 
 <style>
   #night-train form { max-width: 40ch; }
-  #night-train button { background: var(--text); color: var(--canvas); text-align: center; }
+  #night-train button { background: var(--text); color: var(--canvas); outline-color: var(--text); text-align: center; }
 </style>
 
 <script>
