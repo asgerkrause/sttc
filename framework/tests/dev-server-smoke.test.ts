@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from 'bun:test'
-import { mkdir, mkdtemp, realpath, rename, rm, symlink, writeFile } from 'fs/promises'
+import { cp, mkdir, mkdtemp, realpath, rename, rm, symlink, writeFile } from 'fs/promises'
 import { tmpdir } from 'os'
 import { delimiter, join } from 'path'
 import { createFixture, startServer } from './browser/fixture'
@@ -20,8 +20,15 @@ async function readStream(stream: ReadableStream<Uint8Array>, onText: (text: str
 }
 
 /** Start dev in `cwd`. `preload` runs before dev.ts, and `env` overrides the environment of dev and its builds. */
-function spawnDev(cwd: string, { preload, env }: { preload?: string; env?: Record<string, string> } = {}) {
-  const proc = Bun.spawn([process.execPath, ...(preload ? ['--preload', preload] : []), join(packageRoot, 'dev.ts')], {
+function spawnDev(
+  cwd: string,
+  {
+    framework = packageRoot,
+    preload,
+    env,
+  }: { framework?: string; preload?: string; env?: Record<string, string> } = {},
+) {
+  const proc = Bun.spawn([process.execPath, ...(preload ? ['--preload', preload] : []), join(framework, 'dev.ts')], {
     cwd,
     env: { ...process.env, PORT: '0', HOST: '127.0.0.1', ...env },
     stdout: 'pipe',
@@ -261,20 +268,101 @@ exit $code
 }
 
 describe.concurrent('dev server smoke', () => {
-  test('reuses the renderer for page saves and validates before publishing discovery', async () => {
+  test('page saves pick up package entry changes and new public environment values', async () => {
     const dir = await makeDevProject()
-    const gate = await tempDir('snz-dev-process-')
+    const pkg = join(dir, 'node_modules/choice')
+    await mkdir(pkg, { recursive: true })
+    await writeFile(join(pkg, 'package.json'), '{"main":"a.js"}')
+    await writeFile(join(pkg, 'a.js'), 'window.choice = "first-entry"')
+    await writeFile(join(pkg, 'b.js'), 'window.choice = "second-entry"')
+    await writeFile(join(dir, 'src/app.ts'), 'import "choice"; window.value = process.env.PUBLIC_DEV_PROBE')
+    const page = join(dir, 'src/pages/docs.html')
+    await writeFile(page, '<h1>Original</h1>')
+    const base = await spawnDev(dir).ready
+    async function save(title: string) {
+      await writeFile(page, `<h1>${title}</h1>`)
+      await waitFor(async () => (await text(base + '/docs/')).body.includes(`>${title}</h1>`))
+      const app = (await text(base)).body.match(/src="(\/assets\/js\/app\.[a-f0-9]+\.js)"/)
+      if (!app) throw new Error('Missing app')
+      return (await text(base + app[1])).body
+    }
+    expect(await save('First')).toContain('first-entry')
+    expect(await save('Second')).toContain('first-entry')
+    await writeFile(join(pkg, 'package.json'), '{"main":"b.js"}')
+    expect(await save('Third')).toContain('second-entry')
+    await rm(join(pkg, 'a.js'))
+    expect(await save('Fourth')).toContain('second-entry')
+    await writeFile(join(dir, '.env'), 'PUBLIC_DEV_PROBE=added-after-startup')
+    expect(await save('Fifth')).toContain('added-after-startup')
+  }, 40_000)
+
+  test('recovers after the renderer dies while holding the build lock', async () => {
+    const dir = await makeDevProject()
+    const framework = join(await tempDir('snz-dev-crash-'), 'framework')
+    for (const path of ['build', 'runtime', 'dev.ts'])
+      await cp(join(packageRoot, path), join(framework, path), { recursive: true })
+    await cp(join(packageRoot, '../package.json'), join(framework, '../package.json'))
+    const entry = join(framework, 'build/index.ts')
+    const source = await Bun.file(entry).text()
     await writeFile(
-      join(gate, 'bun'),
-      `#!/bin/sh
-echo '[spawn]'
-exec "${process.execPath}" "$@"
-`,
-      { mode: 0o755 },
+      entry,
+      source.replace(
+        'await acquireBuildLock(context)',
+        `await acquireBuildLock(context)
+    if (await Bun.file('.crash').exists()) process.exit(1)`,
+      ),
     )
     const page = join(dir, 'src/pages/docs.html')
     await writeFile(page, '<h1>Original</h1>')
-    const dev = spawnDev(dir, { env: { PATH: `${gate}${delimiter}${process.env.PATH}` } })
+    const dev = spawnDev(dir, { framework })
+    const docs = (await dev.ready) + '/docs/'
+    expect((await text(docs)).body).toContain('>Original</h1>')
+    await writeFile(join(dir, '.crash'), '')
+    await writeFile(page, '<h1>Interrupted</h1>')
+    await waitFor(async () => dev.output().includes('Build failed'))
+    expect(await Bun.file(join(dir, '.snz/build.lock/pid')).exists()).toBe(true)
+    await rm(join(dir, '.crash'))
+    await writeFile(page, '<h1>Recovered</h1>')
+    await waitFor(async () => (await text(docs)).body.includes('>Recovered</h1>'))
+
+    // Another live owner must keep its lock even beyond the stale-lock grace period.
+    const lock = join(dir, '.snz/build.lock')
+    await waitFor(async () => dev.count('built ') === 2)
+    await Bun.sleep(100)
+    await mkdir(lock)
+    await writeFile(join(lock, 'pid'), String(process.pid))
+    await writeFile(page, '<h1>Queued</h1>')
+    await Bun.sleep(2500)
+    expect(await Bun.file(join(lock, 'pid')).text()).toBe(String(process.pid))
+    expect((await text(docs)).body).toContain('>Recovered</h1>')
+    await rm(lock, { recursive: true })
+    await waitFor(async () => (await text(docs)).body.includes('>Queued</h1>'))
+  }, 40_000)
+
+  test('coalesces a truncate and delayed writes into one page build', async () => {
+    const dir = await makeDevProject()
+    const page = join(dir, 'src/pages/docs.html')
+    await writeFile(page, '<h1>Original</h1>')
+    const dev = spawnDev(dir)
+    const docs = (await dev.ready) + '/docs/'
+    await writeFile(page, '<h1>Warm</h1>')
+    await waitFor(async () => (await text(docs)).body.includes('>Warm</h1>'))
+    await Bun.sleep(150)
+    await writeFile(page, '')
+    await Bun.sleep(12)
+    await writeFile(page, '<h1>Partial</h1>')
+    await Bun.sleep(18)
+    await writeFile(page, '<h1>Complete</h1>')
+    await waitFor(async () => (await text(docs)).body.includes('>Complete</h1>'))
+    await untilQuiet(dev)
+    expect(dev.count('built ')).toBe(3)
+  }, 40_000)
+
+  test('validates page saves before publishing discovery', async () => {
+    const dir = await makeDevProject()
+    const page = join(dir, 'src/pages/docs.html')
+    await writeFile(page, '<h1>Original</h1>')
+    const dev = spawnDev(dir)
     const docs = (await dev.ready) + '/docs/'
     for (const title of ['First save', 'Second save']) {
       await writeFile(page, `<head><SEO title="${title}" /></head><h1>${title}</h1>`)
@@ -287,7 +375,6 @@ exec "${process.execPath}" "$@"
     expect(await Bun.file(join(dir, 'dist/docs/index.md')).text()).toContain('Second save')
     await writeFile(page, '<h1>Repaired</h1>')
     await waitFor(async () => (await text(docs)).body.includes('>Repaired</h1>'))
-    expect(dev.count('[spawn]')).toBe(1)
   }, 40_000)
 
   test('serves consecutive edits, deletions and recovery on a directory route', async () => {

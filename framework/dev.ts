@@ -1,4 +1,3 @@
-import { Worker, parentPort } from 'node:worker_threads'
 import { lstatSync, readlinkSync, realpathSync, watch } from 'fs'
 import { lstat, readdir, stat } from 'fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'path'
@@ -35,10 +34,17 @@ function broadcast(event: string, data: unknown = {}) {
   }
 }
 
-let renderer: Worker | undefined
+// Import the renderer during the save window, but only read the project after the scan.
+function prepareBuild() {
+  return spawn(['bun', import.meta.path, '--prepare-build'], {
+    stdin: 'pipe',
+    cwd: root,
+    stdout: 'inherit',
+    stderr: 'inherit',
+    env: { ...process.env, SNZ_DEV: '1' },
+  })
+}
 
-// Keep the renderer warm only across page saves. Other inputs can change module resolution,
-// environment or the renderer itself. Start fresh for those and for folder recovery.
 function pageEdit(files: Map<string, string>) {
   if (files.size !== builtFrom.size) return false
   for (const [file, stamp] of files) {
@@ -48,40 +54,12 @@ function pageEdit(files: Map<string, string>) {
   return true
 }
 
-async function buildPages() {
-  if (!renderer) {
-    renderer = new Worker(import.meta.path, { env: { ...process.env, SNZ_DEV: '1' } })
-    renderer.on('error', (error) => console.error(error))
-  }
-  const worker = renderer
-  return new Promise<number>((resolve) => {
-    function exited() {
-      renderer = undefined
-      resolve(1)
-    }
-    worker.once('exit', exited)
-    worker.once('message', (code: unknown) => {
-      worker.off('exit', exited)
-      resolve(code === 0 ? 0 : 1)
-    })
-    worker.postMessage('build')
-  })
-}
+let prepared: ReturnType<typeof prepareBuild> | undefined
 
-async function coldBuild() {
-  await renderer?.terminate()
-  renderer = undefined
-  const proc = spawn(['bun', join(packageRoot, 'build', 'index.ts')], {
-    cwd: root,
-    stdout: 'inherit',
-    stderr: 'inherit',
-    env: { ...process.env, SNZ_DEV: '1' },
-  })
-  return proc.exited
-}
-
-async function runBuild(warm: boolean) {
-  const code = await (warm ? buildPages() : coldBuild())
+async function runBuild(proc = prepareBuild()) {
+  proc.stdin.write('build')
+  proc.stdin.end()
+  const code = await proc.exited
   buildId = crypto.randomUUID()
   if (code !== 0) {
     console.error('Build failed')
@@ -107,11 +85,16 @@ async function check() {
   const scanMs = performance.now() - started
   const changed = !Bun.deepEquals(files, builtFrom)
   const build = changed || performance.now() >= retryAt
+  const child = prepared
+  prepared = undefined
+  // Bun loads environment and module configuration on startup. Discard speculative
+  // imports if the scan found any other change, including a renderer edit.
+  const reuse = child && child.exitCode === null && changed && pageEdit(files)
+  if (child && !reuse) child.stdin.end()
   if (build) {
-    const warm = changed && pageEdit(files)
     builtFrom = files
     const folders = folderStamps(files, roots)
-    await runBuild(warm)
+    await runBuild(reuse ? child : undefined)
     retryAt = Infinity
     // A folder move needs one prompt retry. Repeated editor temp files also change directory timestamps.
     if (!Bun.deepEquals(folders, folderStamps(files, roots))) retryAt = changed ? 0 : performance.now() + RESCAN_MS
@@ -132,12 +115,15 @@ function scheduleCheck(delay: number) {
 
 function onWatch(_event: string, filename: string | null) {
   if (filename && shouldIgnoreWatch(filename)) return
+  if (!checking && !prepared && filename?.endsWith('.html')) {
+    prepared = prepareBuild()
+    // A pending idle scan might otherwise read the file between truncate and write.
+    scheduleCheck(DEBOUNCE_MS)
+    return
+  }
   if (checking) changedWhileChecking = true
   // Later events must not keep pushing an already scheduled scan into the future.
-  else {
-    const delay = filename?.endsWith('.html') ? 4 : DEBOUNCE_MS
-    if (nextCheck > performance.now() + delay) scheduleCheck(delay)
-  }
+  else if (nextCheck > performance.now() + DEBOUNCE_MS) scheduleCheck(DEBOUNCE_MS)
 }
 
 function shouldIgnoreWatch(filename: string) {
@@ -362,11 +348,12 @@ async function fileStamps(dir: string, recursive: boolean, seen = new Set<string
       if (entry.isDirectory()) {
         return recursive && entry.name !== '.git' && entry.name !== 'node_modules' ? fileStamps(path, true, seen) : []
       }
-      if (shouldIgnoreWatch(entry.name)) return []
+      const environment = dir === root && /^\.env(?:\.|$)/.test(entry.name)
+      if (!environment && shouldIgnoreWatch(entry.name)) return []
       // `sttc dev > dev.log` in the project root must not rebuild on its own output.
       if (dir === root && /\.(log|out)$/.test(entry.name)) return []
       const file = await stat(path).catch(() => null)
-      if (entry.isSymbolicLink() && file?.isDirectory()) {
+      if (!environment && entry.isSymbolicLink() && file?.isDirectory()) {
         const target = resolveNow(path)
         if (!isSourceFolder(target)) return []
         // A module link can switch between two directories whose files are already tracked.
@@ -498,14 +485,9 @@ async function scanSources() {
   return { files, roots }
 }
 
-if (parentPort) {
-  const port = parentPort
+if (process.argv[2] === '--prepare-build') {
   const { runBuildCli } = await import('./build/index')
-  port.on('message', async () => {
-    process.exitCode = 0
-    await runBuildCli()
-    port.postMessage(process.exitCode)
-  })
+  if ((await Bun.stdin.text()) === 'build') await runBuildCli()
 } else {
   await check()
   const server = await startServer()
