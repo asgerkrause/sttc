@@ -2,7 +2,7 @@
 
 On an HTML watch event, dev schedules a scan after 1 ms. If only existing pages changed, a fresh Bun process can render and validate staged output during the 50 ms editor window. Before allowing that early build to publish output or an error page, the server waits out that window and compares source and folder stamps again. If they differ, the process discards the result without a reload and the server retries after 50 ms. The retry uses the normal validated build path so sustained saves cannot indefinitely postpone publication.
 
-After a successful page edit, dev prepares one child for the next save. It imports the renderer and waits for permission to start its first and only build. An idle child used 28.3 MiB resident memory in one Linux measurement. Other tracked changes, including root environment files, discard that child. Environment values inherited when dev starts still require a restart to change. Each build owns its lock under a separate PID. Production builds use the same checks and publication path as before.
+After each successful build, including startup, dev starts one child with the server’s Bun executable. The server prints the URL without waiting for the renderer import to finish. An immediate save can still pay part of that cost. The child waits on stdin for its first and only build and exits on EOF when dev stops. This reserves memory even before the first edit. An idle child used 28.3 MiB resident memory in one Linux measurement. Other tracked changes, including root environment files, discard that child. Environment values inherited when dev starts still require a restart to change. Each build owns its lock under a separate PID. Production builds use the same checks and publication path as before.
 
 ## Warm body edits
 

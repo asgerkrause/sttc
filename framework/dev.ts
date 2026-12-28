@@ -55,7 +55,7 @@ function remember(message: unknown) {
 // A fresh child owns the lock. Only page edits may stage during the editor's save window.
 function preparePage() {
   const ready = Promise.withResolvers<boolean>()
-  const proc = spawn(['bun', import.meta.path, '--stage-page'], {
+  const proc = spawn([process.execPath, import.meta.path, '--stage-page'], {
     cwd: root,
     stdin: 'pipe',
     stdout: 'inherit',
@@ -116,10 +116,9 @@ async function runBuild(current?: () => Promise<boolean>, source?: string) {
     }
     gate.resolve()
     publishing = undefined
-    if (code === 0) nextPage = preparePage()
   } else {
     pending?.proc.stdin.end()
-    code = await spawn(['bun', join(packageRoot, 'build', 'index.ts'), '--dev-snapshot'], {
+    code = await spawn([process.execPath, join(packageRoot, 'build', 'index.ts'), '--dev-snapshot'], {
       cwd: root,
       ipc: remember,
       stdout: 'inherit',
@@ -135,6 +134,7 @@ async function runBuild(current?: () => Promise<boolean>, source?: string) {
     console.error('Build failed')
     broadcast('build-error')
   } else {
+    nextPage = preparePage()
     const slug = incremental && source ? slugFromPageRel(source.slice('src/pages/'.length)) : undefined
     broadcast('reload', slug ? { from, build: buildId, slug } : {})
   }
