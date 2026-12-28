@@ -385,3 +385,33 @@ browserTest(
   },
   30_000,
 )
+
+for (const [name, css] of [
+  ['viewport edge', 'main{padding-top:780px}'],
+  ['below fold', 'main{padding-top:1500.5px}'],
+])
+  browserTest(
+    'visible disclosure ' + name,
+    async () => {
+      const root = await prepareTask('accessible-disclosure')
+      const home = join(root, 'src/pages/index.html')
+      await Bun.write(home, (await Bun.file(home).text()) + details + '<style>' + css + '</style>')
+      await checkFixture(root, 'accessible-disclosure')
+    },
+    30_000,
+  )
+
+for (const css of [
+  'main{padding-top:800.75px}',
+  'html,body{height:100%}body{overflow-x:hidden}main{padding-top:1200px}',
+  'main{overflow:hidden}h1{font-size:32px;line-height:1.1;margin:0}',
+])
+  browserTest(
+    'visible services ' + css,
+    async () => {
+      const root = await prepareTask('branded-page')
+      await Bun.write(join(root, 'src/pages/services.html'), services + '<style>' + css + '</style>')
+      await checkFixture(root, 'branded-page')
+    },
+    30_000,
+  )

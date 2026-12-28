@@ -189,10 +189,10 @@ async function changedPixels(page: Page, before: Buffer, after: Buffer) {
 async function readable(item: Locator, copy?: string) {
   const page = item.page()
   assert(await item.isVisible(), 'Unreadable ' + item)
-  await item.scrollIntoViewIfNeeded()
+  await item.evaluate((el) => el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' }))
   const probe = await item.evaluateHandle((el, copy) => {
     const bounds = el.getBoundingClientRect()
-    if (bounds.left < 0 || bounds.right > innerWidth) throw new Error('Unreadable horizontal bounds')
+    if (bounds.left < -1 || bounds.right > innerWidth + 1) throw new Error('Unreadable horizontal bounds')
     const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
     const ranges: Range[] = []
     const boxes: DOMRect[] = []
@@ -204,14 +204,22 @@ async function readable(item: Locator, copy?: string) {
       ranges.push(range)
       for (const box of range.getClientRects()) {
         if (!box.width || !box.height) continue
-        if (box.left < 0 || box.right > innerWidth || box.top < 0 || box.bottom > innerHeight)
+        if (box.left < -1 || box.right > innerWidth + 1 || box.top < -1 || box.bottom > innerHeight + 1)
           throw new Error('Unreadable range outside viewport')
-        for (let node = text.parentElement; node; node = node.parentElement) {
+        // A font's range can extend beyond the line box without clipping ink.
+        const line = text.parentElement && parseFloat(getComputedStyle(text.parentElement).lineHeight)
+        const tolerance = 1 + Math.max(0, box.height - (line || box.height)) / 2
+        for (
+          let node = text.parentElement;
+          node && node !== document.body && node !== document.documentElement;
+          node = node.parentElement
+        ) {
           const css = getComputedStyle(node)
           const bounds = node.getBoundingClientRect()
           if (
             (css.overflowX !== 'visible' && (box.left < bounds.left - 1 || box.right > bounds.right + 1)) ||
-            (css.overflowY !== 'visible' && (box.top < bounds.top - 1 || box.bottom > bounds.bottom + 1))
+            (css.overflowY !== 'visible' &&
+              (box.top < bounds.top - tolerance || box.bottom > bounds.bottom + tolerance))
           )
             throw new Error('Unreadable clipped text')
         }
@@ -219,10 +227,10 @@ async function readable(item: Locator, copy?: string) {
       }
     }
     if (!boxes.length) throw new Error('Unreadable missing text')
-    const x = Math.floor(Math.min(...boxes.map((b) => b.left))),
-      y = Math.floor(Math.min(...boxes.map((b) => b.top)))
-    const width = Math.ceil(Math.max(...boxes.map((b) => b.right))) - x,
-      height = Math.ceil(Math.max(...boxes.map((b) => b.bottom))) - y
+    const x = Math.floor(Math.min(...boxes.map((b) => Math.max(0, b.left)))),
+      y = Math.floor(Math.min(...boxes.map((b) => Math.max(0, b.top))))
+    const width = Math.ceil(Math.max(...boxes.map((b) => Math.min(innerWidth, b.right)))) - x,
+      height = Math.ceil(Math.max(...boxes.map((b) => Math.min(innerHeight, b.bottom)))) - y
     return {
       highlight: new Highlight(...ranges),
       size: parseFloat(getComputedStyle(el).fontSize),
