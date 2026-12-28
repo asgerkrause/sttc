@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { briefs } from '../benchmarks/marketing/briefs'
@@ -42,6 +42,40 @@ test('source audit rejects stale titles and unrelated changes', async () => {
       expect(() => audit(dir, brief)).toThrow()
       await rm(join(dir, 'after/extra'))
     }
+  } finally {
+    await rm(dir, { recursive: true })
+  }
+})
+
+test('source audit checks binary bytes, empty files, entry types and modes independent of Git prefixes', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'reference-tree-'))
+  try {
+    const brief = briefs.tide
+    for (const phase of ['before', 'after']) {
+      await Bun.write(
+        join(dir, phase, 'src/data/copy.json'),
+        JSON.stringify({ title: phase === 'before' ? brief.before : brief.after }, null, 2),
+      )
+    }
+    const patch = audit(dir, brief)
+    expect(Bun.spawnSync(['git', 'init', '-q'], { cwd: dir }).exitCode).toBe(0)
+    expect(Bun.spawnSync(['git', 'config', '--local', 'diff.noprefix', 'true'], { cwd: dir }).exitCode).toBe(0)
+    expect(audit(dir, brief)).toBe(patch)
+    const after = join(dir, 'after/asset')
+    const before = join(dir, 'before/asset')
+    await Bun.write(after, '')
+    expect(() => audit(dir, brief)).toThrow()
+    await Bun.write(after, new Uint8Array([0, 1]))
+    expect(() => audit(dir, brief)).toThrow()
+    await Bun.write(before, new Uint8Array([0, 2]))
+    expect(() => audit(dir, brief)).toThrow()
+    await Bun.write(before, new Uint8Array([0, 1]))
+    expect(audit(dir, brief)).toContain(brief.after)
+    await chmod(after, 0o755)
+    expect(() => audit(dir, brief)).toThrow()
+    await rm(after)
+    await mkdir(after)
+    expect(() => audit(dir, brief)).toThrow()
   } finally {
     await rm(dir, { recursive: true })
   }

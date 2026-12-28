@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { lstatSync, readFileSync, readdirSync } from 'node:fs'
 import { cp, mkdir, mkdtemp, readFile, readdir } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -93,10 +94,14 @@ async function inspect(browser: Browser, origin: string, dir: string) {
       new URL(route.request().url()).origin === origin ? route.continue() : route.abort(),
     )
     let attempts = 0
+    let events = 0
     await page.route(origin + '/lead', (route) =>
       route.fulfill(++attempts === 1 ? { status: 503 } : { json: { receipt: 'Confirmed' } }),
     )
-    await page.route(origin + '/events', (route) => route.fulfill({ status: 204 }))
+    await page.route(origin + '/events', (route) => {
+      events++
+      return route.fulfill({ status: 204 })
+    })
     const keys = []
     for (const path of paths) {
       await page.goto(origin + path)
@@ -123,7 +128,17 @@ async function inspect(browser: Browser, origin: string, dir: string) {
         await page.getByText('Try again').waitFor()
         await page.keyboard.press('Enter')
         await page.getByText('Confirmed').waitFor()
+        const receipt = page.locator('output:focus-visible')
+        assert.equal(await receipt.innerText(), 'Confirmed')
+        assert.equal(await receipt.evaluate((el) => getComputedStyle(el).outlineStyle), 'solid')
+        assert.ok(await page.getByRole('button', { name: 'Sent' }).isDisabled())
+        keys.push([path, 'OUTPUT'])
+        await page.screenshot({ path: image + '-success.png', fullPage: true })
+        await page.keyboard.press('Enter')
+        await page.evaluate(() => document.forms[0].requestSubmit())
+        await page.waitForTimeout(500)
         assert.equal(attempts, 2)
+        assert.equal(events, 1)
       } else await page.waitForURL(origin + '/contact/')
     }
     await Bun.write(join(dir, width + '-keyboard.json'), JSON.stringify(keys))
@@ -158,21 +173,44 @@ async function calibrate(browser: Browser, dir: string, stack: string, name: str
 }
 
 export function audit(dir: string, brief: Brief) {
-  const diff = Bun.spawnSync(['git', 'diff', '--no-index', '--no-ext-diff', '--no-color', 'before', 'after'], {
-    cwd: dir,
-  })
-  assert.equal(diff.exitCode, 1)
-  const patch = diff.stdout.toString()
-  assert.deepEqual(
-    patch.split('\n').filter((line) => /^[+-]/.test(line)),
-    [
-      '--- a/before/src/data/copy.json',
-      '+++ b/after/src/data/copy.json',
-      '-  "title": "' + brief.before + '"',
-      '+  "title": "' + brief.after + '"',
-    ],
-  )
-  return patch
+  const copy = 'src/data/copy.json'
+  const oldLine = '  "title": "' + brief.before + '"'
+  const newLine = '  "title": "' + brief.after + '"'
+  let line = 0
+  function compare(path: string) {
+    const before = join(dir, 'before', path)
+    const after = join(dir, 'after', path)
+    const stat = lstatSync(before)
+    assert.equal(lstatSync(after).mode, stat.mode, path)
+    if (stat.isDirectory()) {
+      const names = readdirSync(before).sort()
+      assert.deepEqual(readdirSync(after).sort(), names, path)
+      for (const name of names) compare(join(path, name))
+      return
+    }
+    assert.ok(stat.isFile(), path)
+    let expected = readFileSync(before)
+    if (path === copy) {
+      const lines = expected.toString().split('\n')
+      const index = lines.indexOf(oldLine)
+      assert.ok(index >= 0 && index === lines.lastIndexOf(oldLine))
+      assert.ok(Buffer.from(lines.join('\n')).equals(expected))
+      line = index + 1
+      lines[index] = newLine
+      expected = Buffer.from(lines.join('\n'))
+    }
+    assert.ok(readFileSync(after).equals(expected), path)
+  }
+  compare('')
+  assert.ok(line > 0, 'missing title source')
+  return [
+    '--- before/' + copy,
+    '+++ after/' + copy,
+    '@@ -' + line + ' +' + line + ' @@',
+    '-' + oldLine,
+    '+' + newLine,
+    '',
+  ].join('\n')
 }
 
 if (import.meta.main) {

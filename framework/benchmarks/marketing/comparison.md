@@ -26,7 +26,8 @@ The [runner](sites/run.ts) prints a fresh temporary directory first. Keep it pri
 Both implementations share the initial copy, system fonts, CSS and form handler. Each reads the story title at build time for the home link, heading and document title. Neither needs a CMS for this edit.
 
 - **STTC** uses the checkout CLI, one shell, four route files, a required 404 and generated site settings. Route data and `<SEO>` supply metadata. The renderer writes the sitemap. Two early builds rejected a script in the route body and head. Moving the handler to `src/app.js` fixed both. A third build exposed the missing 404. STTC also reports the absent optional OG image. These fixtures cover the brief, with no production launch check.
-- **Astro** uses one rest route with four static paths and one XML endpoint. The template supplies the canonical. The endpoint repeats the path list, which can drift as routes change. The first CLI path missed the extra brief directory. The corrected command resolves the pinned `astro@7.5.3` from the scratch install. The Bun `1.4.4` install reported 188 packages on Linux x64. Its [private manifest](sites/astro/package.json) and lock stay outside the root workspace and consumer package.
+- **Astro** uses one rest route with four static paths and one XML endpoint. The template supplies the canonical. This fixture repeats the route list in the endpoint. Sharing the list with the template would prevent drift. The first CLI path missed the extra brief directory. The corrected command resolves the pinned `astro@7.5.3` from the scratch install. The Bun `1.4.4` install reported 188 packages on Linux x64. Its [private manifest](sites/astro/package.json) and lock stay outside the root workspace and consumer package.
+- **Asset handling** differs by fixture. Astro copies the CSS and contact script unchanged from `public/`, bypassing its asset pipeline. STTC bundles and hashes both entries. These choices limit comparisons of build times and output sizes.
 - **Shared work** includes the redirect rule, form validation, retry state, receipt and conversion signal. The static builds alone supply neither permanent HTTP redirects nor lead storage. The mocks do not exercise provider configuration, delivery or persistence. Setup work was shared and untimed. Process durations include local load and cache effects.
 
 ## Review
@@ -44,7 +45,7 @@ Codex reviewed Chromium `149.0.7827.55` captures with stack identity visible. Ea
 | STTC Tide | Initial | pass | pass | pass | pass | pass |
 | STTC Tide | Edited | pass | pass | pass | pass | pass |
 
-Kiln pairs a clay-colored wheel motif with large serif headings. Tide uses a compact inventory grid and monospaced details. The new titles fit at both widths. The fleet price wraps on mobile without clipping. Offer details and the primary action remain visible. A dark outline follows keyboard focus, and retry returns focus to Send.
+Kiln pairs a clay-colored wheel motif with large serif headings. Tide uses a compact inventory grid and monospaced details. The new titles fit at both widths. The fleet price wraps on mobile without clipping. Offer details and the primary action remain visible. A dark outline follows keyboard focus, and retry returns focus to Send. Success changes Send to Sent, locks the email field and focuses the receipt.
 
 ## Recommendation
 

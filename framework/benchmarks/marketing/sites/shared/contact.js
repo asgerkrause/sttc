@@ -17,6 +17,10 @@ if (form) {
       send.focus()
       return
     }
+    send.textContent = 'Sent'
+    form.querySelector('input').readOnly = true
+    message.tabIndex = -1
+    message.focus()
     navigator.sendBeacon('/events', 'lead')
   }
   send.disabled = false
