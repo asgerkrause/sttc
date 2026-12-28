@@ -90,11 +90,12 @@ function renderedImageOptions(instancesByRoute: Map<string, ComposeInstance[]>, 
   for (const { name: component, attrs } of [...instancesByRoute.values()].flat()) {
     if (component !== 'Image') continue
     const name = imageNameFromSrc(attrs.src ?? '')
-    const { max, quality } = imageEncodeOptionsFromAttrs(attrs)
+    const { max, quality, preview } = imageEncodeOptionsFromAttrs(attrs)
     const previous = rendered.get(name)
     rendered.set(name, {
       max: Math.max(previous?.max ?? 0, max),
       quality: Math.max(previous?.quality ?? 0, quality),
+      preview: previous?.preview || preview,
     })
   }
 
@@ -500,7 +501,9 @@ async function buildInto(
   // them without writing assets, and a second one builds with the result.
   const planOnly =
     !encodePlan &&
-    writtenImages.some(({ max, quality }) => max !== DEFAULT_IMAGE_MAX || quality !== DEFAULT_IMAGE_QUALITY)
+    writtenImages.some(
+      ({ max, quality, preview }) => preview || max !== DEFAULT_IMAGE_MAX || quality !== DEFAULT_IMAGE_QUALITY,
+    )
   const imageRoots = await imageSourceRoots(context.rootDir)
   const imagesDist = join(context.distDir, 'assets', 'images')
   // Build cache, not public output. Vercel keeps node_modules between builds, so this survives deploys.
@@ -623,7 +626,9 @@ async function buildInto(
   }
   const images = Object.keys(imageMeta)
   const oversized = !encodePlan && !planOnly && images.some(isOversized)
-  if (planOnly || oversized) {
+  // Forwarded previews can first appear during composition. Keep the existing WebPs for the second pass.
+  const missingPreview = !encodePlan && images.some((name) => imageOptions[name]?.preview)
+  if (planOnly || oversized || missingPreview) {
     if (oversized) {
       const right = images.filter((name) => !isOversized(name))
       await pruneStaleImages(imagesDist, join(imageCacheRoot, 'images'), right)
