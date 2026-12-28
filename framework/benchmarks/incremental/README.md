@@ -25,3 +25,27 @@ Run `bun test framework/benchmarks/incremental` locally after `bun run browser:i
 - `automationMs` ends when Playwright returns the matching frame handle. It can include extra polling or navigation delay.
 
 The printed directory retains `raw.jsonl` with revisions, environment, load, pair IDs, generations, updates, file counts and timings. A failed sample stops the run and preserves scratch and diagnostics. Successful scratch sites are removed. Complete runs report medians and nearest-rank p95 for durations and paired baseline/candidate ratios. Speedup p5 shows the slower tail and p95 the faster tail. `misses10x` counts individual 1,000-page warm pairs below 10× separately for publication and frame. A smoke run only checks the harness.
+
+## Created starter and second baseline
+
+Use a checkout containing both historical commits. `--baseline` accepts an unambiguous 7–40 digit hexadecimal commit hash. The default stays `4b90e01`. The first command checks the harness. The second requires a candidate that patches.
+
+```sh
+bun framework/benchmarks/incremental/run.ts --starter --baseline 2287ebe --smoke
+bun framework/benchmarks/incremental/run.ts --starter --baseline 2287ebe --expect-update patch
+```
+
+Each archive runs its own `sttc create` once. The runner compares every created `src/` path and byte, requires default Lenis scrolling and copies each untouched project for each session. It runs that revision's dev and build entry points directly. Package installation and creation time are excluded. The child Bun version must match the runner. Both versions and both full commit hashes appear in the first raw record.
+
+Only the text of the first hero paragraph changes. Pair zero also writes two versions back to back and requires the final save at publication and in the viewport. This checks coalescing within one editor window. It does not simulate a second write during a slow build. The starter prioritizes the aggregate and home HTML at publication. Timed first and warm saves report patch and reload counts by side. `2287ebe` reloads. Use `--expect-update reload` to assert that behavior on a candidate or `--expect-update patch` to require same-document updates, including preflight. The observer checks exact text, visibility and viewport intersection. It cannot detect every overlay or prove that application state survived.
+
+## Opt-in performance verdict
+
+Run both commands against the same committed candidate on Bun 1.5.0. Each exits nonzero on a miss and records failing metrics in its own raw file.
+
+```sh
+bun framework/benchmarks/incremental/run.ts --gate
+bun framework/benchmarks/incremental/run.ts --gate --baseline 2287ebe
+```
+
+Both runs require 30 pairs per size. Each compares candidate duration medians with its own baseline. Cold readiness and parent and shared publication and frame medians may rise by at most 5% at either size. Against `4b90e01` only, both 1,000-page warm medians of paired baseline/candidate ratios must reach 10×. First saves and p95 remain descriptive. The gate rejects smoke, starter, other revisions and other Bun versions. A smoke sample gives no speedup verdict.
