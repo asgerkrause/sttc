@@ -119,3 +119,41 @@ test('absent optional fields can resemble other row and site keys', async () => 
     await rm(cwd, { recursive: true, force: true })
   }
 })
+
+test('uncertain paths suggest the nearest key without blocking type generation', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'sttc-suggestions-'))
+  try {
+    await Bun.write(
+      join(cwd, 'src/site.json'),
+      '{"name":"Example","description":"Example site","url":"https://example.org"}',
+    )
+    const data = { items: [{ line1: 'One', data: 1, tags: [], name: 'One', description: 'Text', descriptor: 'Other' }] }
+    await Bun.write(
+      join(cwd, file),
+      `<script type="application/json" data-snz>${JSON.stringify(data)}</script>
+{#each items as item}
+{{item.line2}}
+{{item.date}}
+{{item.tag}}
+{{item.names}}
+{{item.desciptoin}}
+{/each}`,
+    )
+    const result = Bun.spawnSync([process.execPath, command], { cwd })
+    const warnings = result.stderr.toString()
+    for (const [line, path, suggestion] of [
+      [3, 'line2', 'line1'],
+      [4, 'date', 'data'],
+      [5, 'tag', 'tags'],
+      [6, 'names', 'name'],
+      [7, 'desciptoin', 'description'],
+    ]) {
+      expect(warnings).toContain(`Warning: Unknown template path "item.${path}" (${file}:${line})`)
+      expect(warnings).toContain(`Did you mean "item.${suggestion}"?`)
+    }
+    expect(result.exitCode).toBe(0)
+    expect(await Bun.file(join(cwd, '.snz/template-types.d.ts')).text()).toContain('"description": string')
+  } finally {
+    await rm(cwd, { recursive: true, force: true })
+  }
+})

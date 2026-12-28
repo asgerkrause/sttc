@@ -37,15 +37,20 @@ function typeOf(values: unknown[]): string {
   return [...types].join(' | ') || 'unknown'
 }
 
-// Accept one edit or an adjacent transposition. Singular and plural fields can coexist.
-function nearMiss(a: string, b: string): boolean {
-  if (a.length > b.length) return nearMiss(b, a)
-  if (b.length - a.length > 1 || b === a + 's') return false
+// Only explore the first mismatch, with at most two edits including adjacent swaps.
+function withinEdits(a: string, b: string, budget: number): boolean {
+  if (!budget) return a === b
+  if (Math.abs(a.length - b.length) > budget) return false
   let i = 0
   while (i < a.length && a[i] === b[i]) i++
-  if (a.length < b.length) return a.slice(i) === b.slice(i + 1)
+  if (i === a.length || i === b.length) return true
+  const left = a.slice(i + 1)
+  const right = b.slice(i + 1)
   return (
-    a.slice(i + 1) === b.slice(i + 1) || (a[i] === b[i + 1] && a[i + 1] === b[i] && a.slice(i + 2) === b.slice(i + 2))
+    withinEdits(left, right, budget - 1) ||
+    withinEdits(left, b.slice(i), budget - 1) ||
+    withinEdits(a.slice(i), right, budget - 1) ||
+    (a[i] === right[0] && b[i] === left[0] && withinEdits(left.slice(1), right.slice(1), budget - 1))
   )
 }
 
@@ -60,14 +65,23 @@ function checkPaths(source: string, file: string, context: Map<string, unknown[]
       const members = fields(values.filter(record))
       const found = members.find((member) => member.key === part)
       if (!found) {
-        // An optional field can be absent from every example. Report only close spellings.
-        const nearest = members.find(({ key }) => nearMiss(part, key))?.key
+        // Short keys need a closer match. Missing optional fields can resemble a typo.
+        const oneEdit = members.find(({ key }) => withinEdits(part, key, 1))
+        const nearest = oneEdit ?? (part.length >= 5 && members.find(({ key }) => withinEdits(part, key, 2)))
         if (nearest) {
-          parts[i] = nearest
-          throw buildErrorAt(`Unknown template path "${path}"`, source, index, {
+          parts[i] = nearest.key
+          const diagnostic = buildErrorAt(`Unknown template path "${path}"`, source, index, {
             file,
             hint: `Did you mean "${[root, ...parts].join('.')}"?`,
           })
+          // A single edit changing two positions is an adjacent transposition.
+          if (
+            oneEdit &&
+            part.length === oneEdit.key.length &&
+            [...part].filter((letter, j) => letter !== oneEdit.key[j]).length === 2
+          )
+            throw diagnostic
+          console.warn(diagnostic.toPretty().replace(/^BuildError:/, 'Warning:'))
         }
         return []
       }
