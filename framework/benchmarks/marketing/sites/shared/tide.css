@@ -1,0 +1,18 @@
+:root {
+  --ink: #072945;
+  --paper: #f0f7fa;
+  --accent: #005ba6;
+}
+h1 {
+  font-size: clamp(2.5rem, 5vw, 4.5rem);
+}
+p,
+nav {
+  font-family: ui-monospace, monospace;
+}
+main::before {
+  background:
+    repeating-linear-gradient(90deg, transparent 0 23%, var(--paper) 23% 25%),
+    repeating-linear-gradient(0deg, transparent 0 18%, var(--paper) 18% 20%),
+    linear-gradient(135deg, #005ba6 50%, #087977 50%);
+}

@@ -1,0 +1,40 @@
+---
+import copy from '../data/copy.json'
+export function getStaticPaths() {
+  return [
+    { params: { slug: undefined }, props: { title: copy.home, text: copy.brand } },
+    { params: { slug: 'offer' }, props: { title: copy.offer, text: copy.detail } },
+    { params: { slug: 'stories/one' }, props: { title: copy.title, text: copy.story } },
+    { params: { slug: 'contact' }, props: { title: copy.contact, text: copy.brand } },
+  ]
+}
+const { title, text } = Astro.props
+const { slug } = Astro.params
+---
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{title}</title>
+  <link rel="canonical" href={new URL(Astro.url.pathname, 'https://example.invalid')}>
+  <link rel="stylesheet" href="/assets/files/site.css">
+</head>
+<body>
+  <main>
+    {slug && <a href="/">Home</a>}
+    <h1>{title}</h1>
+    <p>{text}</p>
+    {!slug && <nav>
+      <a href="/offer/">{copy.offer}</a>
+      <a href="/stories/one/">{copy.title}</a>
+    </nav>}
+    {slug === 'contact' ? <form method="post" action="/lead">
+      <label>Email<input type="email" name="email" autocomplete="email" required></label>
+      <button disabled>Send</button>
+      <output role="status"></output>
+      <script is:inline src="/assets/files/contact.js" defer></script>
+    </form> : <a class="action" href="/contact/">{copy.contact}</a>}
+  </main>
+</body>
+</html>
