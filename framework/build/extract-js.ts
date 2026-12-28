@@ -1,5 +1,6 @@
 import { mkdir, readdir, readFile, rm, writeFile } from 'fs/promises'
 import { basename, dirname, join } from 'path'
+import { writeAppBundles } from './chunks'
 import { buildErrorAt, BuildError } from './errors'
 import { assetHash } from './hash'
 import { htmlTokens, rawElements, readAttr, type HtmlToken } from './tags'
@@ -149,30 +150,59 @@ function publicEnvDefines() {
   return define
 }
 
-function buildBrowserJs(entrypoint: string, outdir: string, options: Pick<Bun.BuildConfig, 'define' | 'naming'> = {}) {
+async function buildBrowserJs(
+  entrypoint: string,
+  outdir: string,
+  options: Pick<Bun.BuildConfig, 'define' | 'splitting'> & { naming?: string } = {},
+) {
   // Bun 1.5 defaults to production. Keep 1.4's mode and development export condition for every browser bundle.
   const mode = (process.env.BUN_ENV ?? process.env.NODE_ENV) || 'development'
-  return Bun.build({
+  const config: Bun.BuildConfig = {
     entrypoints: [entrypoint],
     outdir,
     target: 'browser',
     format: 'esm',
     minify: true,
-    splitting: false,
+    splitting: options.splitting,
+    metafile: options.splitting,
+    // A preload table from the first pass would point at temporary chunk names.
+    modulePreload: false,
     sourcemap: 'none',
-    naming: options.naming,
+    naming: options.splitting ? { entry: options.naming, chunk: 'app-chunk.[hash].[ext]' } : undefined,
     define: { ...options.define, 'process.env.NODE_ENV': JSON.stringify(mode) },
     conditions: mode === 'production' ? [] : ['development'],
     throw: false,
-  })
+  }
+  const result = await Bun.build(config)
+  if (!result.success || !options.splitting) return result
+
+  if (result.metafile && needsUnsplitBundle(result.metafile)) {
+    return Bun.build({ ...config, splitting: false, metafile: false })
+  }
+  return result
 }
 
-async function removeOldAppBundles(distAppDir: string, keep: string) {
-  for (const entry of await readdir(distAppDir).catch(() => [])) {
-    if (/^app(\.[a-f0-9]+)?\.js$/i.test(entry) && entry !== keep) {
-      await rm(join(distAppDir, entry), { force: true })
+function needsUnsplitBundle({ inputs, outputs }: Bun.BuildMetafile) {
+  for (const [path, output] of Object.entries(outputs)) {
+    // Bun 1.4 turns import('./x.css') into a URL for a temporary stylesheet.
+    if (path.startsWith('./app-chunk.') && path.endsWith('.css')) return true
+    const sources = Object.keys(output.inputs)
+    const shared = output.imports.filter(
+      (item) => item.kind === 'import-statement' && Object.hasOwn(outputs, item.path),
+    )
+    // Static chunk imports run first and in a fixed order for every importer.
+    if (shared.length > 1) return true
+    if (shared.length && (sources.length > 1 || Object.keys(outputs[shared[0].path].inputs).length > 1)) return true
+    for (const source of sources) {
+      for (const item of inputs[source]?.imports ?? []) {
+        // Bun lists external imports only on inputs, and can hoist shared code ahead of them.
+        if (shared.length && item.kind === 'import-statement' && item.external) return true
+        // A dynamic edge back into this output can become an undefined require_* call.
+        if (item.kind === 'dynamic-import' && Object.hasOwn(output.inputs, item.entryPoint ?? item.path)) return true
+      }
     }
   }
+  return false
 }
 
 /**
@@ -189,20 +219,22 @@ export async function writeAppJs(srcAppPath: string, distAppDir: string, blocks:
 
   let appImport = ''
   if (await Bun.file(srcAppPath).exists()) {
-    const result = await buildBrowserJs(srcAppPath, appDir, { define: publicEnvDefines() })
+    const result = await buildBrowserJs(srcAppPath, appDir, { define: publicEnvDefines(), splitting: true })
     if (!result.success) {
       const message =
         result.logs
           .map((log) => log.message)
           .filter(Boolean)
           .join('\n') || `Could not bundle ${srcAppPath}`
+      const position = result.logs.find((log) => log.level === 'error')?.position
       throw new BuildError(message, {
-        file: srcAppPath,
+        file: position?.file || srcAppPath,
+        line: position?.line,
         hint: 'Check imports from src/app.js or src/app.ts. Only PUBLIC_* env vars are inlined.',
       })
     }
     // The app stays a module of its own: its minified names and the scripts below cannot capture each other.
-    const output = result.outputs.find((file) => file.path.endsWith('.js'))
+    const output = result.outputs.find((file) => file.kind === 'entry-point' && file.path.endsWith('.js'))
     if (output) {
       const path = `'./app/${basename(output.path)}'`
       const { exports } = new Bun.Transpiler().scan(await output.text())
@@ -214,17 +246,14 @@ export async function writeAppJs(srcAppPath: string, distAppDir: string, blocks:
 
   // Shields the app from a project package.json with "sideEffects": false, which would drop the import.
   await writeFile(join(appDir, 'package.json'), '{}')
-  const out = await minifyBrowserJs(
+  const outputs = await minifyBrowserJs(
     appImport + generatedScriptCode(blocks),
     join(tempDir, 'app.combined.js'),
     blocks,
     srcAppPath,
   )
 
-  const hash = assetHash(out)
-  const filename = `app.${hash}.js`
-  await writeFile(join(distAppDir, filename), out)
-  await removeOldAppBundles(distAppDir, filename)
+  const filename = await writeAppBundles(outputs, distAppDir)
   await rm(tempDir, { recursive: true, force: true })
   return filename
 }
@@ -263,7 +292,10 @@ export async function writeRouterJs(srcRouterPath: string, distJsDir: string): P
 
 async function minifyBrowserJs(code: string, tempFile: string, blocks: ScriptBlock[], appFile: string) {
   await writeFile(tempFile, code)
-  const result = await buildBrowserJs(tempFile, dirname(tempFile), { naming: 'app.min.js' })
+  const result = await buildBrowserJs(tempFile, dirname(tempFile), {
+    splitting: true,
+    naming: 'app.min.[ext]',
+  })
   if (!result.success) {
     // Blame the authored block, never the temp file: the nearest `// build:` marker above the
     // failing line names it. A failure in any other file belongs to the app entry.
@@ -280,6 +312,5 @@ async function minifyBrowserJs(code: string, tempFile: string, blocks: ScriptBlo
       hint: block ? `Fix the <script> in ${block.file ?? block.label}.` : 'Check the bundled output of src/app.ts.',
     })
   }
-  const output = result.outputs.find((file) => file.path.endsWith('.js'))
-  return output ? await output.text() : code
+  return result.outputs
 }
