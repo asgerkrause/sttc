@@ -210,3 +210,46 @@ test('reports the authored lazy module when it fails to parse', async () => {
   await writeFile(lazy, 'export const fee = 1\nexport const = 2')
   await expect(writeAppJs(app, join(root, 'dist'), [])).rejects.toMatchObject({ file: lazy, line: 2 })
 })
+
+test.each(['widget', 'lazy'])('keeps static initialization order when importing %s on demand', async (target) => {
+  const root = await makeTempDir()
+  const app = join(root, 'app.ts')
+  const dist = join(root, 'dist')
+  await writeFile(join(root, 'config.ts'), 'globalThis.CFG = "set"')
+  await writeFile(join(root, 'widget.ts'), 'export const w = globalThis.CFG ?? "unset"')
+  await writeFile(join(root, 'lazy.ts'), 'export { w } from "./widget"')
+  await writeFile(
+    app,
+    `
+    import "./config"
+    import { w } from "./widget"
+    export const value = w
+    export const load = () => import("./${target}")
+  `,
+  )
+  const filename = await writeAppJs(app, dist, [])
+  const run = Bun.spawnSync(
+    [
+      process.execPath,
+      '-e',
+      `
+    const app = await import("./dist/${filename}")
+    console.log(app.value, (await app.load()).w)
+  `,
+    ],
+    { cwd: root },
+  )
+  expect(run.exitCode, run.stderr.toString()).toBe(0)
+  expect(run.stdout.toString().trim()).toBe('set set')
+})
+
+test('keeps a dynamic CSS import callable after removing temporary files', async () => {
+  const root = await makeTempDir()
+  const app = join(root, 'app.ts')
+  const dist = join(root, 'dist')
+  await writeFile(join(root, 'x.css'), 'body { color: red }')
+  await writeFile(app, 'export const load = () => import("./x.css")')
+  const filename = await writeAppJs(app, dist, [])
+  const bundled = await import(join(dist, filename))
+  expect((await bundled.load()).default).toEqual({})
+})

@@ -9,7 +9,9 @@ document.querySelector('#book')?.addEventListener('click', async () => {
 })
 ```
 
-STTC keeps the import lazy when it bundles the app and again when it adds shell, component and route scripts. The browser resolves chunk URLs relative to the importing module, including on nested routes. Imports of the same URL share one module instance per document. A static import elsewhere can still load a shared dependency on page load.
+STTC keeps the import lazy when it bundles the app and again when it adds shell, component and route scripts. The browser resolves chunk URLs relative to the importing module, including on nested routes. Imports of the same URL share one module instance per document.
+
+If the entry statically imports a shared chunk, Bun can run its code before earlier setup imports. STTC rebuilds that pass without splitting to preserve initialization order. It also retries without splitting when Bun emits a separate CSS chunk for a dynamic import. In either case, other lazy modules in that pass can ship in the initial bundle. Keep deferred features independent of startup code and use the project CSS entry for styles.
 
 Deploy the entire `dist/assets/js/` directory. STTC writes `app.<hash>.js` and any `app-chunk.<hash>.js` files there. Changes to a dependency invalidate the chunks that import it and the app entry. A rebuild removes obsolete bundles.
 

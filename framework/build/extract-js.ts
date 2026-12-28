@@ -150,14 +150,14 @@ function publicEnvDefines() {
   return define
 }
 
-function buildBrowserJs(
+async function buildBrowserJs(
   entrypoint: string,
   outdir: string,
-  options: Pick<Bun.BuildConfig, 'define' | 'naming' | 'splitting'> = {},
+  options: Pick<Bun.BuildConfig, 'define' | 'splitting'> & { naming?: string } = {},
 ) {
   // Bun 1.5 defaults to production. Keep 1.4's mode and development export condition for every browser bundle.
   const mode = (process.env.BUN_ENV ?? process.env.NODE_ENV) || 'development'
-  return Bun.build({
+  const config: Bun.BuildConfig = {
     entrypoints: [entrypoint],
     outdir,
     target: 'browser',
@@ -167,11 +167,26 @@ function buildBrowserJs(
     // A preload table from the first pass would point at temporary chunk names.
     modulePreload: false,
     sourcemap: 'none',
-    naming: options.naming,
+    naming: options.splitting ? { entry: options.naming, chunk: 'app-chunk.[hash].[ext]' } : undefined,
     define: { ...options.define, 'process.env.NODE_ENV': JSON.stringify(mode) },
     conditions: mode === 'production' ? [] : ['development'],
     throw: false,
-  })
+  }
+  const result = await Bun.build(config)
+  if (!result.success || !options.splitting) return result
+
+  // Bun can hoist shared code ahead of earlier side effects in the entry.
+  // Bun 1.4 also turns import('./x.css') into a URL for a temporary stylesheet.
+  const entry = result.outputs.find((file) => file.kind === 'entry-point' && file.path.endsWith('.js'))
+  const cssChunk = result.outputs.some(
+    (file) => basename(file.path).startsWith('app-chunk.') && file.path.endsWith('.css'),
+  )
+  const shared =
+    entry &&
+    result.outputs.some((file) => file.kind === 'chunk') &&
+    new Bun.Transpiler().scanImports(await entry.text()).some((item) => item.kind === 'import-statement')
+  if (cssChunk || shared) return Bun.build({ ...config, splitting: false })
+  return result
 }
 
 /**
@@ -263,7 +278,7 @@ async function minifyBrowserJs(code: string, tempFile: string, blocks: ScriptBlo
   await writeFile(tempFile, code)
   const result = await buildBrowserJs(tempFile, dirname(tempFile), {
     splitting: true,
-    naming: { entry: 'app.min.js', chunk: 'app-chunk.[hash].js' },
+    naming: 'app.min.[ext]',
   })
   if (!result.success) {
     // Blame the authored block, never the temp file: the nearest `// build:` marker above the
