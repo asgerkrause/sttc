@@ -39,7 +39,17 @@ const VOID_TAGS = new Set([
   'track',
   'wbr',
 ])
-const SKIPPED_TAGS = new Set(['head', 'svg', 'template'])
+const ENDS_PARAGRAPH = new Set([
+  ...BLOCK_TAGS,
+  ...'blockquote dd dialog dl dt h1 h2 h3 h4 h5 h6 hgroup hr li menu ol pre search table'.split(' '),
+])
+
+function omitted(name: string, attrs: string) {
+  if (name === 'head' || name === 'svg' || name === 'template') return true
+  if (name === 'dialog' && readAttr(attrs, 'open') === undefined) return true
+  const hidden = attrs ? readAttr(attrs, 'hidden') : undefined
+  return hidden !== undefined && decodeEntities(hidden).toLowerCase() !== 'until-found'
+}
 
 /** An element keeps its Markdown only inside elements of a higher rank; elsewhere it is plain text. */
 const RANK = new Map(
@@ -96,8 +106,12 @@ function readTag(html: string, { kind, name, attrs, index, end }: HtmlToken) {
 function parse(html: string) {
   const root: Element = { name: '', attrs: '', children: [], closed: true }
   const open = [root]
+  // Keep parsing omitted subtrees for matching and implied end tags, without collecting their content.
+  let omittedDepth = 0
   let at = 0
-  const add = (child: Element | string) => (open[open.length - 1] ?? root).children.push(child)
+  const add = (child: Element | string) => {
+    if (!omittedDepth) (open[open.length - 1] ?? root).children.push(child)
+  }
   /** Ends the element at `depth`. What an unclosed element inside it held becomes content of the ended one. */
   const end = (depth: number) => {
     let target = open[depth] ?? root
@@ -109,6 +123,7 @@ function parse(html: string) {
       else for (const child of element.children.splice(0)) target.children.push(child)
     }
     open.length = depth
+    if (depth <= omittedDepth) omittedDepth = 0
   }
   for (const token of htmlTokens(html)) {
     if (token.kind === 'broken' || token.index < at) continue
@@ -117,6 +132,14 @@ function parse(html: string) {
     const { attrs, end: tagEnd } = readTag(html, token)
     at = tagEnd
     if (token.kind === 'open') {
+      // A paragraph may omit its end tag before another block.
+      if (
+        omittedDepth &&
+        omittedDepth === open.length - 1 &&
+        open[omittedDepth]?.name === 'p' &&
+        ENDS_PARAGRAPH.has(name)
+      )
+        end(omittedDepth)
       const implied = IMPLIED_END.get(name)
       if (implied) {
         let depth = open.length - 1
@@ -125,7 +148,9 @@ function parse(html: string) {
       }
       const empty = VOID_TAGS.has(name)
       const element: Element = { name, attrs, children: [], closed: empty }
-      add(element)
+      if (!omittedDepth && omitted(name, attrs)) {
+        if (!empty && !token.selfClosing) omittedDepth = open.length
+      } else add(element)
       if (!empty && !token.selfClosing) open.push(element)
     } else if (token.kind === 'close') {
       let depth = open.length - 1
@@ -144,7 +169,7 @@ function find(element: Element, names: string[], found: Element[] = []) {
   for (const child of element.children) {
     if (typeof child === 'string') continue
     if (names.includes(child.name)) found.push(child)
-    else if (!SKIPPED_TAGS.has(child.name)) find(child, names, found)
+    else find(child, names, found)
   }
   return found
 }
@@ -172,7 +197,6 @@ function preText(element: Element): string {
     .map((child) => {
       if (typeof child === 'string') return child
       if (child.name === 'br') return '\n'
-      if (SKIPPED_TAGS.has(child.name)) return ''
       return BLOCK_TAGS.has(child.name) ? `\n${preText(child)}\n` : preText(child)
     })
     .join('')
@@ -221,7 +245,6 @@ function list(element: Element, rank: number, nested: boolean) {
 
 function render(element: Element, limit: number, inList: boolean): string {
   const { name, attrs } = element
-  if (SKIPPED_TAGS.has(name)) return ''
   if (name === 'pre' && element.closed) return pre(element)
   const rank = element.closed ? (RANK.get(name) ?? FLOW) : FLOW
   if (rank < limit) {

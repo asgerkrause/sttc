@@ -6,6 +6,7 @@ import type { SiteConfig } from '../build/seo'
 import { routeSchemaExtras, writeDiscovery, type RouteRecord } from '../build/discovery'
 import { BuildError } from '../build/errors'
 import type { ContentRoute } from '../build/content'
+import { withSite } from './site'
 
 const baseSite: SiteConfig = {
   name: 'Example Studio',
@@ -58,6 +59,35 @@ function headingSection(text: string, heading: string) {
 }
 
 describe('discovery markdown aliases and llms.txt', () => {
+  test('keeps inactive booking results in HTML only and preserves FAQ answers', async () => {
+    const booking = `<head><SEO title="Book a tour" description="Choose a date." /></head>
+<h1>Book a tour</h1>
+<div hidden inert aria-hidden="true"><div><strong>Booking confirmed</strong></div></div>
+<dialog><p>Your receipt is ready</p></dialog>
+<details itemscope itemtype="https://schema.org/Question">
+  <summary>Can I cancel?</summary><p>Cancel up to 24 hours ahead.</p>
+</details><p inert>Walk-ins welcome.</p><span aria-hidden="true">€50</span>`
+    await withSite({ 'src/pages/book.html': booking }, async (site) => {
+      await site.build()
+      const html = await site.dist('book/index.html')
+      expect(html).toContain('Booking confirmed')
+      expect(html).toContain('Your receipt is ready')
+      const markdown = await site.dist('routes/book.md')
+      expect(await site.dist('book/index.md')).toBe(markdown)
+      for (const text of [markdown, await site.dist('llms-full.txt')]) {
+        expect(text).not.toMatch(/Booking confirmed|Your receipt is ready/)
+        for (const copy of ['Book a tour', 'Can I cancel?', 'Cancel up to 24 hours ahead.', 'Walk-ins welcome.', '€50'])
+          expect(text).toContain(copy)
+      }
+      for (const path of ['routes/book.json', 'site.manifest.json', 'site.jsonld']) {
+        const json = await site.dist(path)
+        expect(json).toContain('Choose a date.')
+        expect(json).not.toMatch(/Booking confirmed|Your receipt is ready/)
+      }
+      expect(JSON.parse(await site.dist('routes/book.json')).schemas).toContain('Question')
+    })
+  })
+
   test('writes public markdown aliases and points representations.markdown at them', async () => {
     await withTempDir(async (distDir) => {
       await writeDiscovery(distDir, {

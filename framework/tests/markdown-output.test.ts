@@ -4,6 +4,23 @@ import { htmlToMarkdown } from '../build/markdown-output'
 import { withSite } from './site'
 
 describe('agent-readable Markdown output', () => {
+  test('keeps visible and discoverable copy around inactive states', () => {
+    const markdown = htmlToMarkdown(`<div inert>Prices</div><span aria-hidden="true">€50</span>
+<div HIDDEN="false"><div>Inactive</div><dialog open>Still inactive</dialog></div>
+<dialog data-open="true"><p>Closed</p></dialog><dialog OPEN="">Booking form</dialog>
+<p data-hidden="true" title="hidden">Available</p><p hidden="until-found">Searchable answer</p>`)
+    for (const copy of ['Prices', '€50', 'Booking form', 'Available', 'Searchable answer'])
+      expect(markdown).toContain(copy)
+    expect(markdown).not.toMatch(/inactive|closed/i)
+  })
+
+  test('omits inactive items, rows, cells, and preformatted descendants before formatting', () => {
+    expect(htmlToMarkdown('<ol><li hidden>Old<li>First</ol>')).toBe('1. First')
+    expect(htmlToMarkdown('<table><tr hidden><td>Old<tr><td hidden>Old<td>Live</table>')).toBe('| Live |\n| --- |')
+    expect(htmlToMarkdown('<pre>A<br hidden><span hidden>Old</span>B</pre>')).toBe('```\nAB\n```')
+    expect(htmlToMarkdown('<div><p hidden>Old<p>Live</div>')).toBe('Live')
+  })
+
   test('preserves headings, ordered lists, fenced code, tables, and definitions', () => {
     const markdown = htmlToMarkdown(`<head><title>Hidden</title></head>
 <h1>Guide</h1>
