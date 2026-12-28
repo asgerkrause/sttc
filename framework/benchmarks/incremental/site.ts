@@ -23,8 +23,10 @@ const paths = (root: string) => readdirSync(root, { recursive: true, encoding: '
 
 // Plan reads before the save. At the event, avoid traversing either tree
 // until the critical outputs and all expected changes have been checked.
-export function publicationCheck(actual: string, clean: string) {
-  const priority = new Set(['llms-full.txt', 'rooms/1/index.html', 'rooms/index.html'])
+export function publicationCheck(actual: string, clean: string, starter = false) {
+  const priority = new Set(
+    starter ? ['llms-full.txt', 'index.html'] : ['llms-full.txt', 'rooms/1/index.html', 'rooms/index.html'],
+  )
   const previous = new Set(paths(actual))
   for (const path of paths(clean)) {
     const file = join(clean, path)

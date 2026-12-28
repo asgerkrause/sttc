@@ -10,16 +10,18 @@ declare global {
 
 // Installed before navigation and again on every reload. Polling by Playwright
 // can be several frames late, so retain the first matching frame in Chromium.
-export function observe() {
+export function observe(selector = '#rooms > p, #rooms > h1, #rooms > aside') {
   window.editFrames = new Map()
   function frame() {
-    for (const element of document.querySelectorAll<HTMLElement>('#rooms > p, #rooms > h1, #rooms > aside')) {
+    for (const element of document.querySelectorAll<HTMLElement>(selector)) {
       const text = element.innerText
       if (window.editFrames.has(text)) continue
       const box = element.getBoundingClientRect()
       if (
         box.height &&
         box.width &&
+        box.left < innerWidth &&
+        box.right > 0 &&
         box.top < innerHeight &&
         box.bottom > 0 &&
         element.checkVisibility({ visibilityProperty: true, opacityProperty: true })
@@ -62,7 +64,14 @@ async function* events(stream: ReadableStream<Uint8Array<ArrayBuffer>>) {
   throw new Error('dev event stream closed')
 }
 
-export async function edit(page: Page, path: string, source: string, expected: string, onPublish?: () => void) {
+export async function edit(
+  page: Page,
+  path: string,
+  source: string,
+  expected: string,
+  onPublish?: () => void,
+  intermediate?: string,
+) {
   const url = page.url()
   const generation = async () => {
     const response = await fetch(url, { signal: AbortSignal.timeout(10000) })
@@ -84,6 +93,7 @@ export async function edit(page: Page, path: string, source: string, expected: s
     const documentId = await page.evaluate(() => performance.timeOrigin)
     const { offset, roundTripMs } = await calibrate(page)
     const start = performance.now()
+    if (intermediate) writeFileSync(path, intermediate)
     writeFileSync(path, source)
     async function publication() {
       const event = (await stream.next()).value

@@ -81,3 +81,24 @@ test('a same-document patch needs a fresh generation and complete output at publ
     rmSync(root, { recursive: true, force: true })
   }
 }, 15000)
+
+test('only visible starter paragraph text in the viewport records a frame', async () => {
+  const browser = await chromium.launch()
+  try {
+    const page = await browser.newPage()
+    await page.setContent(
+      '<section id="hero"><div><p style="opacity:0">Hidden</p><p>Wrong paragraph</p></div></section>',
+    )
+    await page.evaluate(observe, '#hero > div > p:first-child')
+    await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())))
+    expect(await page.evaluate(() => window.editFrames.size)).toBe(0)
+    await page
+      .locator('p')
+      .first()
+      .evaluate((p) => p.removeAttribute('style'))
+    await page.waitForFunction(() => window.editFrames.has('Hidden'))
+    expect(await page.evaluate(() => window.editFrames.has('Wrong paragraph'))).toBe(false)
+  } finally {
+    await browser.close()
+  }
+}, 15000)
