@@ -1,4 +1,4 @@
-// Compiles markdown collections into in-memory routes.
+// Compiles Markdown and structured collections into in-memory routes.
 // `posts` is an ordinary collection with defaults (content/posts, src/templates/post.html,
 // /insights/{slug}/); content/collections.json may override its route and template or add more.
 
@@ -6,19 +6,12 @@ import { readFileSync } from 'fs'
 import { readdir, readFile } from 'fs/promises'
 import { join } from 'path'
 import { BuildError, lineOf } from './errors'
-import {
-  fmString,
-  fmStringArray,
-  normalizeSource,
-  parseFrontMatter,
-  render as renderMarkdown,
-  slugify,
-} from './markdown'
+import { fmString, fmStringArray, normalizeSource, render as renderMarkdown, slugify } from './markdown'
 import { htmlTokens, isComponentOpen, readAttr } from './tags'
 import { exists, root } from './paths'
 import { discoverSourceRoutes } from './source-files'
 import { escapeHtml } from './html'
-import { IO_CONCURRENCY, mapConcurrent } from './concurrency'
+import { collectionIndex, collectionLoader, fieldLine, readRecord } from './collections/loader'
 import { html as safeHtml, renderTemplate, type TemplateContext, type TemplateValue } from './template-directives'
 
 type ContentFieldConfig = {
@@ -35,6 +28,7 @@ export type ContentCollectionConfig = {
   template: string
   route: string
   required: string[]
+  loader?: boolean
   fields?: ContentFieldConfig[]
 }
 
@@ -54,6 +48,7 @@ export type ContentRoute = {
   markdown: string
   /** The line of the source file that `markdown` starts on. */
   markdownLine?: number
+  anchoredBody?: boolean
   /** Display labels parsed from front-matter `tags: [a, b]`; route slugs are derived with slugify. */
   tags: string[]
   /** Draft flag — excluded from prod. Always built in dev with a banner. */
@@ -97,9 +92,9 @@ export function contentDateModified(content: ContentRoute) {
   return isoDate(content.data.dateModified) ?? isoDate(content.data.modified) ?? isoDate(content.data.updated)
 }
 
-async function markdownFiles(dir: string) {
+async function contentFiles(dir: string, loader = false) {
   try {
-    return (await readdir(dir)).filter((f) => f.endsWith('.md')).sort()
+    return (await readdir(dir)).filter((f) => f.endsWith('.md') || (loader && /\.(?:ya?ml|json)$/.test(f))).sort()
   } catch {
     return []
   }
@@ -203,9 +198,16 @@ function mediaMark(id: number) {
  * Renders a markdown body with its site image paths optimized, except in code. Only the renderer knows what
  * is code, so each new path carries a mark, and the renderer hands back the code it finds.
  */
-function renderBody(raw: string, start: number, file: string, siteUrl?: string, markLinks?: boolean) {
+function renderBody(
+  body: string,
+  line: number,
+  file: string,
+  anchored: boolean,
+  siteUrl?: string,
+  markLinks?: boolean,
+) {
   const refs: MediaRef[] = []
-  const marked = replaceMediaRefs(raw.slice(start), siteUrl, (ref) => {
+  const marked = replaceMediaRefs(body, siteUrl, (ref) => {
     return ref.path + mediaMark(refs.push(ref) - 1)
   })
   const resolve = (text: string, pick: (ref: MediaRef) => string) => {
@@ -225,7 +227,7 @@ function renderBody(raw: string, start: number, file: string, siteUrl?: string, 
     html = renderMarkdown(marked, {
       file,
       markLinks,
-      line: lineOf(raw, start),
+      line,
       code: (text) =>
         resolve(text, (ref) => {
           ref.inCode = true
@@ -234,6 +236,7 @@ function renderBody(raw: string, start: number, file: string, siteUrl?: string, 
     })
   } catch (error) {
     if (error instanceof BuildError) {
+      if (anchored) error.line = line
       error.message = refs
         .reduce((text, ref, id) => text.replaceAll(ref.path + mediaMark(id), ref.written), error.message)
         .replace(MEDIA_MARK_RE, '')
@@ -241,7 +244,8 @@ function renderBody(raw: string, start: number, file: string, siteUrl?: string, 
     throw error
   }
   const unsupported = refs.find((ref) => !ref.supported && !ref.inCode)
-  if (unsupported) throw unsupportedMedia(unsupported, file, lineOf(raw, start + unsupported.index))
+  if (unsupported)
+    throw unsupportedMedia(unsupported, file, anchored ? line : line + lineOf(body, unsupported.index) - 1)
   return {
     html: refs.length ? html.replace(/[\ufdd0-\ufdda]/g, '') : html,
     markdown: resolve(marked, (ref) => (ref.inCode ? ref.written : ref.path)),
@@ -265,16 +269,6 @@ function normalizeContentTemplateValue(value: unknown, file: string, source: str
   return String(value)
 }
 
-function frontMatterFieldLine(raw: string, field: string) {
-  const frontMatterMatch = raw.match(/^---\n([\s\S]*?)\n---/)
-  const frontMatter = frontMatterMatch?.[1]
-  if (!frontMatter) return undefined
-  const match = frontMatter.match(new RegExp(`(^|\\n)${field}:`, 'm'))
-  if (match?.index === undefined) return undefined
-  const bodyOffset = frontMatterMatch![0].indexOf(frontMatter)
-  return lineOf(raw, bodyOffset + match.index + (match[1] === '\n' ? 1 : 0))
-}
-
 function assertPostDate(data: Record<string, unknown>, file: string, raw: string) {
   const value = fmString(data, 'date').trim()
   if (!value) {
@@ -289,7 +283,7 @@ function assertPostDate(data: Record<string, unknown>, file: string, raw: string
   if (!iso) {
     throw new BuildError(`${file} has invalid "date" in front-matter`, {
       file,
-      line: frontMatterFieldLine(raw, 'date') ?? 1,
+      line: fieldLine(raw, 'date', file),
       hint: 'Use a real calendar date like 2026-05-26, or a valid ISO date with a time.',
     })
   }
@@ -395,6 +389,8 @@ function validateCustomCollection(raw: unknown): ContentCollectionConfig {
     )
   }
 
+  if (record.loader !== undefined && typeof record.loader !== 'boolean')
+    configError('Collection loader must be a boolean')
   const defaults = name === 'posts' ? POSTS_COLLECTION : undefined
   return {
     name,
@@ -404,6 +400,7 @@ function validateCustomCollection(raw: unknown): ContentCollectionConfig {
     route: defaults && record.route == null ? defaults.route : normalizeRoutePattern(record.route),
     required: normalizeRequired(record.required, defaults?.required),
     fields: normalizeFields(record.fields),
+    loader: record.loader === true,
   }
 }
 
@@ -455,7 +452,7 @@ function assertSafeSlug(slug: string, sourceRel: string, raw: string, fromFrontM
     fromFrontMatter ? `Unsafe front-matter slug "${slug}"` : `Unsafe content filename slug "${slug}"`,
     {
       file: sourceRel,
-      line: fromFrontMatter ? frontMatterFieldLine(raw, 'slug') : undefined,
+      line: fromFrontMatter ? fieldLine(raw, 'slug', sourceRel) : undefined,
       hint: 'Use lowercase URL-safe slugs like acme-project. Rename the file, or set front-matter slug to override the filename.',
     },
   )
@@ -485,39 +482,40 @@ function tagPage(tag: string) {
   return `tags/${slugify(tag)}`
 }
 
-/** `compose` renders the template; with `pages`, only tags whose page is listed there become links. */
-async function compileFile(
-  projectRoot: string,
-  collection: ContentCollectionConfig,
-  filename: string,
-  template: string,
-  siteUrl?: string,
-  markLinks?: boolean,
-): Promise<{ route: ContentRoute; compose: (pages?: Set<string>) => string }> {
-  const dir = join(projectRoot, collection.path)
-  const fullPath = join(dir, filename)
-  const sourceRel = `${collection.path}/${filename}`
-  const raw = normalizeSource(readFileSync(fullPath, 'utf8'))
-  const { data, body } = parseFrontMatter(raw, sourceRel)
-  const fromFrontMatter = data.slug !== undefined
-  const basename = fromFrontMatter ? fmString(data, 'slug') : filename.replace(/\.md$/i, '')
-  assertSafeSlug(basename, sourceRel, raw, fromFrontMatter)
-  const slug = routeSlugFor(collection.route, basename)
+type ContentInput = {
+  collection: ContentCollectionConfig
+  template: string
+  sourceRel: string
+  raw: string
+  body: string
+  basename: string
+  draft: boolean
+  load: () => Record<string, unknown>
+}
 
+/** `compose` renders the template; with `pages`, only tags whose page is listed there become links. */
+function compileFile(input: ContentInput, siteUrl?: string, markLinks?: boolean) {
+  const { collection, template, sourceRel, raw, body, basename, draft } = input
+  const data = input.load()
+  const slug = routeSlugFor(collection.route, basename)
   for (const field of collection.required) {
     if (field === 'body' ? body.trim() : hasValue(data, field)) continue
     throw new BuildError(`${sourceRel} missing "${field}" in front-matter`, {
       file: sourceRel,
-      line: frontMatterFieldLine(raw, field),
+      line: fieldLine(raw, field, sourceRel),
       hint: `Add ${field}: ... to the front matter, or remove it from the collection required fields.`,
     })
   }
   const date = collection.name === 'posts' ? assertPostDate(data, sourceRel, raw) : undefined
 
-  const { html, markdown } = renderBody(raw, raw.length - body.length, sourceRel, siteUrl, markLinks)
+  const md = sourceRel.endsWith('.md')
+  const keyLine = md ? lineOf(raw, raw.length - body.length) : fieldLine(raw, 'body', sourceRel)
+  const literal = !md && /^\s*(?:"body"|'body'|body)\s*:\s*\|/.test(raw.split('\n')[keyLine - 1])
+  const anchoredBody = !md && !literal
+  const markdownLine = literal ? keyLine + 1 : keyLine
+  const { html, markdown } = renderBody(body, markdownLine, sourceRel, anchoredBody, siteUrl, markLinks)
   const frontMatterTags = fmStringArray(data, 'tags')
   const tags = normalizeContentTags(frontMatterTags.length ? frontMatterTags : parseTags(fmString(data, 'tags')))
-  const draft = fmString(data, 'draft') === 'true' || fmString(data, 'draft') === '1'
   const flat: Record<string, string> = {}
   const typedData: TemplateContext = {}
   for (const [k, v] of Object.entries(data)) {
@@ -559,7 +557,8 @@ async function compileFile(
     date,
     collection: collection.name,
     markdown,
-    markdownLine: lineOf(raw, raw.length - body.length),
+    markdownLine,
+    anchoredBody,
     tags,
     draft,
   }
@@ -576,7 +575,11 @@ function sourceLine(route: ContentRoute, line: number | undefined) {
       const rendered = places(route.body)
       const written = places(route.markdown)
       const at = rendered.length === written.length ? written[rendered.indexOf(index)] : undefined
-      return at === undefined ? undefined : (route.markdownLine ?? 1) - 1 + lineOf(route.markdown, at)
+      return at === undefined
+        ? undefined
+        : route.anchoredBody
+          ? route.markdownLine
+          : (route.markdownLine ?? 1) - 1 + lineOf(route.markdown, at)
     })
   return lines.every((other) => other === lines[0]) ? lines[0] : undefined
 }
@@ -598,6 +601,34 @@ function parseTags(raw: string | undefined): string[] {
     .filter(Boolean)
 }
 
+function readContentFile(dir: string, collection: ContentCollectionConfig, filename: string) {
+  const sourceRel = `${collection.path}/${filename}`
+  const raw = normalizeSource(readFileSync(join(dir, filename), 'utf8'))
+  const { data, body } = readRecord(raw, sourceRel)
+  const override = data.slug !== undefined
+  const basename = override ? fmString(data, 'slug') : filename.replace(/\.[^.]+$/, '')
+  assertSafeSlug(basename, sourceRel, raw, override)
+  const draft = fmString(data, 'draft') === 'true' || fmString(data, 'draft') === '1'
+  return { sourceRel, raw, data, body, basename, draft }
+}
+
+// A stale draft can outlive its template, loader or references. Only its route identity matters here.
+export async function contentIdentities(projectRoot: string, warn: (message: string) => void) {
+  const routes = []
+  for (const collection of await loadContentCollections(projectRoot)) {
+    const dir = join(projectRoot, collection.path)
+    for (const filename of await contentFiles(dir, collection.loader)) {
+      try {
+        const { basename, sourceRel, draft } = readContentFile(dir, collection, filename)
+        routes.push({ slug: routeSlugFor(collection.route, basename), source: sourceRel, draft })
+      } catch (error) {
+        warn(`draft leak check skipped for ${collection.path}/${filename}: ${String(error)}`)
+      }
+    }
+  }
+  return routes
+}
+
 export async function compileContentFrom(
   options: {
     rootDir?: string
@@ -611,9 +642,9 @@ export async function compileContentFrom(
   const projectRoot = options.rootDir ?? root
   const sourceRoot = options.srcDir ?? join(projectRoot, 'src')
   const includeDrafts = options.includeDrafts ?? !!process.env.SNZ_DEV
-  const out: Awaited<ReturnType<typeof compileFile>>[] = []
+  const out: ReturnType<typeof compileFile>[] = []
   const seenSlugs = new Map<string, string>()
-  const cmsPages = await markdownFiles(join(projectRoot, 'content', 'pages'))
+  const cmsPages = await contentFiles(join(projectRoot, 'content', 'pages'))
   if (cmsPages.length) {
     throw new BuildError('Generic CMS pages are not supported', {
       file: `content/pages/${cmsPages[0]}`,
@@ -621,28 +652,37 @@ export async function compileContentFrom(
     })
   }
 
+  const register = collectionIndex((data, file, raw) => normalizeContentTemplateValue(data, file, raw, options.siteUrl))
+  const inputs: ContentInput[] = []
   for (const collection of await loadContentCollections(projectRoot)) {
     const dir = join(projectRoot, collection.path)
     if (!(await exists(dir))) continue
-    const files = await markdownFiles(dir)
+    const files = await contentFiles(dir, collection.loader)
     if (files.length === 0) continue
     const template = await loadTemplate(sourceRoot, collection.template)
-    const compiled = await mapConcurrent(files, IO_CONCURRENCY, async (file) =>
-      compileFile(projectRoot, collection, file, template, options.siteUrl, options.markLinks),
-    )
-    for (const file of compiled) {
-      const { route } = file
-      if (route.draft && !includeDrafts) continue
-      const existing = seenSlugs.get(route.slug)
-      if (existing) {
-        throw new BuildError(`Duplicate content route slug "/${route.slug}/"`, {
-          file: route.source,
-          hint: `Already generated by ${existing}. Rename one markdown file or change the custom collection route.`,
-        })
-      }
-      seenSlugs.set(route.slug, route.source)
-      out.push(file)
+    const loader = collection.loader ? await collectionLoader(sourceRoot, collection.name) : undefined
+    for (const filename of files) {
+      const { sourceRel, raw, data, body, basename, draft } = readContentFile(dir, collection, filename)
+      if (loader && draft && !includeDrafts) continue
+      const load = loader
+        ? register(`${collection.name}/${basename}`, { file: sourceRel, raw, data, loader, name: collection.name })
+        : () => data
+      inputs.push({ collection, template, sourceRel, raw, body, basename, draft, load })
     }
+  }
+  for (const input of inputs) {
+    const file = compileFile(input, options.siteUrl, options.markLinks)
+    const { route } = file
+    if (route.draft && !includeDrafts) continue
+    const existing = seenSlugs.get(route.slug)
+    if (existing) {
+      throw new BuildError(`Duplicate content route slug "/${route.slug}/"`, {
+        file: route.source,
+        hint: `Already generated by ${existing}. Rename one record or change the custom collection route.`,
+      })
+    }
+    seenSlugs.set(route.slug, route.source)
+    out.push(file)
   }
 
   // The build adds a page for each tag of a public post. A tag without a page stays text.

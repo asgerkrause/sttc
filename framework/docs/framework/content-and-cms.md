@@ -34,6 +34,66 @@ The generated index and tag pages use renderer markup unless the project supplie
 
 `bun run new collection` scaffolds a custom record type. Collection definitions declare source path, template, route pattern, label, and required fields. Templates use HTML, renderer directives, components, placeholders, conditionals, and build-time loops. A content template may not carry a `<style>` block; put content styles in a component `<style>` or `src/styles.css`. See [`framework/docs/decisions/custom-content-collections.md`](../decisions/custom-content-collections.md) for the full model.
 
+## Typed collections
+
+Set `"loader": true` on a collection in `content/collections.json` to read one record per `.yaml`, `.yml`, `.json`, or `.md` file. Without it, only Markdown files become routes. Keep unrelated data outside enabled folders.
+
+```json
+[
+  { "name": "cases", "path": "content/cases", "route": "work/{slug}", "template": "case.html", "loader": true },
+  { "name": "studios", "path": "content/studios", "route": "studios/{slug}", "template": "studio.html", "loader": true }
+]
+```
+
+Each enabled collection needs a trusted build-time module in `src/collections/<name>.ts`. Keep these modules outside CMS editing permissions. A loader receives untrusted fields and returns validated or derived fields synchronously. The renderer merges them over the source fields before checking required fields and rendering. The source controls the slug, draft status and Markdown body.
+
+For `content/studios/north.json`, use `{"title":"North","rows":["Blue","Green"]}`. Validate the row type in `src/collections/studios.ts`.
+
+```ts
+import type { CollectionLoader } from '@byak/sttc/framework/types/collections'
+
+export default (({ data, invalid }) => {
+  const rows = data.rows
+  if (!Array.isArray(rows) || !rows.every(row => typeof row === 'string')) return invalid('rows', 'Expected text rows')
+  return { rows }
+}) satisfies CollectionLoader<{ rows: string[] }>
+```
+
+In `content/cases/port.yaml`, select two rows in display order.
+
+```yaml
+title: Harbor
+studio: north
+rows: [1, 0]
+body: "**Open**"
+```
+
+Resolve the studio in `src/collections/cases.ts`.
+
+```ts
+import type { CollectionLoader } from '@byak/sttc/framework/types/collections'
+
+export default (({ reference, select }) => {
+  const studio = reference('studio', 'studios')
+  return { studio, selected: select('rows', studio.rows) }
+}) satisfies CollectionLoader
+```
+
+Use `<article><h1>{{title}}</h1>{{body}}</article>` in `src/templates/studio.html`. In `src/templates/case.html`, the following prints Green before Blue.
+
+```html
+<article><h1>{{title}}</h1><p>{{studio.title}}</p>
+{#each selected as row}<p>{{row}}</p>{/each}{{body}}</article>
+```
+
+- `reference(field, collection)` reads a slug from the named field and returns the target's merged fields excluding the structured Markdown body. Targets can appear later in the config. Missing, circular and production references to drafts fail the build.
+- `select(field, rows)` requires a nonempty array of distinct zero-based integer indices in range.
+- `invalid(field, message)` stops the build at the record and field. Write one top-level field per line for clear diagnostics. YAML literal blocks preserve line numbers. Quoted and folded bodies report the body key. JSON syntax errors point to the file start.
+- Structured records accept a boolean `draft` and an optional Markdown string `body`. Markdown files retain YAML front matter and their own body. Normal escaping, media checks and slug rules apply.
+- In Pages CMS, match the folder and file format in `.pages.yml`. Store the referenced slug as text and indices as numbers. Existing Markdown collections keep their YAML front matter configuration. The renderer reads the files directly and leaves editor configuration alone.
+
+Run `bun run dev` to rebuild dependent pages after record or loader edits. Run `bun run doctor` to check TypeScript and the site before shipping.
+
 ## Markdown
 
 Front matter is YAML. Files may use Windows line endings and start with a byte order mark. Malformed YAML fails the build with the file and the line that breaks the block; a line numbered 1 is the opening `---`.
