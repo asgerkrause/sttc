@@ -33,7 +33,7 @@ export async function createFixture() {
     )
     await write(
       'components/Header.html',
-      `<header><button aria-controls="menu" aria-expanded="false">Menu</button><nav id="menu"><a href="/docs/">Docs</a><a href="#target">Jump</a></nav></header>
+      `<header><button data-snz-agent aria-label="Menu" aria-controls="menu" aria-expanded="false">Menu</button><nav id="menu"><a data-snz-agent aria-label="Docs" href="/docs/">Docs</a><a href="#target">Jump</a></nav></header>
 <script>el.dataset.mounts = String(Number(el.dataset.mounts || 0) + 1)</script>`,
     )
     await write(
@@ -58,6 +58,7 @@ export async function createFixture() {
     await write('pages/shared.html', '<section id="shared"><h1>Shared</h1><Outer /><Inner /></section>')
     await write('pages/404.html', '<section id="missing"><h1>Fixture not found</h1><a href="/">Home</a></section>')
     await write('app.ts', 'export {}\n')
+    await write('app/agent.js', await readFile(join(repo, 'framework/runtime/agent.js'), 'utf8'))
     await write(
       'styles.css',
       ':root{color-scheme:light}body{margin:0}#intro{min-height:150vh}#target{min-height:100vh}html.js header button[aria-expanded="false"]+nav{display:none}',

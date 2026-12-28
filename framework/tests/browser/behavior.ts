@@ -4,6 +4,7 @@ import { externalImports } from './css-imports'
 
 declare global {
   interface Window {
+    createAgent: typeof import('../../runtime/agent.js').createAgent
     browserProbe: { pages: string[]; tracks: unknown[]; id: string }
   }
 }
@@ -85,6 +86,128 @@ export async function reducedMotion(page: Page, url: string) {
   )
   await page.getByRole('link', { name: 'Go to target' }).click()
   await page.waitForFunction(() => location.hash === '#target' && scrollY > 0)
+}
+
+async function agentDisclosure(page: Page, url: string) {
+  await mounts(page, url)
+  assert.equal(await page.evaluate(() => 'agent' in window.snz), false)
+  const scripts = await page.locator('script[src]').evaluateAll((els) => els.map((el) => el.getAttribute('src')))
+  for (const src of scripts) {
+    assert.ok(src)
+    assert.doesNotMatch(await (await page.request.get(url + src)).text(), /snz:before-disclosure|data-snz-agent/)
+  }
+  await page.addScriptTag({
+    type: 'module',
+    content: `import {createAgent} from '/assets/js/agent.js'; window.createAgent = createAgent`,
+  })
+  await page.waitForFunction(() => typeof window.createAgent === 'function')
+  const menu = page.getByRole('button', { name: 'Menu' })
+  const docs = page.getByRole('link', { name: 'Docs', exact: true })
+  const initial = await page.evaluate(async () => {
+    const agent = window.createAgent()
+    const [entry] = agent.query('Menu')
+    return { entry, denied: await agent.act({ ref: entry.ref, action: 'open' }) }
+  })
+  assert.ok(initial.entry.ref)
+  assert.deepEqual(initial.entry, { ref: initial.entry.ref, name: 'Menu', open: false, links: [] })
+  assert.equal(initial.denied, false)
+  assert.equal(await docs.isVisible(), false)
+  // Untrusted requests cross the JavaScript boundary without TypeScript checking them.
+  assert.deepEqual(
+    await page.evaluate(`(async () => {
+    const agent = window.createAgent({ allow: () => true })
+    const [{ref}] = agent.snapshot()
+    return Promise.all([null, {}, {ref, action:'click'}, {ref, action:'open', approved:true}].map(agent.act))
+  })()`),
+    [false, false, false, false],
+  )
+  const refusals = await page.evaluate(async () => {
+    const button = document.querySelector('header button')
+    const nav = document.getElementById('menu')
+    if (!button || !nav) throw new Error('Missing disclosure')
+    nav.insertAdjacentHTML(
+      'beforeend',
+      '<input type="password" value="private"><span data-agent-secret>private</span><a data-agent-secret data-snz-agent aria-label="private" href="/">private</a>',
+    )
+    let approvals = 0
+    const agent = window.createAgent({
+      allow: () => {
+        approvals++
+        return true
+      },
+    })
+    const [entry] = agent.query('Menu')
+    const open = () => agent.act({ ref: entry.ref, action: 'open' })
+    const results = []
+    for (const [key, value] of [
+      ['disabled', ''],
+      ['aria-disabled', 'true'],
+      ['hidden', ''],
+      ['inert', ''],
+      ['aria-hidden', 'true'],
+      ['data-snz-ignore', ''],
+      ['data-agent-hidden', ''],
+      ['data-agent-secret', ''],
+      ['style', 'opacity:0'],
+    ]) {
+      button.setAttribute(key, value)
+      results.push(await open(), agent.snapshot().length > 0)
+      button.removeAttribute(key)
+    }
+    const duplicate = button.cloneNode(true)
+    button.after(duplicate)
+    results.push(await open())
+    duplicate.parentNode?.removeChild(duplicate)
+    const panel = nav.cloneNode(true)
+    nav.after(panel)
+    results.push(await open())
+    panel.parentNode?.removeChild(panel)
+    results.push(await agent.act({ ref: 'Menu', action: 'open' }))
+    const pending = window.createAgent({
+      allow: async () => {
+        nav.replaceWith(nav.cloneNode(true))
+        return true
+      },
+    })
+    results.push(await pending.act({ ref: pending.query('Menu')[0].ref, action: 'open' }))
+    button.replaceWith(button.cloneNode(true))
+    results.push(await open())
+    return { results, approvals }
+  })
+  assert.equal(refusals.approvals, 0)
+  assert.ok(refusals.results.every((result) => result === false))
+  assert.equal(await menu.getAttribute('aria-expanded'), 'false')
+
+  const result = await page.evaluate(async () => {
+    const agent = window.createAgent({ allow: () => true })
+    const [entry] = agent.query('Menu')
+    const step = { ref: entry.ref, action: 'open' } satisfies Parameters<typeof agent.act>[0]
+    let clicks = 0
+    document.addEventListener('click', () => clicks++)
+    document.addEventListener('snz:before-disclosure', (event) => event.preventDefault(), { once: true })
+    const cancelled = await agent.act(step)
+    const opened = await agent.act(step)
+    return { cancelled, opened, clicks, snapshot: agent.snapshot() }
+  })
+  assert.equal(result.cancelled, false)
+  assert.equal(result.opened, true)
+  assert.equal(result.clicks, 0)
+  assert.deepEqual(result.snapshot, [{ ref: result.snapshot[0].ref, name: 'Menu', open: true, links: ['Docs'] }])
+  await docs.focus()
+  await page.keyboard.press('Escape')
+  assert.equal(await menu.getAttribute('aria-expanded'), 'false')
+  assert.ok(await menu.evaluate((el) => el === document.activeElement))
+  const decisions = await page.evaluate(async () => {
+    const agent = window.createAgent({ allow: () => false })
+    const denied = await agent.act({ ref: agent.snapshot()[0].ref, action: 'open' })
+    const approved = window.createAgent({ allow: ({ source, name }) => source === 'agent' && name === 'Menu' })
+    const [{ ref }] = approved.snapshot()
+    const opened = await approved.act({ ref, action: 'open' })
+    const stale = await approved.act({ ref, action: 'close' })
+    const closed = await approved.act({ ref: approved.snapshot()[0].ref, action: 'close' })
+    return { denied, opened, stale, closed }
+  })
+  assert.deepEqual(decisions, { denied: false, opened: true, stale: false, closed: true })
 }
 
 async function disclosureFocus(page: Page) {
@@ -284,6 +407,7 @@ export function cases(browser: Browser, url: string) {
       'native disclosure focus stays visible without JavaScript',
       () => inPage(browser, url, disclosureFocus, { javaScriptEnabled: false }),
     ],
+    ['opt-in disclosure approval and Escape', () => inPage(browser, url, (page) => agentDisclosure(page, url))],
     ['keyboard disclosure, Escape focus and anchor', () => inPage(browser, url, (page) => disclosure(page, url))],
     [
       'native navigation and direct directory assets',
