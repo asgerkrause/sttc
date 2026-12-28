@@ -154,7 +154,7 @@ function attrOf(token: HtmlToken, name: string) {
   return value === undefined ? undefined : decodeEntities(value)
 }
 
-/** Synchronous, like every read and write of one small file per route: handing it to a thread costs more CPU. */
+// Read each small HTML file synchronously to avoid thread dispatch overhead.
 async function scanPublicPages<T>(
   distDir: string,
   inspect: (page: Page, readFailure?: PageReadFailure) => T,

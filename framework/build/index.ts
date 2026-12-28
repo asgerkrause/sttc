@@ -280,7 +280,6 @@ function writeStaticRoutes(
   ),
 ) {
   const shell = splitShell(shellHtml)
-  // Synchronous, as in writeDiscovery.
   for (const record of records) {
     const { head, body } = splitRouteHtml(record.renderedHtml ?? '')
     const routeHead = enrichRouteHead(head, site, record, extrasBySlug.get(record.slug) ?? [], titlesBySlug)

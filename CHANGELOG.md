@@ -121,7 +121,7 @@ Upgrading from 0.3.3? Start with the [migration checklist](https://github.com/as
 - Run an `onPage` handler registered inside another handler once.
 - Serve the site's 404 page for malformed, over-long, and unknown dotted paths in dev and preview.
 - Rebuild in dev when `.pages.yml` changes.
-- Use less CPU time per build on sites with many pages or posts, by reading and writing each route's small files directly.
+- Write Markdown and JSON for up to eight routes at once. Large sites can build faster while using more CPU time on many-core machines.
 
 ## 0.3.3
 

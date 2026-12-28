@@ -249,6 +249,7 @@ export async function writeDiscovery(distDir: string, input: DiscoveryInput) {
   const featured = featuredRoutes(site, publicRoutes)
   const markdownBySlug = new Map<string, string>()
 
+  // Overlap writes across routes to shorten large builds at the cost of more CPU time on many-core hosts.
   await mapConcurrent(publicRoutes, IO_CONCURRENCY, async (route) => {
     const jsonPath = distFromPublicPath(distDir, routeJsonPathFromSlug(route.slug))
     const markdownPath = distFromPublicPath(distDir, routeMarkdownPathFromSlug(route.slug))
