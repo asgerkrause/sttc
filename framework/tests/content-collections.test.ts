@@ -814,3 +814,38 @@ test('preserves loader exceptions and pinpoints malformed YAML', async () => {
     })
   })
 })
+
+test('invalid loader returns name the module and rejected promises stay handled', async () => {
+  await withProject(async (dir) => {
+    await editorial(dir)
+    const file = 'src/collections/cases.ts'
+    for (const loader of [
+      "async () => { throw new Error('rejected loader') }",
+      'async () => ({})',
+      '() => {}',
+      '() => null',
+      '() => []',
+      '() => 42',
+      '() => new Map()',
+    ]) {
+      await writeFile(join(dir, file), 'export default ' + loader)
+      await expect(compileContentFrom({ rootDir: dir })).rejects.toMatchObject({
+        file,
+        hint: expect.stringContaining('synchronously'),
+      })
+    }
+  })
+})
+
+test('YAML flow mappings after a document marker retain physical field lines', async () => {
+  await withProject(async (dir) => {
+    await editorial(dir)
+    const file = 'content/cases/port.yaml'
+    await writeFile(join(dir, file), '---\n{title: Harbor, studio: missing, rows: [0]}')
+    await expect(compileContentFrom({ rootDir: dir })).rejects.toMatchObject({
+      file,
+      line: 2,
+      message: expect.stringContaining('missing'),
+    })
+  })
+})

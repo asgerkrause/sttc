@@ -4,14 +4,16 @@ import { BuildError, lineOf } from '../errors'
 import { parseFrontMatter, FRONT_MATTER_RE, yamlErrorLine } from '../markdown'
 
 function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value) && !(value instanceof Promise)
+  if (value === null || typeof value !== 'object') return false
+  const prototype = Object.getPrototypeOf(value)
+  return prototype === Object.prototype || prototype === null
 }
 
 export function fieldLine(raw: string, field: string, file: string) {
   const markdown = file.endsWith('.md')
   const text = markdown ? (raw.match(FRONT_MATTER_RE)?.[1] ?? '') : raw
   const offset = markdown ? 1 : 0
-  if (text.trimStart().startsWith('{')) {
+  if (/^\s*(?:---\s+)?\{/.test(text)) {
     // Flow mappings can put several keys on one line. Skip nested mappings and quoted punctuation.
     let depth = 0
     for (const token of text.matchAll(/"(?:\\.|[^"\\])*"|'(?:''|[^'])*'|[{}[\]]|[\w-]+/g)) {
@@ -130,7 +132,14 @@ export function collectionIndex(validate: (data: Record<string, unknown>, file: 
           })
         },
       })
-      if (!isRecord(fields)) return invalid('loader', 'Return a record of fields synchronously')
+      if (!isRecord(fields)) {
+        // Reject async loaders immediately, but consume any later rejection.
+        if (fields instanceof Promise) void fields.catch(() => {})
+        throw new BuildError('Invalid collection loader return value', {
+          file: `src/collections/${entry.name}.ts`,
+          hint: 'Return a record of fields synchronously.',
+        })
+      }
       const result = { ...data, ...fields }
       if (!file.endsWith('.md')) delete result.body
       validate(result, file, raw)
