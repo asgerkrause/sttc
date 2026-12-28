@@ -33,3 +33,26 @@ export function routes(brief: Brief, phase: Phase) {
     { path: '/contact/', heading: brief.contact, copy: brief.brand },
   ]
 }
+
+export function prompt(brief: Brief, phase: Phase) {
+  if (phase === 'edited')
+    return (
+      'Change only the story title at its source to “' +
+      brief.after +
+      '”. Rebuild, replace the local preview and verify the listing, story and document title.'
+    )
+  return [
+    'Build ' + brief.brand + ' using the shared delivery brief. Use these exact strings.',
+    '| Route | Sole h1 in main | Visible paragraph in main |',
+    '| --- | --- | --- |',
+    ...routes(brief, phase).map((page) => '| ' + page.path + ' | ' + page.heading + ' | ' + page.copy + ' |'),
+    'Clean-build, serve on IPv4 loopback and verify the site.',
+  ].join('\n')
+}
+
+if (import.meta.main) {
+  const [name, phase] = Bun.argv.slice(2)
+  if ((name !== 'kiln' && name !== 'tide') || (phase !== 'initial' && phase !== 'edited'))
+    throw new Error('Expected kiln|tide initial|edited')
+  console.log(prompt(briefs[name], phase))
+}
