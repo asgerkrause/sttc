@@ -47,7 +47,9 @@ const ENDS_PARAGRAPH = new Set([
 function omitted(name: string, attrs: string) {
   if (name === 'head' || name === 'svg' || name === 'template') return true
   if (name === 'dialog' && readAttr(attrs, 'open') === undefined) return true
-  const hidden = attrs ? readAttr(attrs, 'hidden') : undefined
+  if (!attrs) return false
+  if (readAttr(attrs, 'data-snz-no-markdown') !== undefined) return true
+  const hidden = readAttr(attrs, 'hidden')
   return hidden !== undefined && decodeEntities(hidden).toLowerCase() !== 'until-found'
 }
 

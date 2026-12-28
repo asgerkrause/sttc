@@ -4,6 +4,12 @@ import { htmlToMarkdown } from '../build/markdown-output'
 import { withSite } from './site'
 
 describe('agent-readable Markdown output', () => {
+  test('excludes a marked subtree without changing adjacent visible or runtime-only states', () => {
+    const html = `<span inert>Before</span><div data-snz-no-markdown><div><b>Confirmed</b></div>
+<dialog open>Receipt</dialog></div><span aria-hidden="true">After</span><button data-snz-ignore>Help</button>`
+    expect(htmlToMarkdown(html)).toBe('BeforeAfterHelp')
+  })
+
   test('keeps visible and discoverable copy around inactive states', () => {
     const markdown = htmlToMarkdown(`<div inert>Prices</div><span aria-hidden="true">€50</span>
 <div HIDDEN="false"><div>Inactive</div><dialog open>Still inactive</dialog></div>

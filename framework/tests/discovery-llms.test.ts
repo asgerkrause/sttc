@@ -59,6 +59,24 @@ function headingSection(text: string, heading: string) {
 }
 
 describe('discovery markdown aliases and llms.txt', () => {
+  test('CSS-controlled steps require an explicit Markdown exclusion even when inert', async () => {
+    const step = '<div class="step done" data-step="done" tabindex="-1" inert>Confirmed</div>'
+    const page = (html: string) => ({ 'src/pages/book.html': `<h1>Book</h1>${html}<p>Choose a date.</p>` })
+    await withSite(page(step), async (site) => {
+      for (const exclude of [false, true]) {
+        if (exclude) await site.write(page(step.replace('inert>', 'inert data-snz-no-markdown>')))
+        await site.build()
+        expect(await site.dist('book/index.html')).toContain('Confirmed')
+        const expected = exclude ? '# Book\n\nChoose a date.\n' : '# Book\n\nConfirmed\n\nChoose a date.\n'
+        expect(await site.dist('routes/book.md')).toBe(expected)
+        expect(await site.dist('book/index.md')).toBe(expected)
+        const full = await site.dist('llms-full.txt')
+        expect(full).toContain(expected)
+        expect(full.includes('Confirmed')).toBe(!exclude)
+      }
+    })
+  })
+
   test('keeps inactive booking results in HTML only and preserves FAQ answers', async () => {
     const booking = `<head><SEO title="Book a tour" description="Choose a date." /></head>
 <h1>Book a tour</h1>
