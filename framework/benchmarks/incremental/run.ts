@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
-import { appendFile, cp, mkdir, mkdtemp, rm } from 'node:fs/promises'
+import { appendFile, cp, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { cpus, loadavg } from 'node:os'
-import { join, resolve } from 'node:path'
+import { basename, join, resolve } from 'node:path'
 import { $ } from 'bun'
 import { chromium, type Browser } from 'playwright-core'
 import { summarize } from '../performance/checks'
@@ -16,7 +16,13 @@ const parent = resolve(import.meta.dir, '../../../.snz/benchmarks')
 await mkdir(parent, { recursive: true })
 const dir = await mkdtemp(join(parent, 'incremental-'))
 console.log(dir)
-const log = (data: Record<string, unknown>) => appendFile(join(dir, 'raw.jsonl'), JSON.stringify(data) + '\n')
+const log = (data: Record<string, unknown>) =>
+  appendFile(
+    join(dir, 'raw.jsonl'),
+    JSON.stringify(data)
+      .replaceAll(dir + '/', '')
+      .replaceAll(resolve(import.meta.dir, '../../..') + '/', '') + '\n',
+  )
 Bun.env.SNZ_DEV = '1'
 Bun.env.SOURCE_DATE_EPOCH = '1704067200'
 const samples = new Map<string, number[]>()
@@ -30,12 +36,17 @@ async function sample(browser: Browser, size: number, pair: number, side: string
   const repo = join(dir, side)
   const root = await mkdtemp(join(dir, 'site-'))
   const diagnostics: Diagnostic[] = []
-  const id = { size, pair, side, root }
+  const preflight = pair === 0
+  const id = { size, pair, side, root: basename(root), preflight }
   let phase = 'cold'
-  async function parity() {
+  async function reference(change?: { path: string; source: string }) {
     const clean = await mkdtemp(join(dir, 'clean-'))
     await cp(join(root, 'src'), join(clean, 'src'), { recursive: true })
+    if (change) await writeFile(join(clean, 'src', change.path), change.source)
     await build(clean, repo, diagnostics)
+    return clean
+  }
+  async function parity(clean: string) {
     const files = compare(join(root, 'dist'), join(clean, 'dist'))
     await rm(clean, { recursive: true })
     return files
@@ -53,8 +64,8 @@ async function sample(browser: Browser, size: number, pair: number, side: string
       const dev = await startServer(root, repo, 'dev', diagnostics)
       try {
         const readyMs = performance.now() - start
-        measure('readyMs', readyMs)
-        await log({ ...id, phase, readyMs, files: await parity() })
+        if (!preflight) measure('readyMs', readyMs)
+        await log({ ...id, phase, readyMs: preflight ? undefined : readyMs, files: await parity(await reference()) })
         await page.goto(dev.url + '/rooms/')
         await page.waitForFunction(() => window.editFrames.has('Original'))
         const first = 'First ' + pair
@@ -68,8 +79,16 @@ async function sample(browser: Browser, size: number, pair: number, side: string
           ['shared', 'components/Notice.html', `<aside>${shared}</aside>`, shared],
         ]) {
           phase = kind
+          const clean = await reference({ path, source })
+          if (preflight) {
+            await edit(page, join(root, 'src', path), source, text, () =>
+              compare(join(root, 'dist'), join(clean, 'dist'), true),
+            )
+            await log({ ...id, phase, atPublication: true, files: await parity(clean) })
+            continue
+          }
           const result = await edit(page, join(root, 'src', path), source, text)
-          const files = await parity()
+          const files = await parity(clean)
           await log({ ...id, phase, ...result, files })
           measure('publishedMs', result.publishedMs)
           measure('frameMs', result.frameMs)
@@ -107,6 +126,7 @@ async function run(browser: Browser) {
     await $`git archive ${sha} framework package.json templates/default | tar -x -C ${repo}`
   }
   for (const size of [4, 1000]) {
+    for (const side of ['baseline', 'candidate']) await sample(browser, size, 0, side)
     for (let pair = 1; pair <= pairs; pair++) {
       for (const side of pair % 2 ? ['baseline', 'candidate'] : ['candidate', 'baseline'])
         await sample(browser, size, pair, side)
@@ -124,7 +144,7 @@ async function run(browser: Browser) {
       metric,
       baseline: summarize(base),
       candidate: summarize(head),
-      pairedSpeedup: summarize(ratios),
+      pairedSpeedup: { ...summarize(ratios), p5: ratios.toSorted((a, b) => a - b)[Math.ceil(0.05 * pairs) - 1] },
       misses10x: target ? ratios.filter((value) => value < 10).length : undefined,
     }
     await log(summary)

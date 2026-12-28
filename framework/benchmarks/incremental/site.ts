@@ -19,7 +19,17 @@ export async function site(root: string, size: number) {
   }
 }
 
-export function compare(actual: string, clean: string) {
+export function compare(actual: string, clean: string, atPublication = false) {
+  function check(path: string) {
+    const bytes = readFileSync(join(actual, path))
+    assert.ok(bytes.equals(readFileSync(join(clean, path))), 'stale output: ' + path)
+  }
+  // Read affected outputs before walking thousands of directory entries.
+  if (atPublication) {
+    check('llms-full.txt')
+    check('rooms/1/index.html')
+    check('rooms/index.html')
+  }
   const paths = (root: string) => readdirSync(root, { recursive: true, encoding: 'utf8' }).sort()
   const expected = paths(clean)
   assert.deepEqual(paths(actual), expected, 'output paths differ')
@@ -29,7 +39,7 @@ export function compare(actual: string, clean: string) {
     const entry = lstatSync(join(actual, path))
     if (lstatSync(file).isDirectory() && entry.isDirectory()) continue
     assert.ok(entry.isFile(), 'unexpected file type: ' + path)
-    assert.ok(readFileSync(file).equals(readFileSync(join(actual, path))), 'stale output: ' + path)
+    check(path)
     files++
   }
   return files

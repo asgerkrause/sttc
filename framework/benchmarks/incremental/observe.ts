@@ -62,7 +62,7 @@ async function* events(stream: ReadableStream<Uint8Array<ArrayBuffer>>) {
   throw new Error('dev event stream closed')
 }
 
-export async function edit(page: Page, path: string, source: string, expected: string) {
+export async function edit(page: Page, path: string, source: string, expected: string, onPublish?: () => void) {
   const url = page.url()
   const generation = async () => {
     const response = await fetch(url, { signal: AbortSignal.timeout(10000) })
@@ -89,6 +89,7 @@ export async function edit(page: Page, path: string, source: string, expected: s
       const event = (await stream.next()).value
       const publishedMs = performance.now() - start
       assert.ok(event && event !== 'hello' && event !== 'build-error', 'unexpected dev event: ' + event)
+      onPublish?.()
       const after = await generation()
       assert.notEqual(after.id, before.id, 'stale generation after save')
       assert.ok(after.html.includes(expected), 'stale served HTML')
