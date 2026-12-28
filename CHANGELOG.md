@@ -11,7 +11,7 @@ Upgrading from 0.3.3? Start with the [migration checklist](https://github.com/as
 - Read dotted site settings such as `{{site.name}}` in the shell and components. Local data takes precedence.
 - Set `"runtime": "none"` with native scrolling to build without the page runtime. The build rejects scripts and controls that need it. Native scrolling alone keeps `window.snz`.
 - Import the optional agent bridge to let a site approve opening or closing marked disclosures. Links remain read-only.
-- Opt into a small cached WebP background with `<Image preview="true" ... />`. Build and check warn about common invalid responsive `sizes` values.
+- Opt into a small cached WebP background with `<Image preview="true" ... />`. If your project keeps the 0.3.3 Image contract, first add `@attr preview=[true|false] Inline a small preview.` to `src/components/Image.html`. Build and check warn about common invalid responsive `sizes` values.
 
 ### Changes to existing sites
 
