@@ -94,6 +94,7 @@ async function sample(browser: Browser, size: number | 'starter', pair: number, 
   const preflight = pair === 0
   const id = { size, pair, side, root: basename(root), preflight }
   let phase = 'cold'
+  let pending: { readyMs: number } | Awaited<ReturnType<typeof edit>> | undefined
   async function reference(change?: { path: string; source: string }) {
     const clean = await mkdtemp(join(dir, 'clean-'))
     await cp(join(root, 'src'), join(clean, 'src'), { recursive: true })
@@ -121,8 +122,10 @@ async function sample(browser: Browser, size: number | 'starter', pair: number, 
       const dev = await startServer(root, repo, 'dev', diagnostics)
       try {
         const readyMs = performance.now() - start
+        if (!preflight) pending = { readyMs }
         if (!preflight) measure('readyMs', readyMs)
         await log({ ...id, phase, readyMs: preflight ? undefined : readyMs, files: await parity(await reference()) })
+        pending = undefined
         await page.goto(dev.url + (starter ? '/' : '/rooms/'))
         const originalText = starter ? paragraph : 'Original'
         await page.waitForFunction((text) => window.editFrames.has(text), originalText)
@@ -139,15 +142,17 @@ async function sample(browser: Browser, size: number | 'starter', pair: number, 
             check,
             kind === 'rapid' ? source.replace(text, 'Intermediate save') : undefined,
           )
+          pending = result
           const files = await parity(clean)
           if (preflight) await log({ ...id, phase, atPublication: true, update: result.update, files })
+          else await log({ ...id, phase, ...result, files })
+          pending = undefined
           if (side === 'candidate' && expectedUpdate) assert.equal(result.update, expectedUpdate, phase + ' update')
           if (preflight) continue
           const key = size + '/' + phase + '/' + side
           const list = updates.get(key) ?? []
           list.push(result.update)
           updates.set(key, list)
-          await log({ ...id, phase, ...result, files })
           measure('publishedMs', result.publishedMs)
           measure('frameMs', result.frameMs)
           measure('automationMs', result.automationMs)
@@ -160,7 +165,7 @@ async function sample(browser: Browser, size: number | 'starter', pair: number, 
     }
     await rm(root, { recursive: true })
   } catch (error) {
-    await log({ ...id, phase, diagnostics, failure: error instanceof Error ? error.stack : String(error) })
+    await log({ ...id, phase, ...pending, diagnostics, failure: error instanceof Error ? error.stack : String(error) })
     throw error
   }
 }
