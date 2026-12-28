@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { mkdtemp, readFile, rm } from 'fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'fs/promises'
 import { join } from 'path'
 import { tmpdir } from 'os'
 import type { SiteConfig } from '../build/seo'
@@ -131,6 +131,8 @@ describe('discovery markdown aliases and llms.txt', () => {
       const nestedCanonical = await readFile(join(distDir, 'routes', 'insights', 'hello.md'), 'utf8')
       const nestedAlias = await readFile(join(distDir, 'insights', 'hello', 'index.md'), 'utf8')
       expect(nestedAlias).toBe(nestedCanonical)
+      await writeFile(join(distDir, 'insights', 'hello', 'index.md'), 'edited')
+      expect(await readFile(join(distDir, 'routes', 'insights', 'hello.md'), 'utf8')).toBe(nestedCanonical)
 
       const about = JSON.parse(await readFile(join(distDir, 'routes', 'about.json'), 'utf8'))
       expect(about.representations).toEqual({
@@ -157,6 +159,23 @@ describe('discovery markdown aliases and llms.txt', () => {
       expect(headingSection(llms, 'Pages')).toContain('[Home]')
       expect(headingSection(llms, 'Optional')).not.toContain('[About]')
       expect(headingSection(llms, 'Optional')).toContain('Site manifest')
+      const full = await readFile(join(distDir, 'llms-full.txt'), 'utf8')
+      expect(full.match(/^URL: .+$/gm)).toEqual([
+        'URL: https://example.com/',
+        'URL: https://example.com/about/',
+        'URL: https://example.com/insights/hello/',
+      ])
+    })
+  })
+
+  test('reports the first failed alias in route order before writing the manifest', async () => {
+    await withTempDir(async (distDir) => {
+      const routes = [page('docs/z', 'Z', 'Last.'), page('a', 'A', 'First.')]
+      for (const route of routes) await mkdir(join(distDir, route.slug, 'index.md'), { recursive: true })
+      await expect(
+        writeDiscovery(distDir, { site: baseSite, routes, componentSchemas: new Map(), contentByslug: new Map() }),
+      ).rejects.toMatchObject({ path: join(distDir, 'docs/z/index.md') })
+      expect(await Bun.file(join(distDir, 'site.manifest.json')).exists()).toBe(false)
     })
   })
 
