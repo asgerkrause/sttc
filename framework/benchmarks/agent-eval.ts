@@ -3,8 +3,11 @@ import { cp, mkdir, mkdtemp } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { platform, release, arch } from 'node:os'
 import { createFixture, validateFixture } from './bench'
+import schema from './agent-results.schema.json'
+import { north } from './graders/fixtures'
+import { repo, snapshot, rebuild } from './graders/build'
+import { inspect } from './graders/inspect'
 
-const repo = resolve(import.meta.dir, '../..')
 const scratch = join(repo, '.snz/benchmarks/agent-tasks')
 
 export async function prepareRepair() {
@@ -65,32 +68,43 @@ export async function inspectRepair(root: string) {
 }
 
 export async function gradeRepair(root: string, allowBrokenLinks = false) {
+  return gradeTask(root, 'broken-link', allowBrokenLinks)
+}
+
+function validateTask(task: string) {
+  if (!schema.properties.task.enum.includes(task)) throw new Error('Unknown task: ' + task)
+}
+
+export async function prepareTask(task: string) {
+  validateTask(task)
+  if (task === 'broken-link') return prepareRepair()
+  await mkdir(scratch, { recursive: true })
+  const root = await mkdtemp(join(scratch, task + '-'))
+  await createFixture(root, 'routes', 1)
+  await north(root, task)
+  return root
+}
+
+export async function gradeTask(root: string, task: string, allowBrokenLinks = false) {
+  validateTask(task)
+  if (allowBrokenLinks && task !== 'broken-link') throw new Error('Only the link pilot may bypass strict checks')
   const evidenceDir = await mkdtemp(join(root, 'evidence-'))
-  await cp(join(root, 'src'), join(evidenceDir, 'src'), { recursive: true })
-  for (const name of ['agent-eval.ts', 'bench.ts', 'agent-results.schema.json']) {
-    await cp(join(import.meta.dir, name), join(evidenceDir, name))
+  await snapshot(root, evidenceDir)
+  for (const name of ['agent-eval.ts', 'bench.ts', 'agent-results.schema.json', 'agent-tasks.md', 'graders']) {
+    await cp(join(import.meta.dir, name), join(evidenceDir, name), { recursive: true })
   }
-  const command = [
-    process.execPath,
-    join(repo, 'framework/build/index.ts'),
-    ...(allowBrokenLinks ? ['--allow-broken-links'] : []),
+  const { exitCode, evidence } = await rebuild(evidenceDir, allowBrokenLinks)
+  const checks: Awaited<ReturnType<typeof inspectRepair>> = [
+    { name: 'build', status: exitCode === 0 ? 'pass' : 'fail', evidence },
   ]
-  const proc = Bun.spawn(command, { cwd: root, stdout: 'pipe', stderr: 'pipe' })
-  const [stdout, stderr, exitCode] = await Promise.all([
-    new Response(proc.stdout).text(),
-    new Response(proc.stderr).text(),
-    proc.exited,
-  ])
-  await Bun.write(join(evidenceDir, 'stdout.txt'), stdout)
-  await Bun.write(join(evidenceDir, 'stderr.txt'), stderr)
-  if (await Bun.file(join(root, 'dist/index.html')).exists())
-    await cp(join(root, 'dist'), join(evidenceDir, 'dist'), { recursive: true })
-  const checks = await inspectRepair(root)
-  checks.unshift({
-    name: 'build',
-    status: exitCode === 0 ? 'pass' : 'fail',
-    evidence: JSON.stringify({ command, exitCode, stdout: 'stdout.txt', stderr: 'stderr.txt' }),
-  })
+  if (task === 'broken-link') checks.push(...(await inspectRepair(evidenceDir)))
+  else if (exitCode === 0) {
+    try {
+      checks.push({ name: task, status: 'pass', evidence: await inspect(evidenceDir, task) })
+    } catch (error) {
+      checks.push({ name: task, status: 'fail', evidence: String(error) })
+    }
+  }
   const packageInfo: unknown = await Bun.file(join(repo, 'package.json')).json()
   const stackVersion =
     packageInfo &&
@@ -107,7 +121,7 @@ export async function gradeRepair(root: string, allowBrokenLinks = false) {
     protocol: 'agent-tasks-v1',
     kind: 'grader-validation',
     stack: 'sttc',
-    task: 'broken-link',
+    task,
     trial: null,
     recordedAt: new Date().toISOString(),
     revision: revision.exitCode === 0 ? revision.stdout.toString().trim() : null,
@@ -154,11 +168,11 @@ export async function gradeRepair(root: string, allowBrokenLinks = false) {
 }
 
 if (import.meta.main) {
-  const [command, root] = process.argv.slice(2)
-  if (command === 'prepare') console.log(await prepareRepair())
+  const [command, root, task] = process.argv.slice(2)
+  if (command === 'prepare') console.log(await prepareTask(root ?? 'broken-link'))
   else if (command === 'grade' && root) {
-    const grade = await gradeRepair(resolve(root))
+    const grade = await gradeTask(resolve(root), task ?? 'broken-link')
     console.log(join(grade.evidenceDir, 'result.json'))
     process.exitCode = grade.result.outcome === 'pass' ? 0 : 1
-  } else throw new Error('Usage: bun framework/benchmarks/agent-eval.ts prepare | grade <fixture>')
+  } else throw new Error('Usage: bun framework/benchmarks/agent-eval.ts prepare [task] | grade <fixture> [task]')
 }

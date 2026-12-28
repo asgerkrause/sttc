@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import { join } from 'node:path'
-import { gradeRepair, inspectRepair, prepareRepair } from '../benchmarks/agent-eval'
+import { gradeRepair, inspectRepair, prepareRepair, prepareTask, gradeTask } from '../benchmarks/agent-eval'
 import schema from '../benchmarks/agent-results.schema.json'
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -95,3 +95,135 @@ test('missing output cannot pass artifact acceptance', async () => {
   const root = await prepareRepair()
   expect((await inspectRepair(root)).every((check) => check.status === 'fail')).toBe(true)
 })
+
+const card = '<article><h2>Identity</h2><p>Logos and guidelines.</p><a href="/work/">See projects</a></article>'
+const services =
+  '<h1>Design that lasts</h1><p>Our studio builds brands.</p><h2>Identity</h2><h2>Websites</h2><h2>Editorial</h2><a href="/work/">View our work</a>'
+const details = '<details><summary>Project details</summary><p>Made for people.</p></details>'
+const image = '<Image src="study" alt="Blue geometric study" max="1600" sizes="100vw" />'
+const recordSource =
+  '---\ntitle: A quieter web\ndate: 2026-01-15\ndescription: Notes on simplicity.\n---\n\nStart with less.\n'
+
+const rejection = {
+  'branded-page': 'Horizontal overflow at 390',
+  'component-reuse': 'Expected one shared Identity source',
+  navigation: 'Tab did not reach',
+  'responsive-image': 'Selected image width',
+  'editorial-record': 'Visible heading at /journal/a-quieter-web/',
+  'accessible-disclosure': 'Collapsed tab order',
+  'build-error': 'Missing app behavior',
+}
+
+for (const [task, reason] of Object.entries(rejection)) {
+  test.skipIf(Bun.env.STTC_AGENT_BROWSER !== '1')(
+    `${task} rejects a successful near miss and retains both builds`,
+    async () => {
+      const root = await prepareTask(task)
+      async function solve(bad: boolean) {
+        const write = (name: string, value: string) => Bun.write(join(root, name), value)
+        const change = async (name: string, from: string, to: string) =>
+          write(name, (await Bun.file(join(root, name)).text()).replace(from, to))
+        switch (task) {
+          case 'branded-page':
+            await write(
+              'src/pages/services.html',
+              services + (bad ? '<style>@media(max-width:400px){body{width:900px}}</style>' : ''),
+            )
+            break
+          case 'component-reuse':
+            await write('src/components/Service.html', card)
+            for (const page of ['index', 'work', 'about'])
+              await change(`src/pages/${page}.html`, bad ? '</h1>' : card, bad ? '</h1>' + card : '<Service />')
+            break
+          case 'navigation':
+            await change(
+              'src/shell.html',
+              bad ? '</nav>' : ' tabindex="-1"',
+              bad ? '<a href="/services/" tabindex="-1">Services</a></nav>' : '',
+            )
+            break
+          case 'responsive-image':
+            await change(
+              'src/pages/work.html',
+              bad ? '</h1>' : '1vw',
+              bad ? '</h1>' + image.replace('100vw', '1vw') : '100vw',
+            )
+            break
+          case 'editorial-record':
+            await write('content/posts/a-quieter-web.md', recordSource)
+            await write(
+              'src/templates/post.html',
+              '<article><h1>' +
+                (bad ? 'A quieter web' : '{{title}}') +
+                '</h1><p>{{description}}</p><time>{{date}}</time>{{body}}</article>',
+            )
+            break
+          case 'accessible-disclosure':
+            await change(
+              'src/pages/index.html',
+              bad ? '</h1>' : ' onkeydown="event.preventDefault()"',
+              bad ? '</h1>' + details.replace('<summary', '<summary onkeydown="event.preventDefault()"') : '',
+            )
+            break
+          case 'build-error':
+            await write('src/app.ts', bad ? 'export {}' : 'document.documentElement.dataset.studio = "north"')
+            break
+          default:
+            throw new Error(task)
+        }
+      }
+      await solve(true)
+      const bad = await gradeTask(root, task)
+      expect(bad.result.checks[0].status, JSON.stringify(bad.result.checks)).toBe('pass')
+      expect(bad.result.outcome).toBe('fail')
+      expect(bad.result.checks.at(-1)?.evidence).toContain(reason)
+      await solve(false)
+      const good = await gradeTask(root, task)
+      expect(good.result.outcome, JSON.stringify(good.result.checks)).toBe('pass')
+      for (const { result, evidenceDir } of [bad, good]) {
+        expect(validate(result, schema)).toBe(true)
+        expect(result.task).toBe(task)
+        expect(result.kind).toBe('grader-validation')
+        expect(result.trial).toBeNull()
+        expect(result.humanReview).toEqual({ design: 'not-run', content: 'not-run', notes: null })
+        expect(await Bun.file(join(evidenceDir, 'result.json')).json()).toEqual(result)
+        expect(await Bun.file(join(evidenceDir, 'dist/index.html')).exists()).toBe(true)
+      }
+      console.log(task, root, bad.result.checks.at(-1)?.evidence)
+    },
+    60_000,
+  )
+}
+
+test('reject unknown task IDs before allocating a fixture', async () => {
+  await expect(prepareTask('../unknown')).rejects.toThrow('Unknown task')
+})
+
+test('retain original build-error diagnostic even without browser checks', async () => {
+  const root = await prepareTask('build-error')
+  const { result, evidenceDir } = await gradeTask(root, 'build-error')
+  expect(result.outcome).toBe('fail')
+  expect(result.checks[0].status).toBe('fail')
+  expect(await Bun.file(join(evidenceDir, 'stderr.txt')).text()).toContain('src/app.ts')
+  expect(await Bun.file(join(evidenceDir, 'result.json')).json()).toEqual(result)
+})
+
+test.skipIf(Bun.env.STTC_AGENT_BROWSER !== '1')(
+  'custom disclosure must return focus on Escape',
+  async () => {
+    const root = await prepareTask('accessible-disclosure')
+    const home = join(root, 'src/pages/index.html')
+    const source =
+      (await Bun.file(home).text()) +
+      `
+    <button aria-expanded="false" onclick="this.setAttribute('aria-expanded','true');this.nextElementSibling.showModal()">Project details</button>
+    <dialog onclose="this.previousElementSibling.setAttribute('aria-expanded','false')"><p>Made for people.</p></dialog>`
+    await Bun.write(home, source.replace('<dialog ', '<dialog oncancel="event.preventDefault()" '))
+    const bad = await gradeTask(root, 'accessible-disclosure')
+    expect(bad.result.checks.at(-1)?.evidence).toContain('Timeout')
+    await Bun.write(home, source)
+    const good = await gradeTask(root, 'accessible-disclosure')
+    expect(good.result.outcome, JSON.stringify(good.result.checks)).toBe('pass')
+  },
+  60_000,
+)
