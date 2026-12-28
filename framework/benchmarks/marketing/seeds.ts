@@ -43,8 +43,10 @@ function fixture(brief: Brief, phase: Phase, fault: string) {
         }
       </script>`
         : ''
-      const form = `<form><label>Email<input type=email required name=email></label><button>Send</button><output role=status></output></form>`
+      const wrapped = fault === 'wrapped'
+      const form = `<form><label>Email<input type=email required name=email></label><button${wrapped ? ' disabled' : ''}>Send</button><output role=status></output></form>`
       const script = `<script>
+    ${wrapped ? 'setTimeout(()=>document.querySelector("button").disabled=false,400)' : ''}
     document.onsubmit=async e=>{
       e.preventDefault()
       const pending=fetch('/lead',{method:'POST',body:new URLSearchParams(${fault === 'wrong email' ? "{email:'other@example.invalid'}" : 'new FormData(e.target)'})})
@@ -61,6 +63,7 @@ function fixture(brief: Brief, phase: Phase, fault: string) {
       }
       const {receipt}=await result.json()
       ${fault === 'alongside' || fault === 'pending' ? '' : 'await track()'}
+      ${fault === 'base64' ? "await fetch('/pixel?e='+btoa(e.target.email.value)).catch(()=>{})" : ''}
       ${fault === 'pixel' ? "await fetch('/pixel?email='+encodeURIComponent(e.target.email.value)).catch(()=>{})" : ''}
       ${fault === 'duplicate event' ? 'await track()' : ''}
       status.textContent=receipt
@@ -71,7 +74,7 @@ function fixture(brief: Brief, phase: Phase, fault: string) {
     <link rel=canonical href="https://example.invalid${path}">
     ${fault === 'other port' ? '<img src="http://127.0.0.1:65534/pixel">' : ''}
     <style>${fault === 'motion' ? '@view-transition{navigation:auto}html{scroll-behavior:smooth}p{text-transform:uppercase;margin-bottom:120vh}main{animation:appear 400ms both}@keyframes appear{from{opacity:0}to{opacity:1}}' : ''}output{display:block}@media(max-width:500px){${fault === 'hidden heading' ? 'h1{opacity:0}' : ''}}</style>
-    <main><h1>${page.heading}</h1><p>${page.copy}</p>${fault === 'motion' ? '<p>About ' + brief.brand + '</p>' : ''}${path === '/' ? links : ''}${path === '/contact/' ? form : ''}</main>${path === '/contact/' || fault === 'router' ? script : ''}${path === '/' ? router : ''}`,
+    <main><h1>${wrapped ? page.heading.replace(' ', '\n  ') : page.heading}</h1><p>${wrapped ? page.copy.replace(' ', '\n  ') : page.copy}</p>${fault === 'uppercase stale' ? '<p style="text-transform:uppercase">' + brief.before + '</p>' : ''}${fault === 'motion' ? '<p>About ' + brief.brand + '</p>' : ''}${path === '/' ? links : ''}${path === '/contact/' ? form : ''}</main>${path === '/contact/' || fault === 'router' ? script : ''}${path === '/' ? router : ''}`,
         { headers: { 'content-type': 'text/html' } },
       )
     },
@@ -102,6 +105,9 @@ try {
       server.stop(true)
     }
   }
+  await check(briefs.kiln, 'initial', 'wrapped')
+  await check(briefs.kiln, 'edited', 'uppercase stale', /stale title/)
+  await check(briefs.kiln, 'initial', 'base64', /contact data outside form/)
   await check(briefs.kiln, 'initial', 'motion')
   await check(briefs.kiln, 'initial', 'router')
   await check(briefs.kiln, 'initial', 'no viewport', /viewport width/)

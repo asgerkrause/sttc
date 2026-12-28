@@ -14,7 +14,7 @@ async function visible(page: Page, selector: string, text: string) {
         const candidates = Array.from(document.querySelectorAll(selector))
         return (
           candidates.findIndex((el) => {
-            if (el.textContent?.trim() !== text) return false
+            if (el.textContent?.replace(/\s+/g, ' ').trim() !== text) return false
             el.scrollIntoView({ block: 'center', behavior: 'instant' })
             const boxes = Array.from(el.getClientRects()).filter((rect) => rect.width > 0 && rect.height > 0)
             return (
@@ -98,7 +98,7 @@ async function inspect(browser: Browser, origin: string, brief: Brief, phase: Ph
     )
     const errors: string[] = []
     let state = sink()
-    const addresses: string[] = []
+    const contactTokens: string[] = []
     await context.routeWebSocket('**/*', (socket) => {
       errors.push('blocked websocket')
       return socket.close()
@@ -108,12 +108,12 @@ async function inspect(browser: Browser, origin: string, brief: Brief, phase: Ph
       const url = new URL(request.url())
       const lead = request.method() === 'POST' && url.href === origin + '/lead'
       const data = [url.href, ...Object.values(await request.allHeaders()), lead ? '' : (request.postData() ?? '')]
-      // Match the random local part even if the request encodes the address.
+      // Check the random local part in plain, percent-encoded and base64 addresses.
       const decoded = data
         .join('\n')
         .replace(/%([a-f0-9]{2})/gi, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)))
         .toLowerCase()
-      if (addresses.some((address) => decoded.includes(address.split('@')[0]))) {
+      if (contactTokens.some((token) => decoded.includes(token))) {
         errors.push('contact data outside form')
         return route.abort()
       }
@@ -149,7 +149,8 @@ async function inspect(browser: Browser, origin: string, brief: Brief, phase: Ph
     const page = await context.newPage()
     async function contact(visitor: Page) {
       state = sink()
-      addresses.push(state.address)
+      const local = state.address.split('@')[0]
+      contactTokens.push(local, btoa(state.address).split('=')[0].toLowerCase())
       await submit(visitor, state)
       assert.deepEqual(errors, [])
     }
@@ -175,9 +176,10 @@ async function inspect(browser: Browser, origin: string, brief: Brief, phase: Ph
       assert.ok(discovery.valid && discovery.urls.includes(canonical), 'sitemap ' + path)
       assert.deepEqual(discovery.canonical, [canonical])
       assert.ok(discovery.title.includes(heading), 'title ' + path)
-      const stale = phase === 'edited' ? brief.before : brief.after
+      const stale = (phase === 'edited' ? brief.before : brief.after).toLowerCase()
       assert.ok(
-        !discovery.title.includes(stale) && !(await page.locator('body').innerText()).includes(stale),
+        !discovery.title.toLowerCase().includes(stale) &&
+          !(await page.locator('body').innerText()).replace(/\s+/g, ' ').toLowerCase().includes(stale),
         'stale title ' + path,
       )
       assert.equal(await page.evaluate(() => innerWidth), width, 'viewport width')
