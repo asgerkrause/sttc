@@ -115,7 +115,11 @@ export function staticMarkup(html: string, file: string, shell = false) {
       cursor = end
       continue
     }
-    const attributes = new Map(readAttrs(attrs))
+    // HTML keeps the first occurrence of a duplicate attribute.
+    const attributes = new Map<string, string>()
+    for (const [key, raw] of readAttrs(attrs)) {
+      if (!attributes.has(key)) attributes.set(key, raw)
+    }
     const value = (key: string) =>
       decodeEntities(attributes.get(key) ?? '')
         .trim()

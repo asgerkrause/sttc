@@ -113,6 +113,8 @@ for (const markup of [
   '<link rel="prefetch" href="/assets/js/other.js">',
   '<link rel="prefetch" href="/assets/js/other.mjs?cache=1">',
   '<a href="&#1;javascript:alert(1)">Open</a>',
+  '<script type="module" type="application/json">console.log("active")</script>',
+  '<a href="javascript:alert(1)" href="/">Open</a>',
 ]) {
   test('static mode rejects ' + markup, async () => {
     await withSite(
