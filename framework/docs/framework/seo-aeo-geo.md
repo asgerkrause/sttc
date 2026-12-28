@@ -78,6 +78,16 @@ The build writes these for public routes. A 404 route is also written to `dist/4
 
 `rel="alternate" type="text/markdown"` points at the same-path markdown. `rel="describedby"` points at the route JSON and at `/llms.txt`.
 
+Both Markdown copies and `llms-full.txt` omit elements with `hidden` and dialogs without `open`, including their descendants. Use `hidden` for a booking confirmation that appears only after submission. Closed `<details>` answers and `hidden="until-found"` text stay searchable. STTC keeps text marked only with `inert` or `aria-hidden` because readers may still see it. The build does not evaluate CSS or run page scripts.
+
+If CSS hides a step that must stay in the HTML, add `data-snz-no-markdown` to its wrapper. The attribute excludes the entire subtree from both Markdown copies and `llms-full.txt`. Without it, the following inert step still contributes “Confirmed” to all three files.
+
+```html
+<div class="step done" data-step="done" tabindex="-1" inert data-snz-no-markdown>Confirmed</div>
+```
+
+The HTML still contains inactive states. Route JSON and the manifest inventory links and schema types from the full page. Keep confirmations out of SEO descriptions and explicit structured data, which publish independently of Markdown.
+
 `feed.xml` and `feed.json` exist only when the site has at least one public post. Sitemap `lastmod` comes from content front matter (`dateModified`, else `date`), never from file modification time, so authored pages carry no `lastmod`.
 
 Build checks compare composed HTML paths and route markers with canonical URLs, manifest membership, sitemap membership, and route JSON identity. Built `noindex` pages and 404 stay outside public inventories; links to unlisted pages remain valid. Metadata titles and descriptions compare decoded text with whitespace normalized. Shared content dates compare timestamps; absent optional article metadata is allowed.
