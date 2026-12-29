@@ -24,8 +24,10 @@ function usage(): never {
   process.exit(1)
 }
 
-function invalid(arg: string): never {
-  const message = `Unexpected argument "${arg}" for sttc ${cmd}. Run sttc ${cmd} --help.`
+function invalid(arg: string, missing = false): never {
+  const message = missing
+    ? `Missing required option ${arg} for sttc ${cmd}. Run sttc ${cmd} --help.`
+    : `Unexpected argument "${arg}" for sttc ${cmd}. Run sttc ${cmd} --help.`
   const json = command?.output.json
   if (rest.includes('--json') && json) {
     printJsonResult(
@@ -121,6 +123,11 @@ if (cmd === 'create') {
 if (command) {
   for (const arg of rest) if (arg !== '--' && !command.flags.includes(arg)) invalid(arg)
 }
+if (cmd === 'audit') {
+  const duplicate = rest.find((flag, i) => rest.indexOf(flag) !== i)
+  if (duplicate) invalid(duplicate)
+  if (!rest.includes('--performance')) invalid('--performance', true)
+}
 if (cmd === 'commands') {
   if (rest.includes('--json')) printCommands()
   else console.log(guide)
@@ -128,8 +135,8 @@ if (cmd === 'commands') {
 }
 const entry = command?.entry ?? delegated.get(cmd)
 if (!entry) usage()
-if (cmd === 'types') {
-  // Trusted collection loaders may write to stdout. Only forward the generator's result.
+if (cmd === 'types' || cmd === 'audit') {
+  // Trusted collection loaders may write to stdout. Only forward the command's result.
   const proc = spawn([process.execPath, join(frameworkRoot, entry), ...rest], {
     stdout: rest.includes('--json') ? 'ignore' : 'inherit',
     stderr: 'inherit',
