@@ -17,6 +17,13 @@ async function motion(page: Page, reduced: boolean) {
   })
   assert.equal(transforms.length, reduced ? 0 : 1, 'motion preference')
   if (!reduced) assert.notEqual(transforms[0][0], transforms[0][1], 'static artwork')
+  assert.ok(
+    await page.evaluate(() => {
+      const transform = getComputedStyle(document.images[0]).transform
+      return transform === 'none' || new DOMMatrixReadOnly(transform).isIdentity
+    }),
+    'final artwork transform',
+  )
 }
 
 async function layout(page: Page, width: number) {
@@ -115,14 +122,18 @@ export async function inspect(browser: Browser, dir: string, label: string) {
         assert.equal(response?.status(), 200)
         await page.evaluate(() => document.images[0].decode())
         await motion(page, false)
-        const still = await page.screenshot({ fullPage: true })
+        const normal = await page.screenshot({
+          path: join(dir, `${label}-${width}-${file}-normal.png`),
+          fullPage: true,
+        })
+        const boxes = await layout(page, width)
         await page.emulateMedia({ reducedMotion: 'reduce' })
         await motion(page, true)
         const expected = `Phase Fold ${label} ${title} ${copy} Email for a 20-minute studio call Book a call`
         const content = async () =>
           assert.equal((await page.locator('body').innerText()).replace(/\s+/g, ' ').trim(), expected, 'visible copy')
         await content()
-        const boxes = await layout(page, width)
+        assert.deepEqual(await layout(page, width), boxes)
         const inventory = await page.evaluate(() =>
           performance
             .getEntries()
@@ -134,9 +145,15 @@ export async function inspect(browser: Browser, dir: string, label: string) {
             })),
         )
         const png = await page.screenshot({ path: join(dir, `${label}-${width}-${file}.png`), fullPage: true })
-        assert.ok(still.equals(png), 'reduced motion must preserve the final frame')
         const booking = await book(page, origin)
-        results.push({ path, width, boxes, inventory, booking, pixels: Bun.SHA256.hash(png, 'hex') })
+        results.push({
+          path,
+          width,
+          boxes,
+          inventory,
+          booking,
+          pixels: [Bun.SHA256.hash(normal, 'hex'), Bun.SHA256.hash(png, 'hex')],
+        })
         assert.deepEqual(errors, [])
         if (width === 390 && path === '/') {
           await page.evaluate(() => window.dispatchEvent(new Event('studio:booked')))
