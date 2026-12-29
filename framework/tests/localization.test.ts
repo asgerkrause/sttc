@@ -1,0 +1,139 @@
+import { expect, test } from 'bun:test'
+import { BuildError } from '../build/errors'
+import type { Json } from '../build/json'
+import { parseLocalization } from '../build/localization'
+
+const url = 'https://sample.test'
+const home = { path: '/', locale: 'en-US', group: 'home' }
+const danish = { path: '/da/', locale: 'da-DK', group: 'home' }
+
+function parse(localization?: Json, locale?: string) {
+  const raw = JSON.stringify({ url, locale, localization }, null, 2)
+  return parseLocalization(raw, { url, locale }, localization)
+}
+
+function rejects(run: () => void, message: RegExp, line: number) {
+  try {
+    run()
+  } catch (error) {
+    if (!(error instanceof BuildError)) throw error
+    expect(error.message).toMatch(message)
+    expect(error.file).toBe('src/site.json')
+    expect(error.hint).toBeTruthy()
+    expect(error.line).toBe(line)
+    return
+  }
+  throw new Error('Expected localization to fail')
+}
+
+test('rejects ambiguous public paths before composition', () => {
+  for (const path of [
+    'da/',
+    '/da',
+    '//host/',
+    url + '/',
+    '/a//b/',
+    '/./',
+    '/a/../',
+    '/a\\b/',
+    '/a?/',
+    '/a#/',
+    '/caf%C3%A9/',
+    '/a\n/',
+    '/index/',
+  ]) {
+    rejects(() => parse([{ path, locale: 'da' }]), /path/, 5)
+  }
+  rejects(() => parse([home, { ...danish, path: '/' }]), /duplicate/i, 10)
+})
+
+test('reports the offending row or field and remedy', () => {
+  rejects(
+    () =>
+      parse([
+        { ...home, group: 'locale' },
+        { path: '/test/', group: 'a,]}' },
+      ]),
+    /locale/,
+    9,
+  )
+  rejects(() => parse(null), /array/, 3)
+  rejects(() => parse([null]), /object/, 4)
+  rejects(() => parse([{}]), /path/, 4)
+  rejects(() => parse([{ path: '/' }]), /locale/, 4)
+  rejects(() => parse([{ ...home, extra: true }]), /extra/, 8)
+  for (const group of [null, 1, '', '  ', ' home']) rejects(() => parse([{ ...home, group }]), /group/, 7)
+  rejects(() => parse([home]), /two/, 7)
+  rejects(
+    () =>
+      parse([
+        { ...home, locale: 'iw-IL' },
+        { ...danish, locale: 'he-il' },
+      ]),
+    /he-IL/,
+    11,
+  )
+  for (const locale of ['invalid', 'en_US', 'e', 'en-GB-x-test', 'zh-Hant-Hans', 'en-1234', ' en']) {
+    rejects(() => parse([], locale), /locale/, 3)
+    rejects(() => parse([{ ...home, locale }]), /locale/, 6)
+  }
+})
+
+test('validates even ungrouped rows against final public owners on every check', () => {
+  const table = parse([{ path: '/da/', locale: 'da' }])
+  table.validate([{ slug: 'da' }])
+  for (const owners of [
+    [],
+    [{ slug: 'da' }, { slug: 'da' }],
+    [{ slug: 'da', unlisted: true }],
+    [{ slug: 'da', draft: true }],
+    [{ slug: 'da', redirect: true }],
+  ]) {
+    rejects(() => table.validate(owners), /\/da\//, 5)
+  }
+  rejects(() => parse([{ path: '/404/', locale: 'da' }]).validate([{ slug: '404' }]), /404/, 5)
+})
+
+test('resolves reciprocal canonical URLs including self regardless of row order', () => {
+  const third = { path: '/zh/咖啡&茶/', locale: 'zh-hant-tw', group: 'home' }
+  const alternates = [
+    { locale: 'da-DK', canonical: url + '/da/' },
+    { locale: 'en-US', canonical: url + '/' },
+    { locale: 'zh-Hant-TW', canonical: url + '/zh/%E5%92%96%E5%95%A1&%E8%8C%B6/' },
+  ]
+  for (const rows of [
+    [third, home, danish],
+    [danish, home, third],
+  ]) {
+    const table = parse(rows)
+    expect(table.forPath(third.path)).toEqual({ locale: 'zh-Hant-TW', ogLocale: 'zh_TW', alternates })
+    expect(table.forPath('/').alternates).toEqual(alternates)
+    expect(table.forPath('/da/').alternates).toEqual(alternates)
+    table.validate([{ slug: 'index' }, { slug: 'da' }, { slug: 'zh/咖啡&茶' }])
+  }
+})
+
+test('generated and content paths are explicit and a fresh table forgets removals and reassignment', () => {
+  const post = { path: '/insights/hej/', locale: 'da-DK', group: 'home' }
+  const index = { path: '/insights/', locale: 'fil' }
+  const first = parse([home, post, index])
+  first.validate([{ slug: 'index' }, { slug: 'insights' }, { slug: 'insights/hej' }])
+  expect(first.forPath('/insights/')).toEqual({ locale: 'fil', ogLocale: 'fil', alternates: [] })
+  expect(first.forPath(post.path).alternates).toHaveLength(2)
+  const next = parse([home, danish, { path: post.path, locale: 'sr-Latn' }], 'es-419')
+  next.validate([{ slug: 'index' }, { slug: 'da' }, { slug: 'insights/hej' }])
+  expect(next.forPath(post.path)).toEqual({ locale: 'sr-Latn', ogLocale: 'sr', alternates: [] })
+  expect(next.forPath('/').alternates.map((item) => item.canonical)).toEqual([url + '/da/', url + '/'])
+  for (const path of [index.path, '/da/unassigned/']) {
+    expect(next.forPath(path)).toEqual({ locale: 'es-419', ogLocale: 'es_419', alternates: [] })
+  }
+})
+
+test('only opt-in canonicalizes the default and projects Open Graph regions', () => {
+  for (const locale of ['legacy_locale', 'en-US']) {
+    expect(parse(undefined, locale).forPath('/')).toEqual({ locale, ogLocale: locale, alternates: [] })
+  }
+  expect(parse([], 'iw-il').forPath('/')).toEqual({ locale: 'he-IL', ogLocale: 'he_IL', alternates: [] })
+  expect(parse([]).forPath('/').locale).toBe('en')
+  expect(parse().forPath('/').locale).toBe('en')
+})
