@@ -10,10 +10,10 @@ const json = args.includes('--json')
 const warnings: string[] = []
 const next = 'Consumers can be incomplete. Never skip checks. Run sttc check after every edit.'
 
-function validPath(path: string) {
+function validSegments(path: string) {
   return (
     path.trim() === path &&
-    !/[\\:?#%\p{Cc}]/u.test(path) &&
+    !/[\\\p{Cc}]/u.test(path) &&
     path.split('/').every((part) => part && part !== '.' && part !== '..')
   )
 }
@@ -24,9 +24,18 @@ function query() {
   if (args.length !== values.length + Number(json) || values.length > 1) return null
   if (command === 'inspect') {
     if (value === undefined || value === '/') return value
-    return value.startsWith('/') && validPath(value.slice(1).replace(/\/$/, '')) ? publicPath(value) : null
+    return value.startsWith('/') && !/[?#%]/.test(value) && validSegments(value.slice(1).replace(/\/$/, ''))
+      ? publicPath(value)
+      : null
   }
-  if (!value || value.startsWith('-') || !validPath(value)) return null
+  if (
+    !value ||
+    value.startsWith('-') ||
+    !validSegments(value) ||
+    /^[a-z]:/i.test(value) ||
+    (process.platform === 'win32' && value.includes(':'))
+  )
+    return null
 
   // Check each segment before the build can follow a linked input, including paths outside src/.
   let path = ''

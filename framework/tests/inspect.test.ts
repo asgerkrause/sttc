@@ -181,6 +181,9 @@ test('malformed paths and linked files fail before building or executing a targe
       ['impact'],
       ['impact', ''],
       ['impact', '../trap.ts'],
+      ['impact', 'C:/trap.ts'],
+      ['impact', 'C:trap.ts'],
+      ['impact', 'src/../trap.ts'],
       ['impact', '/trap.ts'],
       ['impact', 'src//app.ts'],
       ['impact', 'src\\app.ts'],
@@ -192,6 +195,9 @@ test('malformed paths and linked files fail before building or executing a targe
       ['inspect', '/../'],
       ['inspect', '/%2e%2e/'],
       ['inspect', '/work?x'],
+      ['inspect', '/a:b/#frag'],
+      ['inspect', '/a%3Ab/'],
+      ['inspect', '//a:b/'],
       ['inspect', '/', '/work/'],
       ['inspect', '--skip-build'],
       ['impact', '--allow-broken-links'],
@@ -203,4 +209,42 @@ test('malformed paths and linked files fail before building or executing a targe
     expect(await Bun.file(join(site.dir, 'dist/index.html')).exists()).toBe(false)
     expect(report(site.dir, ['impact', 'trap.ts'])).toMatchObject({ impact: { status: 'new-or-unknown' } })
   })
+}, 20000)
+
+test('packed route owners round-trip literal punctuation without URL decoding', async () => {
+  const sale = 'content/posts/15%off.md'
+  const colon = 'src/pages/a:b.html'
+  const punctuation = 'content/posts/what?#.md'
+  const windows = process.platform === 'win32'
+  const post = (slug: string) =>
+    '---\ntitle: ' + slug + '\nslug: ' + slug + '\ndescription: Example\ndate: 2026-01-01\n---\n\nPRIVATE'
+  await withSite(
+    {
+      [sale]: post('sale'),
+      'src/templates/post.html': '<article>{{body}}</article>',
+      'src/components/Section.html': '<div>{{slot}}</div>',
+    },
+    async (site) => {
+      if (!windows) await site.write({ [punctuation]: post('what'), [colon]: '<h1>Sale</h1>' })
+      const listing = report(site.dir, ['inspect'])
+      const cases = [['/insights/sale/', sale]]
+      if (windows)
+        expect(report(site.dir, ['impact', 'src/app.ts:stream'], 1)).toMatchObject({
+          errors: [{ code: 'INVALID_ARGUMENT' }],
+        })
+      else cases.push(['/a:b/', colon], ['/insights/what/', punctuation])
+      for (const [path, source] of cases) {
+        const owner = { path, source, kind: source === colon ? 'static' : 'content' }
+        expect(structuredClone(listing)).toMatchObject({ routes: expect.arrayContaining([owner]) })
+        expect(report(site.dir, ['inspect', path])).toMatchObject({
+          routes: [owner],
+          impact: { file: source, status: 'known' },
+        })
+        expect(report(site.dir, ['impact', source])).toMatchObject({
+          impact: { file: source, status: 'known', direct: expect.arrayContaining([path]) },
+        })
+      }
+      report(site.dir, ['impact', 'content/posts/15%25off.md'], 1)
+    },
+  )
 }, 20000)

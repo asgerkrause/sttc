@@ -10,7 +10,7 @@ bunx --no-install sttc impact src/components/Badge.html --json
 
 Start with the route list. Use a public path with or without the trailing slash to see the owner. For a static page or content record, the report also shows where that file is used. Generated identifiers such as `generated:tag:art` have no file to edit. Ask about the contributing record or template instead.
 
-Use a project-relative filename with forward slashes. The command rejects symlinks, directories, absolute paths and dot segments. An existing untracked file gets `new-or-unknown` and requires a full build. A missing file fails. A fresh graph cannot distinguish a deletion from a typo. Restore the file or check its spelling. After editing, run `sttc check` even if neither list contains a route.
+Pass the literal project-relative filename with forward slashes, for example `sttc impact 'content/posts/15%off.md'`. STTC does not URL-decode filenames. Public route queries reject `%`, `?` and `#`. The command rejects symlinks, directories, absolute paths and dot segments. An existing untracked file gets `new-or-unknown` and requires a full build. A missing file fails. A fresh graph cannot distinguish a deletion from a typo. Restore the file or check its spelling. After editing, run `sttc check` even if neither list contains a route.
 
 ## Internal API
 
