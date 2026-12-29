@@ -5,6 +5,7 @@ import {
   link,
   lstat,
   mkdtemp,
+  open,
   readFile,
   readdir,
   rename,
@@ -280,6 +281,67 @@ async function loader(cwd: string, source: string) {
   }))
     await Bun.write(join(cwd, name), text)
 }
+
+const catalog = '.snz/components-catalog.md'
+
+for (const target of [file, 'dist/index.html']) {
+  for (const dryRun of [true, false]) {
+    const mode = dryRun ? 'preview' : 'apply'
+    test(`packed ${mode} preserves ${target} when a loader links it to the catalog`, async () => {
+      const { cwd, page } = await starter()
+      const published = join(cwd, 'dist/index.html')
+      await Bun.write(published, 'published')
+      const broken = "<Section id='hero' label='PRIVATE'>Text</Section>"
+      if (!dryRun) await Bun.write(page, broken)
+      const expected = dryRun ? await readFile(page, 'utf8') : broken.replaceAll("'", '"')
+      await loader(
+        cwd,
+        `import {linkSync} from 'fs'
+        export default ()=>{linkSync('${target}','${catalog}');return {}}`,
+      )
+      const result = report(cwd, 1, 'check', '--fix', dryRun ? '--dry-run' : '--launch')
+      expect(await readFile(page, 'utf8')).toBe(expected)
+      expect(await readFile(published, 'utf8')).toBe('published')
+      expect((await lstat(join(cwd, catalog))).ino).toBe((await stat(join(cwd, target))).ino)
+      expect(await readdir(join(cwd, '.snz'))).not.toContain('build.lock')
+      expect(result).toMatchObject({
+        dryRun,
+        fixes: dryRun ? [] : [{ file }, { file }, { file }, { file }],
+      })
+    })
+  }
+}
+
+test('packed apply refuses a catalog symlink created by a loader before publishing', async () => {
+  const { cwd, page } = await starter()
+  const before = await readFile(page)
+  await loader(
+    cwd,
+    `import {symlinkSync} from 'fs'
+    export default ()=>{symlinkSync('../${file}','${catalog}');return {}}`,
+  )
+  expect(report(cwd, 1, 'check', '--fix')).toMatchObject({ fixes: [] })
+  expect(await readFile(page)).toEqual(before)
+  expect((await lstat(join(cwd, catalog))).isSymbolicLink()).toBe(true)
+  expect(await readdir(cwd)).not.toContain('dist')
+})
+
+test('packed check replaces a stale catalog and leaves a current one alone', async () => {
+  const { cwd } = await starter()
+  const path = join(cwd, catalog)
+  await Bun.write(path, 'stale')
+  const previous = await open(path, 'r')
+  try {
+    report(cwd, 0, 'check')
+    expect(await previous.readFile('utf8')).toBe('stale')
+  } finally {
+    await previous.close()
+  }
+  expect(await readFile(path, 'utf8')).toStartWith('# Component catalog')
+  await utimes(path, new Date(0), new Date(0))
+  report(cwd, 0, 'check')
+  expect((await stat(path)).mtimeMs).toBe(0)
+})
 
 test('packed preview checks a fresh stage without publishing or reusing the image cache', async () => {
   const { cwd } = await starter()

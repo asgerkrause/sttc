@@ -60,7 +60,9 @@ These checks and the following filesystem operations are separate. A concurrent 
 swap paths or change files between them, including just before the page rename. Stop other writers
 before running repair.
 
-Both modes can update `.snz/`. Apply can also update `node_modules/.cache/sttc/`. Preview
+Both modes can update `.snz/`. After collection loaders run, STTC refuses a linked or
+nonregular `.snz/components-catalog.md`. It replaces a changed catalog by renaming a file
+in the same directory. Apply can also update `node_modules/.cache/sttc/`. Preview
 creates fresh output and a private image cache under `.sttc-preview-*/` after acquiring the
 build lock. It skips publication and checks directory identity before cleanup. If another
 writer replaces the stage, inspect any remaining directories manually.
