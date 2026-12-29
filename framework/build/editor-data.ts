@@ -1,5 +1,6 @@
 import { readdir } from 'fs/promises'
 import { join } from 'path'
+import type { CollectionLoader } from '../types/collections'
 import { collectionIndex, collectionLoader, readRecord } from './collections/loader'
 import { loadContentCollections } from './content'
 import { fmString, normalizeSource } from './markdown'
@@ -8,6 +9,7 @@ import { exists } from './paths'
 // ContentRoute.data is flattened for discovery. Observe the loader results before that conversion.
 export async function editorData(root: string) {
   const templates = new Map<string, Record<string, unknown>[]>()
+  const draftSiteTemplates = new Set<string>()
   const register = collectionIndex(() => {})
   const pending = []
   const posts = []
@@ -18,14 +20,17 @@ export async function editorData(root: string) {
     const files = (await readdir(dir))
       .filter((f) => f.endsWith('.md') || (collection.loader && /\.(?:ya?ml|json)$/.test(f)))
       .sort()
-    if (!files.length) continue
-    const loader = collection.loader && (await collectionLoader(join(root, 'src'), name))
+    let loader: CollectionLoader | undefined
     for (const filename of files) {
       const file = path + '/' + filename
       const raw = normalizeSource(await Bun.file(join(root, file)).text())
       const { data } = readRecord(raw, file)
       const draft = ['true', '1'].includes(fmString(data, 'draft'))
-      if (draft && !process.env.SNZ_DEV) continue
+      if (draft && !process.env.SNZ_DEV) {
+        if (Object.hasOwn(data, 'site')) draftSiteTemplates.add('src/templates/' + template)
+        continue
+      }
+      if (collection.loader) loader ??= await collectionLoader(join(root, 'src'), name)
       const basename = data.slug === undefined ? filename.replace(/\.[^.]+$/, '') : fmString(data, 'slug')
       const load = loader ? register(name + '/' + basename, { file, raw, data, name, loader }) : () => data
       pending.push({ template, name, basename, draft, load })
@@ -52,5 +57,5 @@ export async function editorData(root: string) {
     rows.push({ [key]: '', path: '', items: '', posts })
     templates.set(path, rows)
   }
-  return templates
+  return { templates, draftSiteTemplates }
 }

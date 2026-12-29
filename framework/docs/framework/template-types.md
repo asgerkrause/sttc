@@ -55,11 +55,18 @@ The renderer enforces the contract when you build.
 
 Generation runs your project's trusted collection loaders. It checks files under `src/templates/` and groups records
 by template, including collections that share a template. It skips drafts unless you set `SNZ_DEV=1`.
-A draft target is unavailable to a published record in the default mode.
+A draft target is unavailable to a published record in the default mode. Skipped drafts contribute no
+values to declarations and do not run loaders. The checker remembers only whether a draft declares
+a field named `site` for that template.
 
 Content templates receive record fields or generated page data. They cannot load `data-snz` scripts or read
 the global `site` configuration. Move those lookups into a component. A record field or loop alias named
 `site` still works. In `posts-index.html` and `tags.html`, loop over `posts` to access post front matter.
+
+The checker skips global `site.*` diagnostics when a template has no observed data or a draft declares
+`site`. With published records and no evidence of a `site` field, even `{#if site.url}` is ambiguous.
+The checker reports it because a global lookup would silently fail. Use a distinct name such as
+`venue.url` for an optional field that no record supplies yet.
 
 For example, a Markdown case with `studio: north` and `rows: [1, 0]` can reference a YAML studio record with
 `rows: [Blue, Green]`. Enable loaders on both collections. In the case loader, use the validated target rows.

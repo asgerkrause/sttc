@@ -966,3 +966,41 @@ const fields: string[] = [tags.tag, tags.posts[0].credit, index.title, index.pos
     expect(await Bun.file(join(dir, '.snz/template-types.d.ts')).text()).toContain('"site": { "url": string }')
   })
 })
+
+test('editor recognizes draft site ownership without loading drafts or inferring their values', async () => {
+  await withProject(async (dir) => {
+    await editorial(dir)
+    await writeFile(
+      join(dir, 'src/site.json'),
+      '{"name":"Example","description":"Example site","url":"https://example.org"}',
+    )
+    const template = 'src/templates/case.html'
+    const draft = join(dir, 'content/cases/port.yaml')
+    const loader = join(dir, 'src/collections/cases.ts')
+    const run = () =>
+      Bun.spawnSync([process.execPath, join(import.meta.dir, '../build/editor-types.ts')], {
+        cwd: dir,
+        env: { ...process.env, SNZ_DEV: '' },
+      })
+    await writeFile(join(dir, template), '{{site.url}}')
+    await writeFile(loader, 'throw new Error("draft-only module imported")')
+    await rm(draft)
+    expect(run().exitCode).toBe(0)
+    await writeFile(draft, 'draft: true\nsite: {url: /local/, privateKey: example}\nstudio: missing')
+    expect(run().exitCode).toBe(0)
+    await writeFile(loader, caseLoader)
+    await writeFile(join(dir, 'content/cases/live.yaml'), story)
+    await writeFile(join(dir, template), '{#if site.url}{{site.url}}{/if}')
+    expect(run().exitCode).toBe(0)
+    const types = await Bun.file(join(dir, '.snz/template-types.d.ts')).text()
+    expect(types).not.toContain('"site":')
+    expect(types).not.toContain('privateKey')
+    await writeFile(join(dir, 'src/templates/studio.html'), '{{site.name}}')
+    expect(run().stderr.toString()).toContain('src/templates/studio.html:1')
+    await writeFile(join(dir, 'src/templates/studio.html'), studioTemplate)
+    await rm(draft)
+    const missing = run()
+    expect(missing.exitCode).toBe(1)
+    expect(missing.stderr.toString()).toContain('optional')
+  })
+})

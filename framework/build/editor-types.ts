@@ -73,7 +73,7 @@ function checkPaths(
     if (template && root === 'site' && parts.length && !scope.has(root)) {
       throw buildErrorAt(`No site configuration for "${path}" in content templates`, source, index, {
         file,
-        hint: 'Use a record field or move the site lookup into a component.',
+        hint: 'No record declares "site". If it is optional, use a distinct field name. For global site data, move the lookup into a component.',
       })
     }
     let values = scope.get(root) ?? []
@@ -164,7 +164,7 @@ export async function generateEditorTypes(onWarning?: (warning: BuildError) => v
   const site = await loadSiteConfig('src/site.json')
   // Both are valid site fields even when the project only supplies one.
   const siteFields = { author: site.author, authors: site.authors, ...site }
-  const content = await editorData(projectRoot)
+  const { templates: content, draftSiteTemplates } = await editorData(projectRoot)
   const warnings: BuildError[] = []
   const tags = []
   const attrs = []
@@ -181,6 +181,8 @@ export async function generateEditorTypes(onWarning?: (warning: BuildError) => v
     const rows = content.get(file) ?? [data]
     const context = new Map<string, unknown[]>()
     if (!template) context.set('site', [siteFields])
+    // No observations to check. A published field below takes precedence over this empty scope.
+    else if (!content.has(file) || draftSiteTemplates.has(file)) context.set('site', [])
     for (const { key, values } of fields(rows)) context.set(key, values)
     if (file.startsWith('src/components/')) {
       const { schema } = parseInlineSchema(contractSource(source, html), file)
