@@ -13,7 +13,7 @@ import { htmlToMarkdown } from './markdown-output'
 import { sourceAppFile, sourceStylesFile, sourceStylesDir } from './paths'
 import { RouteGraph } from './route-graph'
 import type { JsonLdNode, SiteConfig } from './seo'
-import { loadSiteConfig } from './site-config'
+import { loadSiteConfig, parseSiteConfig } from './site-config'
 import { buildYear, slugFromPageRel } from './source-files'
 import { htmlTokens, markLines } from './tags'
 
@@ -87,6 +87,32 @@ type WriteRoutes = (
   staticRoutes: RouteGraph | undefined,
   titles: Record<string, string>,
 ) => void
+
+// Exercise lazy renderer code while the prepared child is idle. No project input,
+// output or bundle is opened, and no render result is reused by the real build.
+export async function warmPageRenderer() {
+  const site = parseSiteConfig('{"name":"Preview","url":"https://example.com","description":"Preview"}')
+  const composer = createComposer(
+    new Map([['Content', '<div>{{slot}}</div>']]),
+    new Map(),
+    () => ({}),
+    undefined,
+    undefined,
+    undefined,
+    { inMemory: { site, year: '2000' } },
+  )
+  const graph = new RouteGraph({ composer })
+  const raw = '<head><SEO title="Preview" /></head><Content><h1>Preview</h1><p>Text</p></Content>'
+  const structure = pageMarkup(raw)
+  const { html } = await graph.compose(
+    { kind: 'static', slug: 'preview', source: 'src/pages/preview.html' },
+    markLines(raw, 'links').trim(),
+    { data: { site } },
+  )
+  if (structure) identity(structure, graph.records()[0])
+  checkPageEdit('preview/index.html', html, html, site.url)
+  htmlToMarkdown(html)
+}
 
 export async function stageText(
   context: BuildContext,

@@ -97,15 +97,29 @@ let snapshot = ''
 let publishing: Promise<void> | undefined
 let unreportedFailure = false
 
+// Small edits often finish inside the editor window already. Each public page
+// adds four files to the output scan, so reserve extra CPU for larger trees.
+function shouldWarmRenderer() {
+  if (!snapshot) return false
+  const pages = join(src, 'pages') + sep
+  let count = 0
+  for (const file of builtFrom.keys()) {
+    if (file.startsWith(pages) && file.endsWith('.html') && ++count >= 256) return true
+  }
+  return false
+}
+
 // A fresh child owns the lock. Only page edits may stage during the editor's save window.
-function preparePage() {
+function preparePage(warm = false) {
   const ready = Promise.withResolvers<boolean>()
   // A string commits this child's snapshot (empty disables reuse). False means a published
   // error page. Exit without either message leaves publication unconfirmed.
   const completed = Promise.withResolvers<string | false | undefined>()
   let fresh = ''
   let permitted = false
-  const proc = spawn([process.execPath, import.meta.path, '--stage-page'], {
+  const args = [process.execPath, import.meta.path, '--stage-page']
+  if (warm) args.push('--warm-renderer')
+  const proc = spawn(args, {
     cwd: root,
     stdin: 'pipe',
     stdout: 'inherit',
@@ -215,7 +229,7 @@ async function runBuild(current?: () => Promise<boolean>, source?: string, style
     console.error('Build failed')
     broadcast('build-error')
   } else {
-    nextPage = preparePage()
+    nextPage = preparePage(shouldWarmRenderer())
     const slug = incremental && source ? slugFromPageRel(source.slice('src/pages/'.length)) : undefined
     broadcast('reload', slug ? { from, build: buildId, slug } : styles ? { from, build: buildId, styles } : {})
   }
@@ -843,6 +857,11 @@ async function scanSources() {
 
 if (process.argv[2] === '--stage-page') {
   const { runBuildCli } = await import('./build/index')
+  if (process.argv.includes('--warm-renderer')) {
+    const { warmPageRenderer } = await import('./build/incremental')
+    // Only the disposable render is optional. The real request must still report failures.
+    await warmPageRenderer().catch(() => {})
+  }
   const reader = Bun.stdin.stream().getReader()
   let permission: Promise<boolean> | undefined
   async function ask() {

@@ -242,6 +242,8 @@ function mapTokens(
   return out + change(html.slice(start, end), nested) + text(html.slice(end))
 }
 
+type BuildSiteConfig = Awaited<ReturnType<typeof readSiteConfig>>
+
 export type Composer = ReturnType<typeof createComposer>
 
 export function createComposer(
@@ -252,16 +254,20 @@ export function createComposer(
   /** Names of components that have a lifecycle <script>. Their root gets data-snz-component. */
   scriptsByComponent?: Set<string>,
   dataByComponent = new Map<string, TemplateContext>(),
-  options: { siteFile?: string; linkSources?: Map<string, BuildErrorFrame | null> } = {},
+  options: {
+    inMemory?: { site: BuildSiteConfig; year: string }
+    siteFile?: string
+    linkSources?: Map<string, BuildErrorFrame | null>
+  } = {},
 ) {
-  let siteConfig: Awaited<ReturnType<typeof readSiteConfig>> | null = null
+  let siteConfig: BuildSiteConfig | null = null
   // Routes compose at the same time, so each one carries its own slug.
   const currentRoute = new AsyncLocalStorage<string>()
   const sources: Omit<Origin, 'line'>[] = []
 
   async function loadSiteConfig() {
     if (siteConfig) return siteConfig
-    siteConfig = await readSiteConfig(options.siteFile ?? 'src/site.json')
+    siteConfig = options.inMemory?.site ?? (await readSiteConfig(options.siteFile ?? 'src/site.json'))
     return siteConfig
   }
 
@@ -430,7 +436,7 @@ export function createComposer(
     }
 
     const site = await loadSiteConfig()
-    return { siteName: site.name, currentYear: buildYear(), ...attrs }
+    return { siteName: site.name, currentYear: options.inMemory?.year ?? buildYear(), ...attrs }
   }
 
   function loadComponent(name: string, at: BuildErrorFrame) {
@@ -828,7 +834,7 @@ export function createComposer(
     const scroll = site.scroll ?? 'lenis'
     const shellVars = {
       siteName: site.name,
-      currentYear: buildYear(),
+      currentYear: options.inMemory?.year ?? buildYear(),
       locale: site.locale ?? 'en',
       scroll,
     }

@@ -250,6 +250,11 @@ async function makeDevProject() {
   return dir
 }
 
+// Together with index, 404 and docs, reach the waiting renderer's 256-page threshold.
+async function addPages(dir: string) {
+  for (let i = 0; i < 253; i++) await writeFile(join(dir, 'src/pages', i + '.html'), '<p>Page ' + i + '</p>')
+}
+
 const PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
   'base64',
@@ -297,6 +302,42 @@ async function copyRenderer() {
 }
 
 describe.concurrent('dev server smoke', () => {
+  test('renderer preparation needs neither a project nor a valid build date', async () => {
+    const cwd = await tempDir('snz-dev-empty-')
+    const module = join(packageRoot, 'build/incremental.ts')
+    const script = `import { warmPageRenderer } from ${JSON.stringify(module)}; await warmPageRenderer()`
+    const child = Bun.spawn([process.execPath, '-e', script], {
+      cwd,
+      env: { ...process.env, SOURCE_DATE_EPOCH: 'invalid' },
+      stderr: 'inherit',
+    })
+    expect(await child.exited).toBe(0)
+    expect(await readdir(cwd)).toEqual([])
+  })
+
+  test('failed preparation still stages edits and reports real validation errors', async () => {
+    const dir = await makeDevProject()
+    const framework = await copyRenderer()
+    const file = join(framework, 'build/incremental.ts')
+    const source = await Bun.file(file).text()
+    const start = 'export async function warmPageRenderer() {'
+    await writeFile(file, source.replace(start, start + "\n  console.log('[warmup]'); throw Error('warmup failed')"))
+    const page = join(dir, 'src/pages/docs.html')
+    await writeFile(page, '<p>Before</p>')
+    await addPages(dir)
+    const dev = spawnDev(dir, { framework })
+    const docs = (await dev.ready) + '/docs/'
+    await waitFor(async () => dev.count('[warmup]') === 1)
+    await writeFile(page, '<p>After</p>')
+    await waitFor(async () => (await text(docs)).body.includes('<p>After</p>'))
+    await waitFor(async () => dev.output().includes('built 1 route in'))
+    await writeFile(page, '<a href="/missing/">Broken</a>')
+    await waitFor(async () => (await text(docs)).response.status === 500)
+    await waitFor(async () => dev.output().includes('/missing/'))
+    await writeFile(page, '<p>Repaired</p>')
+    await waitFor(async () => (await text(docs)).body.includes('<p>Repaired</p>'))
+  }, 40_000)
+
   test('prepares one child before readiness and uses the server Bun even without Bun on PATH', async () => {
     const dir = await makeDevProject()
     const framework = await copyRenderer()
@@ -304,7 +345,7 @@ describe.concurrent('dev server smoke', () => {
     const source = await Bun.file(server).text()
     await writeFile(
       server,
-      source.replace('return { proc, ready:', "console.log('[prepared]', proc.pid)\n  return { proc, ready:"),
+      source.replace('return { proc, ready:', "console.log('[prepared]', proc.pid, warm)\n  return { proc, ready:"),
     )
     const page = join(dir, 'src/pages/docs.html')
     await writeFile(page, '<p>Before</p>')
@@ -312,6 +353,7 @@ describe.concurrent('dev server smoke', () => {
     const docs = (await dev.ready) + '/docs/'
     await writeFile(page, '<p>Edited</p>')
     expect(dev.count('[prepared]')).toBe(1)
+    expect(dev.output()).toMatch(/\[prepared\] \d+ false/)
     await waitFor(async () => dev.count('[prepared]') === 2 && (await text(docs)).body.includes('<p>Edited</p>'))
     expect(await Bun.file(join(dir, 'dist/docs/index.md')).text()).toContain('Edited')
     dev.kill()
@@ -566,6 +608,7 @@ describe.concurrent('dev server smoke', () => {
       for (const file of ['docs/index.md', 'llms-full.txt']) {
         expect(await Bun.file(join(dir, 'dist', file)).text()).toContain('Recovered')
       }
+      await waitFor(async () => dev.count('built 3 routes') >= 2)
       expect(dev.count('built 3 routes')).toBe(2)
       await events.close()
     },
@@ -605,6 +648,7 @@ describe.concurrent('dev server smoke', () => {
     await writeFile(page, '<p>Second</p>')
     expect(await events.next()).toContain('"slug":"docs"')
     expect((await text(base + '/docs/')).body).toContain('<p>Second</p>')
+    await waitFor(async () => dev.count('built 1 route in') >= 2)
     expect(dev.count('built 1 route in')).toBe(2)
     await events.close()
   }, 40_000)
@@ -632,15 +676,20 @@ describe.concurrent('dev server smoke', () => {
     await waitFor(async () => (await text(base + '/docs/')).body.includes('>Restored</h1>'))
     await writeFile(page, body.replace('Original', '/__snz/hmr'))
     await waitFor(async () => (await text(base + '/docs/')).response.status === 500)
-    expect(dev.output()).toContain('HMR client leaked')
+    await waitFor(async () => dev.output().includes('HMR client leaked'))
   }, 40_000)
 
   test('warm nested body saves match every clean output byte', async () => {
     const dir = await makeDevProject()
     const clean = await makeDevProject()
     const page = 'src/pages/docs/index.html'
-    const initial = '  <head><SEO title="Guide" /></head><h1>Guide</h1><p>First</p>\n'
+    const initial = '  <head><SEO title="Guide" /></head><h1>Guide</h1><Content><p>First</p></Content>\n'
     for (const root of [dir, clean]) {
+      await writeFile(
+        join(root, 'src/components/Content.html'),
+        '<script type="application/json" data-snz>{"label":"From data"}</script><div>{{site.name}} {{label}}{{slot}}</div>',
+      )
+      await addPages(root)
       await mkdir(join(root, 'src/pages/docs'))
       await writeFile(join(root, page), initial)
       await writeFile(join(root, 'src/pages/docs/child.html'), '<h1>Child</h1>')
@@ -657,6 +706,7 @@ describe.concurrent('dev server smoke', () => {
       await writeFile(join(dir, page), body)
       builds++
       await waitFor(async () => dev.count('built ') === builds && (await text(docs)).body.includes('<p>' + title))
+      expect((await text(docs)).body).toContain('Dev watch fixture From data')
       await writeFile(join(clean, page), body)
       const proc = Bun.spawn([process.execPath, join(packageRoot, 'build/index.ts')], {
         cwd: clean,
@@ -731,7 +781,7 @@ describe.concurrent('dev server smoke', () => {
     await writeFile(page, '<h1>Save 1</h1>')
     await waitFor(async () => (await text(docs)).body.includes('>Save 6</h1>'))
     // In addition to the initial and final builds, at least one intermediate save shipped.
-    expect(dev.count('built ')).toBeGreaterThan(2)
+    await waitFor(async () => dev.count('built ') > 2)
   }, 40_000)
 
   test('page saves pick up package entry changes and new public environment values', async () => {
