@@ -150,6 +150,7 @@ async function checkForm(page: Page, url: URL, kind: string) {
   await status.filter({ hasText: kind + ' confirmed.' }).waitFor()
   assert.ok(await status.evaluate((el) => el.matches(':focus')))
   assert.ok(await button.isDisabled())
+  assert.equal(await button.textContent(), kind === 'booking' ? 'Booked' : 'Subscribed')
   await key('Enter')
   await resubmit()
   assert.deepEqual(posts, Array(5).fill(endpoint))

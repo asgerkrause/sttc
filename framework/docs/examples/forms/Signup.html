@@ -52,6 +52,7 @@ async function submit(event) {
     button.focus()
     return
   }
+  button.textContent = kind === 'booking' ? 'Booked' : 'Subscribed'
   status.textContent = kind === 'booking' ? 'Booking confirmed.' : 'Signup confirmed.'
   status.focus()
   window.snz.track(kind + '_confirmed')
