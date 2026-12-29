@@ -11,7 +11,7 @@ The repository site also fails `bun run check --json --launch`. Its example URL,
 ## Before approving a release
 
 1. Review the [consumer migration](./consumer-upgrades.md) and [changelog](../../../CHANGELOG.md). Select a new stable version, match the package version and one exact `## <version>` heading, and verify that section contains release text. Keep the candidate on the history of `origin/main`. A matching `v<version>` tag triggers publication.
-2. Resolve or explicitly accept two open workflow risks. [#64](https://github.com/asgerkrause/sttc/issues/64) checks only the heading before publication. The later GitHub release step extracts the body and tests file size after npm can already have succeeded. Check for non-whitespace text before approval. [#46](https://github.com/asgerkrause/sttc/issues/46) leaves `actions/checkout@v4` and `actions/setup-node@v4` mutable in the job with `id-token: write` and `contents: write`. Pin reviewed commits in a separate workflow change.
+2. Rehearse the notes check below. Review the pinned actions before changing either revision. The privileged job uses [checkout v4.4.0](https://github.com/actions/checkout/commit/11d5960a326750d5838078e36cf38b85af677262) and [setup-node v4.4.0](https://github.com/actions/setup-node/commit/49933ea5288caeca8642d1e84afbd3f7d6820020). Compare each release tag with its upstream commit using `git ls-remote https://github.com/actions/checkout.git refs/tags/v4.4.0` and the same command for `setup-node`. Update the workflow, version comments and test together.
 3. Repeat the checks below on the final candidate. The release workflow verifies Bun 1.4.4 only. Confirm the npm environment and trusted publisher separately with the release owner. Obtain explicit approval before publication.
 
 ## Local verification
@@ -32,15 +32,19 @@ This local procedure does not publish, verify registry permissions, create a Git
 
 ## Rehearse the notes check
 
-Use the proposed version in place of `Unreleased` once the heading changes. Run from the repository root. The exact match also avoids treating dots in a version as regular expression wildcards.
+Run `bun test framework/tests/release-workflow.test.ts` offline. It runs the [workflow](../../../.github/workflows/release.yml) extraction step against temporary changelogs. Missing, duplicate, near-match, empty and whitespace-only sections must fail. Check the actual candidate separately from the repository root. Replace `Unreleased` with the proposed version once the heading changes.
 
 ```sh
-awk -v h='## Unreleased' '
-  $0 == h { count++; section = 1; next }
-  /^## / { section = 0 }
-  section && /[^[:space:]]/ { body = 1 }
-  END { exit !(count == 1 && body) }
-' CHANGELOG.md
+(
+  set -e
+  export GITHUB_REF_NAME=vUnreleased
+  RUNNER_TEMP="$(mktemp -d)"
+  export RUNNER_TEMP
+  trap 'rm -rf "$RUNNER_TEMP"' EXIT
+  script="$(bun -e 'console.log(Bun.YAML.parse(await Bun.file(".github/workflows/release.yml").text()).jobs.verify.steps.find(s => s.name === "Extract release notes").run)')"
+  bash -e -c "$script"
+  cat "$RUNNER_TEMP/notes.md"
+)
 ```
 
-A missing or duplicate heading, an empty section and a whitespace-only section must all fail. Text under the next version cannot satisfy the check.
+Both jobs use the same step. It matches one literal `## <version>` heading and requires non-whitespace text before the next `## ` heading or end of file. Review that text for accuracy. The publish job extracts it again before npm publication and passes that file to GitHub afterward. GitHub release creation can still fail independently. On a rerun the workflow checks for an existing npm version and GitHub release before creating either.
