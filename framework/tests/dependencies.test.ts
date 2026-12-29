@@ -193,3 +193,70 @@ test('failed checks give no new evidence and unsafe or missing inputs require a 
     expect(next.dependencies.lookup('src/pages/new.html').direct).toEqual(['/new/'])
   })
 })
+
+test('image consumers resolve local URLs per route, excluding other origins', async () => {
+  const hero = 'src/images/hero.png'
+  const post = (title: string, path: string) =>
+    '---\ntitle: ' + title + '\ndescription: E\ndate: 2026-01-01\n---\n\n![x](' + path + ')'
+  await withSite(
+    {
+      [hero]: Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=',
+        'base64',
+      ),
+      'src/components/Image.html': await Bun.file('templates/default/src/components/Image.html').text(),
+      'src/components/Section.html': '<div>{{slot}}</div>',
+      'src/templates/post.html': '<article>{{body}}</article>',
+      'content/posts/relative.md': post('Relative', '../../src/images/hero.png'),
+      'content/posts/absolute.md': post('Absolute', 'https://fixture.test/src/images/hero.png'),
+      'src/pages/uses.html': '<Image src="hero" alt="" />',
+      'src/pages/query.html': '<img src="/assets/images/hero.webp?v=1#x">',
+      'src/pages/external.html': '<img src="https://cdn.test/assets/images/hero.webp">',
+      'src/pages/dormant.html': '{#if show}<IMG src="../assets/images/hero.webp">{/if}',
+    },
+    async (site) => {
+      const { dependencies } = await capture(site.dir)
+      expect(dependencies.lookup(hero)).toMatchObject({
+        direct: ['/insights/absolute/', '/insights/relative/', '/query/', '/uses/'],
+        potential: ['/dormant/'],
+      })
+      expect(dependencies.uncertainImages).toEqual([])
+      await site.write({
+        'src/pages/dynamic.html': '{#if show}<img src="{{src}}">{/if}',
+        'src/templates/post.html': '<article>{#if show}<img src="{{hero}}">{/if}{{body}}</article>',
+        'src/pages/video.html': '<video poster="/assets/images/hero.webp"></video>',
+        'src/pages/picture.html': '<picture><source srcset="/assets/images/hero.webp 1x"></picture>',
+        'src/pages/seo.html':
+          '<script type="application/json" data-snz>{"photo":"/assets/images/hero.webp"}</script><head><SEO image="{{photo}}" /></head><p>SEO</p>',
+        'src/pages/unknown.html': '{#if show}<img src="/assets/images/missing.webp">{/if}',
+      })
+      const next = (await capture(site.dir)).dependencies
+      expect(next.uncertainImages).toEqual([
+        '/dynamic/',
+        '/insights/absolute/',
+        '/insights/relative/',
+        '/picture/',
+        '/seo/',
+        '/unknown/',
+        '/video/',
+      ])
+      expect(next.lookup(hero).effects).toContain('uncertain-images')
+      expect(next.lookup(hero).effects).toContain('full-build')
+    },
+  )
+})
+
+test('incoming links include explicit directory index files', async () => {
+  await withSite(
+    {
+      'src/pages/da.html': '<a href="/index.html">Home</a>',
+      'src/pages/index.html': '<a href="/da/index.html">Dansk</a>',
+      'src/pages/other.html': '<a href="/da/">Dansk</a>',
+    },
+    async (site) => {
+      const { dependencies } = await capture(site.dir)
+      expect(dependencies.lookup('src/pages/da.html').linkedFrom).toEqual(['/', '/other/'])
+      expect(dependencies.lookup('src/pages/index.html').linkedFrom).toEqual(['/da/'])
+    },
+  )
+})

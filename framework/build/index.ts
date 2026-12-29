@@ -403,9 +403,9 @@ export async function build(options: BuildOptions = {}): Promise<BuildResult> {
 /** Internal inspection only. A failed check never returns dependency evidence. */
 export async function buildWithDependencies(options: BuildOptions = {}) {
   const context = options.context ?? createBuildContext(options)
-  const capture = { current: new DependencyCapture(context.rootDir) }
+  const capture = { current: new DependencyCapture(context.rootDir), siteUrl: '' }
   const result = await checkedBuild({ ...options, context }, undefined, undefined, capture)
-  return { ...result, dependencies: capture.current.result() }
+  return { ...result, dependencies: capture.current.result(capture.siteUrl) }
 }
 
 const superseded = Symbol('superseded dev build')
@@ -415,7 +415,7 @@ async function checkedBuild(
   options: BuildOptions,
   current?: () => Promise<boolean>,
   edit?: Edit,
-  inspection?: { current: DependencyCapture },
+  inspection?: { current: DependencyCapture; siteUrl: string },
 ): Promise<BuildResult> {
   const context = options.context ?? createBuildContext(options)
   const logger = options.logger ?? console
@@ -517,7 +517,7 @@ async function buildInto(
   linkSources: Map<string, BuildErrorFrame | null>,
   encodePlan?: Record<string, ImageEncodeOptions>,
   capture?: (snapshot: Snapshot) => void,
-  inspection?: { current: DependencyCapture },
+  inspection?: { current: DependencyCapture; siteUrl: string },
 ): Promise<BuildResult> {
   assertImageApi()
   const dependencies = inspection?.current
@@ -530,6 +530,7 @@ async function buildInto(
 
   let t = performance.now()
   const site = await loadSiteConfig(context.siteFile)
+  if (inspection) inspection.siteUrl = site.url
   const {
     cssBlocks,
     templates,

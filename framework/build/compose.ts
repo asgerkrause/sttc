@@ -21,6 +21,7 @@ import {
   rootLinks,
   setAttr,
   type ComponentMatch,
+  type HtmlToken,
 } from './tags'
 import { dropLines, LINE_MARK_END_RE, readLine, signLines, SLOT_MARK_RE, slotMark } from './marks'
 import { decodeEntities, escapeHtml } from './html'
@@ -258,7 +259,7 @@ export function createComposer(
     inMemory?: { site: BuildSiteConfig; year: string }
     siteFile?: string
     linkSources?: Map<string, BuildErrorFrame | null>
-    onImage?: (route: string | undefined, src: string) => void
+    onImage?: (route: string | undefined, token: HtmlToken) => void
   } = {},
 ) {
   let siteConfig: BuildSiteConfig | null = null
@@ -643,11 +644,13 @@ export function createComposer(
     const composed = await compose(pruneUnsetFields(signed, file), file, [])
     // A slot can move a link into a comment or text. Match only tags the checker sees after expansion.
     const links = options.linkSources
-    if ((links && /<(?:a|area)\s/i.test(composed)) || (options.onImage && composed.includes('/assets/images/'))) {
+    if (
+      (links && /<(?:a|area)\s/i.test(composed)) ||
+      (options.onImage && (composed.includes('assets/images/') || /<img\s/i.test(composed)))
+    ) {
       for (const token of htmlTokens(composed)) {
         if (token.kind !== 'open') continue
-        if (options.onImage && token.name.toLowerCase() === 'img')
-          options.onImage(currentRoute.getStore(), readAttr(token.attrs, 'src') ?? '')
+        options.onImage?.(currentRoute.getStore(), token)
         if (!links || !/^(?:a|area)$/i.test(token.name)) continue
         const mark = readLine(composed, token.index)
         if (!mark) continue
@@ -818,6 +821,9 @@ export function createComposer(
     const composedBody = ensureHeadingIds(await composeAuthored(body, fileHint), fileHint).trimStart()
     const headExtras = [seoHead, ...headLinks].filter(Boolean)
     const extraHead = headExtras.length ? `\n${headExtras.join('\n')}` : ''
+    if (options.onImage && (seoMarkup.includes('assets/images/') || extraHead.includes('assets/images/'))) {
+      for (const token of htmlTokens(seoMarkup + extraHead)) options.onImage(slug, token)
+    }
     return { html: `<head>\n${seoMarkup}${extraHead}\n</head>\n${composedBody}`, unlisted }
   }
 

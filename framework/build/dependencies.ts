@@ -4,14 +4,10 @@ import { publicPathFromSlug } from '../runtime/lib/paths.js'
 import type { ComposeInstance } from './compose'
 import type { ContentCollectionConfig, ContentRoute } from './content'
 import type { ImageSourceRoot } from './images'
+import { decodeEntities } from './html'
 import { slugify } from './markdown'
 import type { RouteOwner } from './route-graph'
-import { htmlTokens, isComponentOpen, readAttr, type HtmlToken } from './tags'
-
-function imageKey(src: string) {
-  const name = src.match(/^\/assets\/images\/([^/]+)\.webp$/)?.[1]
-  return name ? 'image:' + name : undefined
-}
+import { htmlTokens, isComponentOpen, readAttr, readAttrs, type HtmlToken } from './tags'
 
 const shell = 'src/shell.html'
 const config = 'content/collections.json'
@@ -21,6 +17,23 @@ function add(edges: Edges, key: string, value: string) {
   const values = edges.get(key) ?? new Set<string>()
   values.add(value)
   edges.set(key, values)
+}
+
+// Resolve shared markup at its consumer. Shell-relative URLs have no single base.
+// undefined means unrelated, null means the master cannot be identified safely.
+function imageSource(key: string, path: string, siteUrl: string) {
+  const src = key.slice(key.indexOf(':') + 1)
+  const opaque = key.startsWith('opaque:')
+  if (opaque && /[,\s]/.test(src)) return null
+  if (path === shell && !src.startsWith('/') && !URL.canParse(src)) return null
+  const base = new URL(path === shell ? '/' : path, siteUrl)
+  const url = URL.parse(src, base)
+  if (!url) return null
+  if (url.origin !== base.origin) return undefined
+  if (opaque) return null
+  if (!url.pathname.startsWith('/assets/images/')) return undefined
+  const name = url.pathname.match(/^\/assets\/images\/([^/]+)\.webp$/)?.[1]
+  return name ? 'image:' + name : null
 }
 
 function status(root: string, file: string, known: boolean) {
@@ -101,10 +114,7 @@ export class DependencyCapture {
         else this.dynamic.add(file)
       }
     }
-    if (token.kind === 'open' && token.name === 'img') {
-      const key = imageKey(readAttr(token.attrs, 'src') ?? '')
-      if (key) add(this.written, file, key)
-    }
+    this.media(this.written, file, token)
   }
 
   loader(name: string) {
@@ -120,9 +130,24 @@ export class DependencyCapture {
     }
   }
 
-  image = (route: string | undefined, src: string) => {
-    const key = imageKey(src)
-    if (key) add(this.instances, route === undefined ? shell : publicPathFromSlug(route), key)
+  private media(edges: Edges, owner: string, token: HtmlToken) {
+    if (token.kind !== 'open') return
+    const img = token.name.toLowerCase() === 'img'
+    if (!img && !token.attrs.includes('assets/images/')) return
+    for (const [name, value] of readAttrs(token.attrs)) {
+      const src = decodeEntities(value)
+      if (img && name === 'src') {
+        if (src.includes('{')) this.dynamic.add(owner)
+        else if (src) add(edges, owner, 'url:' + src)
+      } else if (src.includes('assets/images/')) {
+        // Lists, metadata and embedded URLs cannot safely be treated as one img source.
+        add(edges, owner, 'opaque:' + src)
+      }
+    }
+  }
+
+  image = (route: string | undefined, token: HtmlToken) => {
+    this.media(this.instances, route === undefined ? shell : publicPathFromSlug(route), token)
   }
 
   instance({ name, attrs, route }: ComposeInstance) {
@@ -142,7 +167,10 @@ export class DependencyCapture {
 
   route(owner: RouteOwner, links: string[]) {
     const path = publicPathFromSlug(owner.slug)
-    for (const link of links) add(this.incoming, link.endsWith('/') ? link : link + '/', path)
+    for (const link of links) {
+      const target = link.replace(/\/index\.html$/, '/')
+      add(this.incoming, target.endsWith('/') ? target : target + '/', path)
+    }
     const segments = owner.slug.split('/')
     while (segments.length > 1) {
       segments.pop()
@@ -160,12 +188,22 @@ export class DependencyCapture {
       add(this.reads, owner.source, 'src/templates/' + template)
   }
 
-  result() {
+  result(siteUrl: string) {
     const direct: Edges = new Map()
     const potential: Edges = new Map()
     const uncertain = new Set<string>()
     const visit = (path: string, source: string) => {
+      if (this.dynamic.has(path)) uncertain.add(path)
       const record = (key: string, possible = false) => {
+        if (key.startsWith('url:') || key.startsWith('opaque:')) {
+          const image = imageSource(key, path, siteUrl)
+          if (image === undefined) return
+          if (image === null) {
+            uncertain.add(path)
+            return
+          }
+          key = image
+        }
         const file = key.startsWith('image:') ? this.masters.get(key.slice(6)) : key
         if (!file) {
           uncertain.add(path)
