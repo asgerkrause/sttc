@@ -125,11 +125,13 @@ fs.readFileSync = (path, ...args) => {
     const full = join(dir, 'dist/llms-full.txt')
     const original = await readFile(full, 'utf8')
     await writeFile(join(dir, source), '<p>After</p>')
+    const messages: unknown[] = []
     const edit = Bun.spawn([process.execPath, '--preload', probe, join(packageRoot, 'dev.ts'), '--stage-page'], {
       ...options,
       stdout: 'pipe',
       stdin: 'pipe',
       ipc(message: unknown) {
+        messages.push(typeof message === 'string' && message.startsWith('{') ? 'snapshot' : message)
         if (message === 'ready') {
           edit.stdin.write('p')
           edit.stdin.end()
@@ -139,6 +141,7 @@ fs.readFileSync = (path, ...args) => {
     edit.stdin.write(JSON.stringify({ source, snapshot: JSON.parse(snapshot) }) + '\n')
     await edit.stdin.flush()
     expect(await edit.exited).toBe(0)
+    expect(messages).toEqual(['ready', 'snapshot', true])
     expect(await readFile(join(dir, 'injected'), 'utf8')).toContain('Bad bytes')
     expect(await readFile(full, 'utf8')).toBe(original.replace('First', 'After'))
     expect(await new Response(edit.stdout).text()).toContain('built 3 routes')
