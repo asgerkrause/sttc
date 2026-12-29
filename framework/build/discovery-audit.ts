@@ -28,7 +28,10 @@ function read(dist: string, file: string) {
       if (!stat) return
       if (stat.isSymbolicLink()) return null
     }
-    return lstatSync(path).isFile() ? readFileSync(path, 'utf8') : null
+    const entry = lstatSync(path)
+    // A public descendant can require a directory named index.md.
+    if (entry.isDirectory()) return
+    return entry.isFile() ? readFileSync(path, 'utf8') : null
   } catch {
     return null
   }
@@ -91,15 +94,25 @@ function pageFacts(html: string) {
     if (key === 'robots' && /(?:^|[\s,])noindex(?:[\s,]|$)/i.test(value)) unlisted = true
     fields.set(key, [...(fields.get(key) ?? []), value])
   }
-  const { title, description } = extractHtmlMetadata(head)
-  let titleCount = 0
-  let svgDepth = 0
-  for (const token of htmlTokens(head)) {
-    const name = token.name.toLowerCase()
-    if (name === 'svg' && !token.selfClosing) svgDepth = Math.max(0, svgDepth + (token.kind === 'open' ? 1 : -1))
-    if (name === 'title' && token.kind === 'open' && !svgDepth) titleCount++
-  }
-  return { title, description, fields, graphs, unlisted, body, titleCount }
+  // The writer inventories links and microdata even in route templates, but excludes shell markup.
+  const routeStart = htmlTokens(head).find((token) => readAttr(token.attrs, 'data-snz-head') !== undefined)
+  const routeHead = routeStart ? head.slice(routeStart.index) : ''
+  const { internalLinks, schemas } = extractHtmlMetadata(routeHead + body)
+  // Only document titles count. A template can contain a title even before the route head.
+  const activeHead = /<(?:svg|template|noscript)\b/i.test(head)
+    ? new HTMLRewriter()
+        .on('svg, template, noscript', {
+          element(element) {
+            element.remove()
+          },
+        })
+        .transform(head)
+    : head
+  const { title, description } = extractHtmlMetadata(activeHead)
+  const titleCount = [...htmlTokens(activeHead)].filter(
+    (token) => token.kind === 'open' && token.name.toLowerCase() === 'title',
+  ).length
+  return { title, description, fields, graphs, unlisted, body, titleCount, internalLinks, schemas }
 }
 
 function expectedFields(
@@ -201,7 +214,16 @@ export function auditDiscovery(dist: string, slugs: string[], site: SiteConfig) 
       site: publicSite,
       graph: '/site.jsonld',
       routes: manifest,
-      components: objects(inventory?.components),
+      components: objects(inventory?.components)
+        .filter(
+          ({ name, uses, schema }) =>
+            typeof name === 'string' &&
+            typeof uses === 'number' &&
+            Number.isSafeInteger(uses) &&
+            uses > 0 &&
+            isJsonObject(schema),
+        )
+        .map(({ name, uses, schema }) => ({ name, uses, schema })),
     })
   )
     report(
@@ -226,7 +248,6 @@ export function auditDiscovery(dist: string, slugs: string[], site: SiteConfig) 
   const full = load('llms-full.txt') ?? ''
   const prefix = indexPrefix(site)
   const listing = index.slice(prefix.length)
-  const optional = listing.lastIndexOf('## Optional\n')
   const featured = new Set(site.discovery?.featured)
   const pages = slugs.flatMap((slug) => {
     const route = publicPathFromSlug(slug)
@@ -254,7 +275,7 @@ export function auditDiscovery(dist: string, slugs: string[], site: SiteConfig) 
         )
     return listed ? [{ ...facts, slug, route, file, canonical }] : []
   })
-  const links: { at: number; end: number }[] = []
+  const links: { at: number; end: number; route: string; primary: boolean }[] = []
   for (const [file, count] of Object.entries({
     'site.manifest.json': manifest.length,
     'sitemap.xml': sitemap.length,
@@ -280,7 +301,9 @@ export function auditDiscovery(dist: string, slugs: string[], site: SiteConfig) 
   const blocks = new Map<string, { route: string; block: string }>()
   const rebuild =
     'Rebuild discovery from this route’s public main content. Exclude inactive responses with hidden or data-snz-no-markdown.'
-  for (const { slug, route, file, canonical, title, description, body, fields, graphs, titleCount } of pages) {
+  for (const page of pages) {
+    const { slug, route, file, canonical, title, description } = page
+    const { body, fields, graphs, titleCount, internalLinks, schemas } = page
     const metadata = routeJsonPathFromSlug(slug).slice(1)
     const data = object(load(metadata))
     const entry = entries.get(slug)?.[0]
@@ -318,7 +341,6 @@ export function auditDiscovery(dist: string, slugs: string[], site: SiteConfig) 
           'Keep one ' + key + ' matching the route SEO and site settings.',
         )
     }
-    const { internalLinks, schemas } = extractHtmlMetadata(body)
     const base = Array.isArray(entry?.schemas) && entry.schemas[0] === 'CollectionPage' ? 'CollectionPage' : 'WebPage'
     const types = [...new Set([base, ...schemas, ...extras.map((node) => node['@type'])])]
     const identity = {
@@ -358,16 +380,10 @@ export function auditDiscovery(dist: string, slugs: string[], site: SiteConfig) 
     const line =
       '- [' + title + '](' + absoluteUrl(site.url, publicMarkdownPathFromSlug(slug)) + '): ' + description + '\n'
     const at = listing.indexOf(line)
-    if (at >= 0) links.push({ at, end: at + line.length })
     const primary = !featured.size || featured.has(slug)
-    const inPrimary = at < optional
-    if (at < 0 || at !== listing.lastIndexOf(line) || optional < 0 || inPrimary !== primary)
-      report(
-        route,
-        'llms.txt',
-        'Incorrect route listing',
-        'Regenerate the route link and check discovery.featured in src/site.json.',
-      )
+    if (at >= 0) links.push({ at, end: at + line.length, route, primary })
+    if (at < 0 || at !== listing.lastIndexOf(line))
+      report(route, 'llms.txt', 'Incorrect route listing', 'Regenerate exactly one Markdown link for this route.')
     const block =
       llmsHeading(site, { slug, title, description, components: [], internalLinks, schemas }) + '\n' + markdown
     blocks.set(slug, { route, block })
@@ -378,8 +394,16 @@ export function auditDiscovery(dist: string, slugs: string[], site: SiteConfig) 
   // Remove only complete expected links. Titles and descriptions can themselves contain Markdown.
   let rest = ''
   let cursor = 0
-  for (const { at, end } of links.sort((a, b) => a.at - b.at)) {
+  for (const { at, end, route, primary } of links.sort((a, b) => a.at - b.at)) {
     rest += listing.slice(cursor, at)
+    const inPrimary = !/^## Optional$/m.test(rest)
+    if (inPrimary !== primary)
+      report(
+        route,
+        'llms.txt',
+        'Incorrect route listing',
+        'Place featured routes before Optional and all remaining routes after it.',
+      )
     cursor = end
   }
   rest += listing.slice(cursor)

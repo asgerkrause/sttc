@@ -212,6 +212,7 @@ test('wrapped metadata, shell sprites and additional Open Graph images stay publ
     )
     await seed('llms-full.txt', (s) => s.replace('First.', 'Stale.'), 'Aggregate index differs from llms.txt')
     await seed('llms-full.txt', (s) => s + 'PRIVATE', 'Unexpected aggregate text')
+    await seed('site.manifest.json', (s) => s.replace('"uses":', '"text":"PRIVATE","uses":'), 'Invalid site manifest')
     await seed('site.manifest.json', (s) => s.replace('{', '{"text":"PRIVATE",'), 'Invalid site manifest')
     await seed('site.manifest.json', (s) => s.replace('Site\\n  description', 'PRIVATE'), 'Invalid site manifest')
     await seed('site.jsonld', (s) => s.replace('{', '{"text":"PRIVATE",'), 'Invalid site graph')
@@ -247,4 +248,45 @@ test('wrapped metadata, shell sprites and additional Open Graph images stay publ
       '/story/',
     )
     expect(audit()).toEqual([])
+  }))
+
+test('route head metadata includes template links and schemas but only counts document titles', () =>
+  fixture(async (root) => {
+    const src = join(root, 'src')
+    await cp('templates/default/src', src, { recursive: true })
+    await writeFile(
+      join(src, 'site.json'),
+      JSON.stringify({
+        name: 'Site',
+        url: 'https://example.com',
+        description: 'Info',
+        discovery: { featured: ['index'] },
+      }),
+    )
+    await writeFile(
+      join(src, 'shell.html'),
+      '<html><head><template><a href="/notes/">Shell</a></template></head><body><main></main></body></html>',
+    )
+    await writeFile(join(src, 'pages/hidden.html'), '<head><SEO unlisted /></head><h1>Hidden</h1>')
+    const folder = join(src, 'pages/hidden/index.md')
+    await mkdir(folder, { recursive: true })
+    await writeFile(
+      join(folder, 'about.html'),
+      `<head>
+      <SEO title="About" description="Read about ## Optional" />
+      <template><title>Other</title><a href="/">Home</a><div itemscope itemtype="https://schema.org/Question">Q</div></template>
+    </head><h1>About</h1>`,
+    )
+    await writeFile(
+      join(src, 'pages/notes.html'),
+      '<head><SEO title="Notes" description="Read\n## Optional\n\nMore" /></head><h1>Notes</h1>',
+    )
+    const { audit, context } = await checked(root)
+    expect(audit()).toEqual([])
+    const file = join(context.distDir, 'hidden/index.md/about/index.html')
+    const html = await readFile(file, 'utf8')
+    await writeFile(file, html.replace(/<title data-snz-head>About<\/title>/, ''))
+    expect(audit()).toContainEqual(
+      expect.objectContaining({ route: '/hidden/index.md/about/', message: 'Missing or duplicate title' }),
+    )
   }))
