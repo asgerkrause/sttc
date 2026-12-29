@@ -11,11 +11,7 @@ const warnings: string[] = []
 const next = 'Consumers can be incomplete. Never skip checks. Run sttc check after every edit.'
 
 function validSegments(path: string) {
-  return (
-    path.trim() === path &&
-    !/[\\\p{Cc}]/u.test(path) &&
-    path.split('/').every((part) => part && part !== '.' && part !== '..')
-  )
+  return !/[\\\p{Cc}]/u.test(path) && path.split('/').every((part) => part && part !== '.' && part !== '..')
 }
 
 function query() {
@@ -31,6 +27,7 @@ function query() {
   if (
     !value ||
     value.startsWith('-') ||
+    value.trim() !== value ||
     !validSegments(value) ||
     /^[a-z]:/i.test(value) ||
     (process.platform === 'win32' && value.includes(':'))

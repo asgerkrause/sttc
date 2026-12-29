@@ -197,6 +197,10 @@ test('malformed paths and linked files fail before building or executing a targe
       ['inspect', '/work?x'],
       ['inspect', '/a:b/#frag'],
       ['inspect', '/a%3Ab/'],
+      ['inspect', '/a%20/'],
+      ['inspect', '/ before/../'],
+      ['inspect', '/a\t/'],
+      ['inspect', '/\nbefore/'],
       ['inspect', '//a:b/'],
       ['inspect', '/', '/work/'],
       ['inspect', '--skip-build'],
@@ -248,3 +252,21 @@ test('packed route owners round-trip literal punctuation without URL decoding', 
     },
   )
 }, 20000)
+
+test.each(['a ', ' before'])('packed inspection preserves spaces in route segment "%s"', async (segment) => {
+  const source = 'src/pages/' + segment + '.html'
+  const path = '/' + segment + '/'
+  const owner = { path, source, kind: 'static' }
+  await withSite(
+    { [source]: '<h1>Space</h1>', ['src/pages/' + segment.trim() + '.html']: '<h1>Other</h1>' },
+    async (site) => {
+      expect(report(site.dir, ['inspect'])).toMatchObject({ routes: expect.arrayContaining([owner]) })
+      for (const route of [path, path.slice(0, -1)])
+        expect(report(site.dir, ['inspect', route])).toMatchObject({
+          routes: [owner],
+          impact: { file: source, status: 'known' },
+        })
+      expect(report(site.dir, ['impact', source])).toMatchObject({ impact: { direct: [path] } })
+    },
+  )
+})
