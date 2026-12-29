@@ -21,8 +21,17 @@ function rendersImageBridge(html: string) {
 }
 
 /** Takes the data, scripts, contract, and styles out of a component source. `html` is the markup left. */
-async function splitBlocks(source: string, file: string, projectRoot: string) {
-  const { html: noData, data } = await extractTemplateData(source, { file: `src/components/${file}`, projectRoot })
+async function splitBlocks(
+  source: string,
+  file: string,
+  projectRoot: string,
+  onData?: (file: string, path: string) => void,
+) {
+  const { html: noData, data } = await extractTemplateData(source, {
+    file: `src/components/${file}`,
+    projectRoot,
+    onData,
+  })
   const { html: noScript, scripts } = extractInlineScripts(noData)
   const { html: noComment, schema } = parseInlineSchema(noScript, `src/components/${file}`)
   const { html, css } = stripStyleBlocks(noComment)
@@ -33,6 +42,7 @@ async function splitBlocks(source: string, file: string, projectRoot: string) {
 export async function prepareComponents(
   componentsDir: string,
   projectRoot = root,
+  onData?: (file: string, path: string) => void,
 ): Promise<{
   cssBlocks: CssBlock[]
   templates: Map<string, string>
@@ -63,7 +73,7 @@ export async function prepareComponents(
         hint: 'Delete SEO.html and use one self-closing <SEO ... /> directive in each route <head>.',
       })
     }
-    const { data: componentData, scripts: blocks, schema, css } = await splitBlocks(raw, file, projectRoot)
+    const { data: componentData, scripts: blocks, schema, css } = await splitBlocks(raw, file, projectRoot, onData)
     // Split again with marks for the markup only, so none reaches a script, style, contract, or data value.
     const { html } = await splitBlocks(markLines(raw, 'both'), file, projectRoot)
     if (Object.keys(componentData).length) data.set(name, componentData)

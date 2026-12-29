@@ -136,6 +136,7 @@ function urlSpec(token: string) {
 }
 
 type FlattenContext = {
+  onStyle?: (file: string) => void
   stylesDir: string
   distCssDir: string
   fonts: Map<string, string>
@@ -191,6 +192,7 @@ async function flattenCss(
   beforeRules = true,
 ): Promise<string> {
   const real = resolve(entryFile)
+  context.onStyle?.(real)
   if (stack.includes(real)) {
     throw new BuildError(`Circular CSS @import: ${[...stack, real].join(' -> ')}`, {
       file: entryFile,
@@ -416,6 +418,7 @@ export async function bundleProjectCss(
   stylesFile: string,
   stylesDir: string,
   distCssDir: string,
+  onStyle?: (file: string) => void,
 ): Promise<ProjectCssAsset | null> {
   for (const entry of await readdir(distCssDir).catch(() => [])) {
     if (/^styles(\.[a-f0-9]+)?\.css$/i.test(entry)) {
@@ -427,7 +430,7 @@ export async function bundleProjectCss(
   await mkdir(distCssDir, { recursive: true })
   const fonts = await emitStyleFonts(stylesDir, distCssDir)
   const external: string[] = []
-  const flattened = await flattenCss(stylesFile, { stylesDir, distCssDir, fonts, external })
+  const flattened = await flattenCss(stylesFile, { stylesDir, distCssDir, fonts, external, onStyle })
   const minified = minifyCss(
     hoistImports(flattened, external).replace(
       /url\("\.\/([^"]+\.woff2?)"\)\s*format\(\s*["'](?:truetype|opentype)["']\s*\)/gi,

@@ -21,6 +21,7 @@ import {
   rootLinks,
   setAttr,
   type ComponentMatch,
+  type HtmlToken,
 } from './tags'
 import { dropLines, LINE_MARK_END_RE, readLine, signLines, SLOT_MARK_RE, slotMark } from './marks'
 import { decodeEntities, escapeHtml } from './html'
@@ -258,6 +259,7 @@ export function createComposer(
     inMemory?: { site: BuildSiteConfig; year: string }
     siteFile?: string
     linkSources?: Map<string, BuildErrorFrame | null>
+    onImage?: (route: string | undefined, token: HtmlToken) => void
   } = {},
 ) {
   let siteConfig: BuildSiteConfig | null = null
@@ -642,9 +644,14 @@ export function createComposer(
     const composed = await compose(pruneUnsetFields(signed, file), file, [])
     // A slot can move a link into a comment or text. Match only tags the checker sees after expansion.
     const links = options.linkSources
-    if (links && /<(?:a|area)\s/i.test(composed)) {
+    if (
+      (links && /<(?:a|area)\s/i.test(composed)) ||
+      (options.onImage &&
+        (composed.includes('assets/images/') || composed.includes('&') || /<(?:img|script)\s/i.test(composed)))
+    ) {
       for (const token of htmlTokens(composed)) {
-        if (token.kind !== 'open' || !/^(?:a|area)$/i.test(token.name)) continue
+        options.onImage?.(currentRoute.getStore(), token)
+        if (token.kind !== 'open' || !links || !/^(?:a|area)$/i.test(token.name)) continue
         const mark = readLine(composed, token.index)
         if (!mark) continue
         for (const href of rootLinks(token)) {
