@@ -36,6 +36,22 @@ function imageSource(key: string, path: string, siteUrl: string) {
   return name ? 'image:' + name : null
 }
 
+function mediaPlaceholder(tag: string, name: string, value: string) {
+  if (!value.includes('{{')) return false
+  if (name === 'style') return /url\s*\(|background|image|mask|cursor|list-style|content|filter|^\s*\{\{/i.test(value)
+  if (name === 'src') return /^(?:img|input|source|video|embed|iframe)$/i.test(tag)
+  if (name === 'href' || name === 'xlink:href') return /^(?:link|image|use|feimage)$/i.test(tag)
+  if (name === 'srcdoc') return tag.toLowerCase() === 'iframe'
+  if (name === 'data') return tag.toLowerCase() === 'object'
+  if (name === 'content') return tag.toLowerCase() === 'meta'
+  return (
+    name === 'poster' ||
+    name === 'background' ||
+    name.endsWith('srcset') ||
+    (tag === 'SEO' && (name === 'image' || name === 'ogimage'))
+  )
+}
+
 function status(root: string, file: string, known: boolean) {
   if (/[\\:\0]/.test(file) || file.split('/').some((part) => !part || part === '.' || part === '..')) return 'unsafe'
   const target = join(root, file)
@@ -136,18 +152,40 @@ export class DependencyCapture {
     }
   }
 
+  private jsonLd(edges: Edges, owner: string, body: string) {
+    // JSON escapes can hide a slash or any character in an asset path.
+    if (!body.includes('assets/images/') && !body.includes('\\') && !body.includes('{{')) return
+    const inspect = (text: string) => {
+      if (text.includes('{{')) this.dynamic.add(owner)
+      if (text.includes('assets/images/')) add(edges, owner, 'opaque:' + text)
+    }
+    try {
+      JSON.parse(body, (key, value: unknown) => {
+        inspect(key)
+        if (typeof value === 'string') inspect(value)
+        return value
+      })
+    } catch {
+      // A dormant template can be incomplete. Checks own diagnostics for emitted JSON.
+      this.dynamic.add(owner)
+    }
+  }
+
   private media(edges: Edges, owner: string, token: HtmlToken) {
-    if (token.kind !== 'open') return
+    if (token.kind !== 'open' && token.kind !== 'raw') return
+    if (
+      token.kind === 'raw' &&
+      token.name.toLowerCase() === 'script' &&
+      decodeEntities(readAttr(token.attrs, 'type') ?? '')
+        .trim()
+        .toLowerCase() === 'application/ld+json'
+    ) {
+      this.jsonLd(edges, owner, token.body)
+    }
     const img = token.name.toLowerCase() === 'img'
     for (const [name, value] of readAttrs(token.attrs)) {
       const src = decodeEntities(value)
-      if (
-        src.includes('{') &&
-        ((img && name === 'src') ||
-          name === 'poster' ||
-          name.endsWith('srcset') ||
-          (token.name === 'SEO' && (name === 'image' || name === 'ogimage')))
-      ) {
+      if (mediaPlaceholder(token.name, name, src)) {
         this.dynamic.add(owner)
       } else if (img && name === 'src') {
         if (src) add(edges, owner, 'url:' + src)

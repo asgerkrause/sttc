@@ -140,10 +140,12 @@ function withHashedScripts(shell: string, app: string, router: string, emptyApp:
   return out + shell.slice(cursor)
 }
 
-function markRouteHead(routeHead: string) {
+function markRouteHead(routeHead: string, slug: string, dependencies?: DependencyCapture) {
   let out = ''
   let cursor = 0
-  for (const { kind, name, attrs, index } of htmlTokens(routeHead)) {
+  for (const token of htmlTokens(routeHead)) {
+    dependencies?.image(slug, token)
+    const { kind, name, attrs, index } = token
     if ((kind !== 'open' && kind !== 'raw') || !/^(?:title|meta|link|script)$/i.test(name)) continue
     const end = index + 1 + name.length + attrs.length
     out += `${routeHead.slice(cursor, end)} data-snz-head`
@@ -152,9 +154,8 @@ function markRouteHead(routeHead: string) {
   return out + routeHead.slice(cursor)
 }
 
-function applyRouteHead(shellHtml: string, routeHead: string) {
+function applyRouteHead(shellHtml: string, markedHead: string) {
   const seoBlock = /<title>[\s\S]*?<script type="application\/ld\+json">[\s\S]*?<\/script>/
-  const markedHead = markRouteHead(routeHead)
   if (seoBlock.test(shellHtml)) return shellHtml.replace(seoBlock, () => markedHead)
   return shellHtml.replace('</head>', () => `  ${markedHead.replace(/\n/g, '\n  ')}\n</head>`)
 }
@@ -279,12 +280,14 @@ function writeStaticRoutes(
       .filter((record) => isPublicRoute(record) && record.slug !== '404')
       .map((record) => [record.slug, record.title]),
   ),
+  dependencies?: DependencyCapture,
 ) {
   const shell = splitShell(shellHtml)
   for (const record of records) {
     const { head, body } = splitRouteHtml(record.renderedHtml ?? '')
     const routeHead = enrichRouteHead(head, site, record, extrasBySlug.get(record.slug) ?? [], titlesBySlug)
-    const top = markStaticRoute(moveRouteCssLinksLast(applyRouteHead(shell.before, routeHead)), record.slug)
+    const markedHead = markRouteHead(routeHead, record.slug, dependencies)
+    const top = markStaticRoute(moveRouteCssLinksLast(applyRouteHead(shell.before, markedHead)), record.slug)
     let html = `${top}\n${body}\n  ${shell.after}`
     if (staticRoutes) {
       staticMarkup(html, staticRoutes.get(record.slug)?.source ?? record.slug)
@@ -794,6 +797,8 @@ async function buildInto(
     schemaExtrasBySlug,
     site,
     noRuntime ? routeGraph : undefined,
+    undefined,
+    dependencies,
   )
   if (capture) {
     const pages: Record<string, string> = Object.create(null)

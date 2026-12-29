@@ -310,3 +310,72 @@ test('responsive lists use emitted variants even when a master owns a candidate 
     },
   )
 })
+
+test('generated and authored JSON-LD retain image uncertainty beside an ordinary consumer', async () => {
+  const hero = 'src/images/hero.png'
+  const image = '/assets/images/hero.webp'
+  const schema = (value: string) =>
+    '<script type="application/ld+json">{"@context":"https://schema.org","@type":"Thing","nested":[{"image":"' +
+    value +
+    '"}]}</script>'
+  const escaped = schema(image.replaceAll('/', '\\/'))
+  const config = { name: 'Fixture', url: 'https://fixture.test', description: 'Site', locale: 'en', scroll: 'native' }
+  await withSite(
+    {
+      [hero]: pixel,
+      'src/components/Image.html': await Bun.file('templates/default/src/components/Image.html').text(),
+      'src/pages/a.html': '<Image src="hero" alt="" />',
+      'src/site.json': JSON.stringify({ ...config, brand: { name: 'Brand', logo: image } }),
+    },
+    async (site) => {
+      const first = (await capture(site.dir)).dependencies
+      expect(first.lookup(hero).direct).toEqual(['/a/'])
+      expect(first.uncertainImages).toEqual(['/', '/404/', '/a/'])
+      expect(first.lookup(hero).effects).toContain('full-build')
+      const shell = 'src/shell.html'
+      await site.write({
+        'src/site.json': JSON.stringify({
+          ...config,
+          product: { name: 'Product', path: '/product/', description: 'Product', image },
+        }),
+        'src/pages/product.html': '<p>Product</p>',
+        'src/components/Offer.html':
+          '<!--\n @desc Offer\n @attr pic Image\n @schema Product image=pic\n-->\n<div>Offer</div>',
+        'src/pages/offer.html':
+          '<script type="application/json" data-snz>{"asset":"/assets/images/hero.webp"}</script><Offer pic="{{asset}}" />',
+        'src/pages/head.html': '<head>' + schema(image) + '</head><p>Head</p>',
+        'src/pages/escaped.html': '<head>' + escaped + '</head><p>Escaped</p>',
+        'src/pages/body.html': '<p>Body</p>' + schema(image.replaceAll('/', '\\u002F')),
+        'src/pages/external.html': schema('https://cdn.test' + image) + '<p>External</p>',
+        [shell]: (await Bun.file(join(site.dir, shell)).text()).replace('</head>', escaped + '</head>'),
+      })
+      const next = (await capture(site.dir)).dependencies
+      expect(next.uncertainImages).toEqual(['/body/', '/escaped/', '/head/', '/offer/', '/product/', shell])
+      expect(next.lookup(hero).direct).toEqual(['/a/'])
+      expect(next.lookup(hero).effects).toContain('uncertain-images')
+      expect(await site.dist('product/index.html')).toContain('https://fixture.test' + image)
+    },
+  )
+})
+
+test('dormant media placeholders are uncertain without penalizing navigation or layout', async () => {
+  const data = '<script type="application/json" data-snz>{"p":"/assets/images/hero.webp","path":"/","width":5}</script>'
+  const hidden = (html: string) => data + '{#if show}' + html + '{/if}'
+  await withSite(
+    {
+      'src/images/hero.png': pixel,
+      'src/components/Image.html': await Bun.file('templates/default/src/components/Image.html').text(),
+      'src/pages/uses.html': '<Image src="hero" alt="" />',
+      'src/pages/style.html': hidden('<div style="background:url({{p}})"></div>'),
+      'src/pages/link.html': hidden('<link href="{{p}}">'),
+      'src/pages/input.html': hidden('<input type="image" src="{{p}}">'),
+      'src/pages/svg.html': hidden('<svg><image xlink:href="{{p}}"/></svg>'),
+      'src/pages/nav.html': data + '<a href="{{path}}" style="width:{{width}}px">Home</a>',
+    },
+    async (site) => {
+      const { dependencies } = await capture(site.dir)
+      expect(dependencies.uncertainImages).toEqual(['/input/', '/link/', '/style/', '/svg/'])
+      expect(dependencies.lookup('src/images/hero.png').effects).toContain('full-build')
+    },
+  )
+})

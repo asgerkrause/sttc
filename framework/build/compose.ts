@@ -646,12 +646,12 @@ export function createComposer(
     const links = options.linkSources
     if (
       (links && /<(?:a|area)\s/i.test(composed)) ||
-      (options.onImage && (composed.includes('assets/images/') || composed.includes('&') || /<img\s/i.test(composed)))
+      (options.onImage &&
+        (composed.includes('assets/images/') || composed.includes('&') || /<(?:img|script)\s/i.test(composed)))
     ) {
       for (const token of htmlTokens(composed)) {
-        if (token.kind !== 'open') continue
         options.onImage?.(currentRoute.getStore(), token)
-        if (!links || !/^(?:a|area)$/i.test(token.name)) continue
+        if (token.kind !== 'open' || !links || !/^(?:a|area)$/i.test(token.name)) continue
         const mark = readLine(composed, token.index)
         if (!mark) continue
         for (const href of rootLinks(token)) {
@@ -821,12 +821,6 @@ export function createComposer(
     const composedBody = ensureHeadingIds(await composeAuthored(body, fileHint), fileHint).trimStart()
     const headExtras = [seoHead, ...headLinks].filter(Boolean)
     const extraHead = headExtras.length ? `\n${headExtras.join('\n')}` : ''
-    if (
-      options.onImage &&
-      (seoMarkup.includes('assets/images/') || extraHead.includes('assets/images/') || extraHead.includes('&'))
-    ) {
-      for (const token of htmlTokens(seoMarkup + extraHead)) options.onImage(slug, token)
-    }
     return { html: `<head>\n${seoMarkup}${extraHead}\n</head>\n${composedBody}`, unlisted }
   }
 
