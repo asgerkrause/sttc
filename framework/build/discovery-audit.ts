@@ -98,8 +98,13 @@ function pageFacts(html: string) {
     if (property.startsWith('og:') || property.startsWith('article:'))
       fields.set(property, [...(fields.get(property) ?? []), value])
   }
-  const routeStart = htmlTokens(head).find((token) => readAttr(token.attrs, 'data-snz-head') !== undefined)
-  const routeHead = routeStart ? head.slice(routeStart.index) : ''
+  // moveRouteCssLinksLast can place a marked stylesheet on either side of the SEO block.
+  const withoutRouteCss = head.replace(
+    /\n  <link rel="stylesheet" href="\/assets\/css\/routes\/[^"]+" data-snz-route-css data-snz-head>/g,
+    '',
+  )
+  const routeStart = htmlTokens(withoutRouteCss).find((token) => readAttr(token.attrs, 'data-snz-head') !== undefined)
+  const routeHead = routeStart ? withoutRouteCss.slice(routeStart.index) : ''
   // Only document titles count. A template can contain a title even before the route head.
   const activeHead = /<(?:svg|template|noscript)\b/i.test(head)
     ? new HTMLRewriter()
@@ -116,6 +121,51 @@ function pageFacts(html: string) {
     (token) => token.kind === 'open' && token.name.toLowerCase() === 'title',
   ).length
   return { title, description, fields, graphs, unlisted, titleCount, routeHead, mains }
+}
+
+// applyRouteHead replaces an existing SEO block in place. Only the unmarked suffix shared by
+// every document (including 404) can belong to the shell. Keep each template together.
+function sharedShellLength(
+  documents: { routeHead: string; record: JsonObject | undefined; data: JsonObject | undefined }[],
+) {
+  if (
+    documents.length < 2 ||
+    !documents.every(({ routeHead }) => /^<title data-snz-head>[^<]*<\/title>\n<meta/.test(routeHead))
+  )
+    return 0
+  const tails = documents.map(({ routeHead }) => {
+    const starts: number[] = []
+    let depth = 0
+    for (const token of htmlTokens(routeHead)) {
+      if (readAttr(token.attrs, 'data-snz-head') !== undefined) starts.length = 0
+      else if (!depth && (token.kind === 'open' || token.kind === 'raw')) starts.push(token.index)
+      if (token.name.toLowerCase() === 'template') depth += token.kind === 'close' ? -1 : 1
+    }
+    return starts.map((start, i) => routeHead.slice(start, starts[i + 1]))
+  })
+  // composeRoute starts extra markup on a new line after JSON-LD. If every route can have
+  // extras, retain the ordered prefix confirmed by either inventory for each public page.
+  const ambiguous = documents.every(({ routeHead }) => routeHead.includes('</script>\n'))
+  const recorded = (length: number) =>
+    documents.every(({ routeHead, record, data }) => {
+      if (!record && !data) return true
+      const { internalLinks, schemas } = extractHtmlMetadata(routeHead.slice(0, routeHead.length - length))
+      return [record, data].some((entry) => {
+        if (!Array.isArray(entry?.internalLinks) || !Array.isArray(entry.schemas)) return false
+        const types = [...new Set([entry.schemas[0], ...schemas])]
+        return (
+          Bun.deepEquals(entry.internalLinks.slice(0, internalLinks.length), internalLinks) &&
+          Bun.deepEquals(entry.schemas.slice(0, types.length), types)
+        )
+      })
+    })
+  let length = 0
+  for (const [i, part] of tails[0].toReversed().entries()) {
+    if (!tails.every((tail) => tail.at(-i - 1) === part)) break
+    if (ambiguous && /<a\s|itemtype/i.test(part) && recorded(length)) break
+    length += part.length
+  }
+  return length
 }
 
 // applyRouteHead indents each line unless it replaces an existing SEO block.
@@ -294,9 +344,12 @@ export function auditDiscovery(dist: string, slugs: string[], site: SiteConfig) 
           'Incorrect public membership',
           listed ? 'List this public route exactly once.' : 'Remove this excluded route from discovery.',
         )
-    return { ...facts, slug, route, file, canonical, listed }
+    const metadata = routeJsonPathFromSlug(slug).slice(1)
+    const data = listed ? object(load(metadata)) : undefined
+    return { ...facts, slug, route, file, canonical, listed, record, metadata, data }
   })
   const pages = documents.filter((page) => page.listed)
+  const shellLength = sharedShellLength(documents)
   // writeStaticRoutes wraps the inserted body in fixed line breaks. If a preload has the same layout,
   // compare text across documents, since static navigation can change aria-current in the shell.
   const sample = documents.find(({ mains }) => mains.length > 1)?.mains ?? []
@@ -332,14 +385,12 @@ export function auditDiscovery(dist: string, slugs: string[], site: SiteConfig) 
     'Rebuild discovery from this route’s public main content. Exclude inactive responses with hidden or data-snz-no-markdown.'
   for (const page of pages) {
     const { slug, route, file, canonical, title, description } = page
-    const { mains, routeHead, fields, graphs, titleCount } = page
+    const { mains, routeHead, fields, graphs, titleCount, record: entry, metadata, data } = page
     const main = mains[slot] ?? mains.find((item) => !item.excluded) ?? mains[0]
     // Links and microdata stay in the route inventory even when the shell excludes its Markdown.
-    const { internalLinks, schemas } = extractHtmlMetadata(originalHeadLinks(routeHead, canonical) + (main?.body ?? ''))
+    const head = routeHead.slice(0, routeHead.length - shellLength)
+    const { internalLinks, schemas } = extractHtmlMetadata(originalHeadLinks(head, canonical) + (main?.body ?? ''))
     const markdown = (main && !main.excluded ? main.markdown : '') + '\n'
-    const metadata = routeJsonPathFromSlug(slug).slice(1)
-    const data = object(load(metadata))
-    const entry = entries.get(slug)?.[0]
     const extras = objects(data?.extraJsonLd)
     const article = extras.find((node) => node['@type'] === 'BlogPosting')
     const dateModified = typeof article?.dateModified === 'string' ? article.dateModified : undefined

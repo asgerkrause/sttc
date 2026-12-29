@@ -485,3 +485,50 @@ test('route head links retain authored whitespace and report a changed destinati
       expect((await checked(site.dir)).audit()).toEqual([])
     },
   ))
+
+test('replacing shell SEO keeps trailing shell templates out of route links and schemas', () =>
+  withSite({}, async (site) => {
+    const seo = '<title>Old</title><script type="application/ld+json">{}</script>'
+    const link = '<template><a href="/">Shell</a></template>'
+    const schema = '<template><div itemscope itemtype="https://schema.org/Question">Q</div></template>'
+    const shell = (tail: string) => `<html><head>${seo}${tail}</head><body><main></main></body></html>`
+    for (const tail of [link, '\n' + schema]) {
+      await site.write({ 'src/shell.html': shell(tail), 'src/pages/a.html': '<p>A</p>' })
+      expect((await checked(site.dir)).audit()).toEqual([])
+    }
+
+    // The same link can also occur later in every body. Its position still matters.
+    const body = '<a href="/a/">A</a><a href="/">Home</a>'
+    await site.write({ 'src/shell.html': shell('\n' + link), 'src/pages/index.html': body, 'src/pages/a.html': body })
+    expect((await checked(site.dir)).audit()).toEqual([])
+
+    // Both public routes end alike. The 404 still distinguishes their template from the shell.
+    const route =
+      '<head><template><a href="/a/\n  ">A</a><div itemtype="https://schema.org/Thing"></div></template></head>'
+    await site.write({
+      'src/shell.html': shell(link + schema),
+      'src/pages/index.html': route + '<p>Home</p>',
+      'src/pages/a.html': route + '<p>A</p><style>p { color: red }</style>',
+    })
+    const { context, audit } = await checked(site.dir)
+    expect(audit()).toEqual([])
+    const html = await site.dist('a/index.html')
+    for (const changed of [
+      html.replace('/a/\n  "', '/\n  "'),
+      html.replace('schema.org/Thing', 'schema.org/Question'),
+    ]) {
+      await writeFile(join(context.distDir, 'a/index.html'), changed)
+      expect((await runChecks({ context })).errors).toEqual([])
+      expect(audit().map(({ file }) => file)).toEqual(['dist/routes/a.json', 'dist/site.manifest.json'])
+    }
+    await site.write({ 'src/pages/404.html': route + '<p>Missing</p>' })
+    const shared = await checked(site.dir)
+    expect(shared.audit()).toEqual([])
+    for (const file of ['site.manifest.json', 'routes/a.json']) {
+      const source = await site.dist(file)
+      const path = join(shared.context.distDir, file)
+      await writeFile(path, source.replace('"Thing"', '"Question"'))
+      expect(shared.audit().map((finding) => finding.file)).toEqual(['dist/' + file])
+      await writeFile(path, source)
+    }
+  }))
