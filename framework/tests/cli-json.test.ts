@@ -24,7 +24,7 @@ function consume(stdout: string, code: number) {
     !record(value) ||
     value.version !== 1 ||
     typeof value.command !== 'string' ||
-    !['build', 'check'].includes(value.command) ||
+    !['build', 'check', 'types'].includes(value.command) ||
     typeof value.outcome !== 'string' ||
     !['success', 'failure'].includes(value.outcome) ||
     !diagnostics(value.errors) ||
@@ -70,6 +70,49 @@ async function run(dir: string, command: string, flags: string[] = []) {
   expect(stdout.trim().split('\n')).toHaveLength(1)
   return { result: consume(stdout, code), code, stdout, stderr }
 }
+
+test('types isolates loader output and keeps structured warnings through a later error', async () => {
+  const dir = await fixture()
+  await Bun.write(
+    join(dir, 'content/collections.json'),
+    '[{"name":"cases","path":"content/cases","route":"work/{slug}","template":"case.html","loader":true}]',
+  )
+  await Bun.write(join(dir, 'content/cases/test.yaml'), 'title: Test')
+  await Bun.write(
+    join(dir, 'src/collections/cases.ts'),
+    'import { appendFileSync } from "fs"; export default () => { console.log("loader"); appendFileSync("calls", "x"); return {} }',
+  )
+  const file = 'src/pages/index.html'
+  const source = '{{site.names}}\n{{site.urls}}'
+  await writeFile(join(dir, file), source)
+  const warnings = [
+    { code: 'WARNING', file, line: 1, hint: 'Did you mean "site.name"?' },
+    { code: 'WARNING', file, line: 2, hint: 'Did you mean "site.url"?' },
+  ]
+  const success = await run(dir, 'types')
+  expect(success.code).toBe(0)
+  expect(success.stderr).toBe('')
+  expect(await Bun.file(join(dir, 'calls')).text()).toBe('x')
+  expect(success.result).toMatchObject({
+    command: 'types',
+    outcome: 'success',
+    errors: [],
+    warnings,
+    outputs: ['.snz/template-types.d.ts', '.snz/html-custom-data.json'],
+  })
+  await writeFile(join(dir, file), source + '\n{{site.nmae}}')
+  const failure = await run(dir, 'types')
+  expect(failure.code).toBe(1)
+  expect(failure.stderr).toBe('')
+  expect(failure.result).toMatchObject({
+    command: 'types',
+    outcome: 'failure',
+    warnings,
+    errors: [{ code: 'BUILD_ERROR', file, line: 3, hint: 'Did you mean "site.name"?' }],
+  })
+  expect(failure.result.outputs).toBeUndefined()
+  expect(await Bun.file(join(dir, 'calls')).text()).toBe('xx')
+})
 
 test('a misspelled launch option fails in the requested envelope without starting a build', async () => {
   const dir = await fixture()
@@ -146,7 +189,7 @@ test('cold image and OG conversion plus profile keep stdout parseable', async ()
 test('malformed config and unexpected caught filesystem failures produce useful diagnostics', async () => {
   const dir = await fixture()
   await writeFile(join(dir, 'src/site.json'), '{ nope')
-  for (const command of ['build', 'check']) {
+  for (const command of ['build', 'check', 'types']) {
     const result = await run(dir, command)
     expect(result.code).toBe(1)
     expect(result.result.errors).toEqual([
@@ -160,7 +203,7 @@ test('malformed config and unexpected caught filesystem failures produce useful 
   }
   const unexpected = await fixture()
   await writeFile(join(unexpected, '.snz'), 'not a directory')
-  for (const command of ['build', 'check']) {
+  for (const command of ['build', 'check', 'types']) {
     const result = await run(unexpected, command)
     expect(result.code).toBe(1)
     expect(result.result.errors).toEqual([

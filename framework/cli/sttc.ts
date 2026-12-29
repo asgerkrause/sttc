@@ -128,6 +128,17 @@ if (cmd === 'commands') {
 }
 const entry = command?.entry ?? delegated.get(cmd)
 if (!entry) usage()
+if (cmd === 'types') {
+  // Trusted collection loaders may write to stdout. Only forward the generator's result.
+  const proc = spawn([process.execPath, join(frameworkRoot, entry), ...rest], {
+    stdout: rest.includes('--json') ? 'ignore' : 'inherit',
+    stderr: 'inherit',
+    ipc(message: unknown) {
+      if (typeof message === 'string') console.log(message)
+    },
+  })
+  process.exit(await proc.exited)
+}
 if (cmd === 'build' && !(await hasEnvFiles())) {
   const { runBuildCli } = await import('../build/index')
   await runBuildCli()

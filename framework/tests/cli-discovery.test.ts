@@ -45,10 +45,13 @@ test('help wins over invalid arguments, writes and JSON, even for discovery', as
   const guide = run(cwd, 'bun', cli, '--help')
   expect(guide.code).toBe(0)
   expect(guide.stdout).toContain('sttc commands --json')
+  expect(guide.stdout).toContain('sttc types [--json]')
   expect(run(cwd, 'bun', cli, 'commands')).toEqual(guide)
   for (const args of [
     ['commands', '--json', '--launch', '-h'],
     ['help', 'commands'],
+    ['help', 'types'],
+    ['types', '--json', '--launch', '--help'],
     ['build', '--json', '--skip-build', '--help'],
     ['new', 'cms', '--force', '--help'],
   ])
@@ -65,6 +68,7 @@ test('unsupported commands and flag combinations fail before writes', async () =
     ['constructor', '--help'],
     ['help', 'unknown'],
     ['create', 'site', '--json'],
+    ['types', 'extra'],
     ['dev', '--json'],
     ['preview', '--json'],
     ['new', 'route', 'about', '--demo'],
@@ -77,6 +81,8 @@ test('unsupported commands and flag combinations fail before writes', async () =
     expect(result.stderr).not.toBe('')
   }
   for (const [command, flag] of [
+    ['types', '--profile'],
+    ['types', 'extra'],
     ['commands', '--profile'],
     ['commands', 'check'],
     ['build', '--skip-build'],
@@ -127,6 +133,7 @@ test('packed binary lists only installed commands from an empty directory with n
     'new post': ['--force'],
     'new collection': ['--force', '--route', '--template', '--label'],
     'skills sync': ['--check'],
+    types: ['--json'],
     build,
     check,
     doctor: check,

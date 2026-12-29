@@ -1,7 +1,18 @@
 # Check template paths and generate editor types
 
-From a created project, run `bun node_modules/@byak/sttc/framework/build/editor-types.ts`.
-In the STTC checkout, run `bun framework/build/editor-types.ts`. Rerun after changing contracts or data.
+From the root of a created project, run the installed CLI.
+
+```sh
+bun install
+bunx --no-install sttc types
+bun run typecheck
+```
+
+Installation skips generation. Rerun `sttc types` after changing contracts or data.
+STTC writes only `.snz/template-types.d.ts` and `.snz/html-custom-data.json`. It leaves site source and editor settings alone.
+Generation runs trusted project loaders, which can have their own side effects.
+Use [`sttc types --json`](./cli-output.md#editor-data) for machine-readable diagnostics.
+In the STTC checkout, run `bun framework/cli/sttc.ts types`. Direct invocation of `framework/build/editor-types.ts` also works.
 
 If you import generated types, generate them after `bun install` and **before** `bun run typecheck` or `bun run doctor`.
 Do this on every fresh clone and in CI. Git ignores `.snz/`, and `doctor` runs TypeScript first.
@@ -53,7 +64,7 @@ The renderer enforces the contract when you build.
 
 ## Content templates
 
-Generation runs your project's trusted collection loaders. It checks files under `src/templates/` and groups records
+Generation checks files under `src/templates/` and groups records
 by template, including collections that share a template. It skips drafts unless you set `SNZ_DEV=1`.
 A draft target is unavailable to a published record in the default mode. Skipped drafts contribute no
 values to declarations and do not run loaders. The checker remembers only whether a draft declares
@@ -88,4 +99,4 @@ Types describe observed values. A field absent from every record has no inferred
 For programmatic use, import `generateEditorTypes` from the same module and run it in the project directory.
 It returns `{ warnings }` with structured diagnostics and throws on failure. Pass a callback to
 `generateEditorTypes(onWarning)` to receive each warning even if a later check fails.
-Only direct invocation prints diagnostics to stderr.
+The programmatic API is silent. Direct invocation and the text CLI print diagnostics to stderr.
