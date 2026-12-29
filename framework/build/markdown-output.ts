@@ -286,7 +286,7 @@ function text(value: string) {
 
 /** Headings and table cells hold one line. */
 function line(value: string) {
-  return text(restore(value).replace(/[\t\r\n]+/g, ' '))
+  return text(value.replaceAll('\x02', '\n').replace(/[\t\r\n]+/g, ' '))
 }
 
 /** Keep encoded spaces through formatting. Quote literal ampersands and terminate references
@@ -303,24 +303,36 @@ function renderedText(element: Element, value: string) {
   return out + value.slice(from).replaceAll('&', '&amp;')
 }
 
+/** Read encoded indentation and ticks without letting the final decode interpret literal references. */
+function codeText(value: string) {
+  return decodeEntities(value).replaceAll('&', '&amp;')
+}
+
 /** Collect a formatted subtree once, where ownership changes from template to post. */
 function formatted(parent: Element, child: Element, value: string) {
   if (child.copy && child.copy !== parent.copy) child.copy.output += value
   return value
 }
 
-function preText(element: Element): string {
+function preText(element: Element, parent?: Element): string {
   if (element.name === 'br') return '\n'
   const inner = renderAll(element, null)
-  return BREAK_TAGS.has(element.name) ? `\n${inner}\n` : inner
+  // A template's fence never reaches the feed. Keep the post's indentation before adding block breaks.
+  const body = parent && element.copy && !parent.copy ? keep(codeText(inner)) : inner
+  return BREAK_TAGS.has(element.name) ? `\n${body}\n` : body
+}
+
+function backticks(code: string, minimum: number) {
+  let length = minimum
+  for (const run of code.matchAll(/`+/g)) length = Math.max(length, run[0].length + 1)
+  return '`'.repeat(length)
 }
 
 function pre(element: Element) {
-  const body = preText(element)
-    .replace(/^(?:[ \t\r]*\n)+/, '')
-    .trimEnd()
+  const body = codeText(preText(element).replace(/^\n+|\n+$/g, ''))
   if (element.copy && body) element.copy.visible = true
-  return `\n\`\`\`${keep(`\n${body}\n`)}\`\`\`\n`
+  const fence = backticks(body, 3)
+  return `\n${fence}${keep(`\n${body}\n`)}${fence}\n`
 }
 
 function table(element: Element, rank: number) {
@@ -418,9 +430,12 @@ function render(element: Element, limit: number, inList: boolean): string {
     }
     const inner = renderAll(element, rank)
     if (name === 'code') {
-      const code = text(inner)
+      const code = codeText(inner)
       if (element.copy && code) element.copy.visible = true
-      return `\`${code}\``
+      const ticks = backticks(code, 1)
+      // Separate touching runs. Multi-tick spans also strip one space from paired edges.
+      const pad = ticks.length > 1 && (/^`|`$/.test(code) || (code.startsWith(' ') && code.endsWith(' '))) ? ' ' : ''
+      return ticks + keep(pad + code + pad) + ticks
     }
     if (name === 'a') {
       const label = text(inner)
@@ -450,7 +465,7 @@ function renderAll(element: Element, limit: number | null, inList = false) {
   let out = ''
   for (const child of element.children) {
     if (typeof child === 'string') out += renderedText(element, child)
-    else out += formatted(element, child, limit === null ? preText(child) : render(child, limit, inList))
+    else out += formatted(element, child, limit === null ? preText(child, element) : render(child, limit, inList))
   }
   return out
 }

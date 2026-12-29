@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test'
+import { render } from '../build/markdown'
 import { withSite } from './site'
 
 const note = 'src/components/Note.html'
@@ -921,6 +922,9 @@ test.each([
   [`<pre><code>${replacement}</code></pre>`, '```\n' + literal + '\n```'],
   ['<code>&Tab;&amp;#32;&#x20;&#32;</code>', '`\t&#32;  `'],
   ['<code>&#32;&#32;</code>', '`  `'],
+  ['<code>&#96;<span hidden>OMIT</span>&grave;plan&#96;</code>', '``` ``plan` ```'],
+  ['<code>a`b&#32;</code>', '``a`b ``'],
+  ['<pre><code>&#96;`<span hidden>OMIT</span>`\n&amp;#96;</code></pre>', '````\n```\n&#96;\n````'],
   ['<pre><code>&#32;&#32;</code></pre>', '```\n  \n```'],
   ['<table><tr><td>&nbsp;12&#32;&#32;34&#124;</td></tr></table>', '|  12  34\\| |\n| --- |'],
   ['&copy<span hidden>OMIT</span>cat', '©cat'],
@@ -949,6 +953,71 @@ test.each([
       expect(await site.dist('insights/story/index.md')).toBe(expected + '\n')
       expect(await site.dist('routes/insights/story.md')).toBe(expected + '\n')
       expect(await site.dist('llms-full.txt')).toContain(expected)
+    },
+  )
+})
+
+const searchCode = '`str.replaceAll("  ", " ")`'
+
+test.each([
+  searchCode,
+  '`str.split("\t")`',
+  '`  `',
+  '`  padded  `',
+  '## **' + searchCode + '**',
+  '[' + searchCode + '](/)',
+  '*' + searchCode + '*',
+  '- ' + searchCode,
+  '| `a  \\| b` | `c\td` |\n| --- | --- |',
+  'Use ``const plan = `basic`;`` here.',
+  '`` `plan` ``',
+  '`` ` ``',
+  '```  a``b  ```',
+  '````\n```js\n  const a = 1\n```\n````',
+  '`````\n````\n\t<Note>Example</Note>  \n````\n`````',
+])('converted code round trips through Markdown for %s', async (source) => {
+  await withSite(
+    {
+      ...files,
+      'src/templates/post.html': article,
+      'content/posts/story.md': post(source + '\n\n<Note>OMIT</Note>'),
+    },
+    async (site) => {
+      await site.build()
+      const feed = JSON.parse(await site.dist('feed.json')).items[0].content_text
+      expect(feed).toBe(source)
+      expect(render(feed)).toBe(render(source))
+      expect(await site.dist('insights/story/index.md')).toBe(source + '\n')
+      expect(await site.dist('routes/insights/story.md')).toBe(source + '\n')
+      expect(await site.dist('llms-full.txt')).toContain(source)
+    },
+  )
+})
+
+test.each([
+  ['<pre>{{body}}</pre>', '    ', '    '],
+  ['<pre><code>{{body}}</code></pre>', '\t', '\t'],
+  ['<pre>Before\n{{body}}\nAfter</pre>', '&#32;&#32;&#32;&#32;', '    '],
+  ['<pre><code>{{body}}</code></pre>', '&Tab;', '\t'],
+])('template code keeps post indentation in %s with %s', async (layout, indent, expected) => {
+  const code = (space: string) => `if active:\n${space}print(1)\n\n\nprint(2)`
+  await withSite(
+    {
+      ...files,
+      'src/components/Copy.html': '{{slot}}',
+      'src/templates/post.html': layout,
+      'content/posts/story.md': post(
+        `<Copy>${code(indent).replace('\n\n\n', '&NewLine;'.repeat(3))}<span hidden>OMIT</span></Copy>`,
+      ),
+    },
+    async (site) => {
+      await site.build()
+      expect(JSON.parse(await site.dist('feed.json'))).toMatchObject({ items: [{ content_text: code(expected) }] })
+      const markdown = await site.dist('insights/story/index.md')
+      expect(markdown).toContain(code(expected))
+      expect(markdown).not.toContain('OMIT')
+      expect(await site.dist('routes/insights/story.md')).toBe(markdown)
+      expect(await site.dist('llms-full.txt')).toContain(markdown.trim())
     },
   )
 })
