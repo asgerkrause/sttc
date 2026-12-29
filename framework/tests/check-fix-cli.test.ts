@@ -2,6 +2,7 @@ import { afterAll, beforeAll, expect, test } from 'bun:test'
 import { renameSync } from 'fs'
 import {
   chmod,
+  copyFile,
   link,
   lstat,
   mkdtemp,
@@ -284,33 +285,113 @@ async function loader(cwd: string, source: string) {
 
 const catalog = '.snz/components-catalog.md'
 
-for (const target of [file, 'dist/index.html']) {
-  for (const dryRun of [true, false]) {
-    const mode = dryRun ? 'preview' : 'apply'
-    test(`packed ${mode} preserves ${target} when a loader links it to the catalog`, async () => {
-      const { cwd, page } = await starter()
-      const published = join(cwd, 'dist/index.html')
-      await Bun.write(published, 'published')
-      const broken = "<Section id='hero' label='PRIVATE'>Text</Section>"
-      if (!dryRun) await Bun.write(page, broken)
-      const expected = dryRun ? await readFile(page, 'utf8') : broken.replaceAll("'", '"')
+function stagePaths(dryRun: boolean) {
+  const prefix = dryRun ? '.sttc-preview-' : 'dist.__next-'
+  return `const stage = fs.readdirSync('.').find(name => name.startsWith('${prefix}'))
+    const output = ${dryRun ? "stage + '/output'" : 'stage'}
+    const cache = ${dryRun ? "stage + '/cache'" : "'node_modules/.cache/sttc'"}`
+}
+
+for (const dryRun of [true, false]) {
+  const mode = dryRun ? 'preview' : 'apply'
+  for (const target of [file, 'dist/index.html']) {
+    for (const destination of ['output', 'cache', 'catalog']) {
+      test(`packed ${mode} refuses a loader link to ${target} inside ${destination}`, async () => {
+        const { cwd, page } = await starter()
+        const published = join(cwd, 'dist/index.html')
+        await Bun.write(published, 'published')
+        const broken = "<Section id='hero' label='PRIVATE'>Text</Section>"
+        if (!dryRun) await Bun.write(page, broken)
+        const expected = dryRun ? await readFile(page, 'utf8') : broken.replaceAll("'", '"')
+        if (destination === 'cache') {
+          // A nondefault encode option forces the first pass to plan images before writing them.
+          await Bun.write(join(cwd, 'src/components/Picture.html'), '<Image src="hero" max="640" alt="hello" />')
+          await copyFile(join(cwd, 'src/images/og.png'), join(cwd, 'src/images/hero.png'))
+        }
+        await loader(
+          cwd,
+          `import * as fs from 'fs'
+          export default ()=>{
+            ${stagePaths(dryRun)}
+            const dest = {output: output+'/index.html', cache: cache+'/og.json', catalog: '${catalog}'}.${destination}
+            fs.mkdirSync(dest.slice(0,dest.lastIndexOf('/')),{recursive:true})
+            if (!fs.existsSync(dest)) {
+              fs.linkSync('${target}',dest)
+              fs.writeFileSync('linked',dest)
+            }
+            return {}
+          }`,
+        )
+        const result = report(cwd, 1, 'check', '--fix', dryRun ? '--dry-run' : '--launch')
+        const linked = await readFile(join(cwd, 'linked'), 'utf8')
+        expect((await lstat(join(cwd, linked))).ino).toBe((await stat(join(cwd, target))).ino)
+        expect(await readFile(page, 'utf8')).toBe(expected)
+        expect(await readFile(published, 'utf8')).toBe('published')
+        expect(await readdir(join(cwd, '.snz'))).not.toContain('build.lock')
+        expect(result).toMatchObject({
+          dryRun,
+          fixes: dryRun ? [] : [{ file }, { file }, { file }, { file }],
+        })
+      })
+    }
+  }
+
+  for (const part of ['output', 'assets', 'cache']) {
+    test(`packed ${mode} preserves a replacement ${part} on loader failure`, async () => {
+      const { cwd } = await starter()
       await loader(
         cwd,
-        `import {linkSync} from 'fs'
-        export default ()=>{linkSync('${target}','${catalog}');return {}}`,
+        `import * as fs from 'fs'
+        export default ()=>{
+          ${stagePaths(dryRun)}
+          const path = ${part === 'assets' ? "output + '/assets'" : part}
+          fs.renameSync(path,'held')
+          fs.mkdirSync(path)
+          fs.writeFileSync(path+'/keep','replacement')
+          fs.writeFileSync('replaced',path)
+          throw new Error('Interrupted')
+        }`,
       )
-      const result = report(cwd, 1, 'check', '--fix', dryRun ? '--dry-run' : '--launch')
-      expect(await readFile(page, 'utf8')).toBe(expected)
-      expect(await readFile(published, 'utf8')).toBe('published')
-      expect((await lstat(join(cwd, catalog))).ino).toBe((await stat(join(cwd, target))).ino)
+      expect(report(cwd, 1, 'check', '--fix', ...(dryRun ? ['--dry-run'] : []))).toMatchObject({ fixes: [] })
+      const path = await readFile(join(cwd, 'replaced'), 'utf8')
+      expect(await readFile(join(cwd, path, 'keep'), 'utf8')).toBe('replacement')
       expect(await readdir(join(cwd, '.snz'))).not.toContain('build.lock')
-      expect(result).toMatchObject({
-        dryRun,
-        fixes: dryRun ? [] : [{ file }, { file }, { file }, { file }],
-      })
     })
   }
 }
+
+test('packed repair refuses to publish over a directory replaced by a loader', async () => {
+  const { cwd } = await starter()
+  await Bun.write(join(cwd, 'dist/index.html'), 'published')
+  await loader(
+    cwd,
+    `import * as fs from 'fs'
+    export default ()=>{
+      fs.renameSync('dist','held')
+      fs.mkdirSync('dist')
+      fs.writeFileSync('dist/keep','replacement')
+      return {}
+    }`,
+  )
+  expect(report(cwd, 1, 'check', '--fix')).toMatchObject({ fixes: [] })
+  expect(await readFile(join(cwd, 'dist/keep'), 'utf8')).toBe('replacement')
+  expect(await readFile(join(cwd, 'held/index.html'), 'utf8')).toBe('published')
+})
+
+test('packed repair permits a second image pass with unchanged stage and cache', async () => {
+  const { cwd } = await starter()
+  await Bun.write(join(cwd, 'src/components/Picture.html'), '<Image src="hero" max="640" alt="hello" />')
+  await copyFile(join(cwd, 'src/images/og.png'), join(cwd, 'src/images/hero.png'))
+  await loader(cwd, 'export default ()=>({})')
+  for (const flags of [['--dry-run'], []]) {
+    expect(report(cwd, 0, 'check', '--fix', '--profile', ...flags)).toMatchObject({
+      fixes: [],
+      profile: { timings: { 'image-plan': expect.any(Number) } },
+    })
+    expect((await readdir(cwd)).filter((name) => /^(?:\.sttc-preview-|dist\.__next-)/.test(name))).toEqual([])
+  }
+  expect(await readdir(join(cwd, 'dist/assets/images'))).toContain('hero.webp')
+})
 
 test('packed apply refuses a catalog symlink created by a loader before publishing', async () => {
   const { cwd, page } = await starter()

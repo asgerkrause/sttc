@@ -64,10 +64,13 @@ Both modes can update `.snz/`. After collection loaders run, STTC refuses a link
 nonregular `.snz/components-catalog.md`. It replaces a changed catalog by renaming a file
 in the same directory. Apply can also update `node_modules/.cache/sttc/`. Preview
 creates fresh output and a private image cache under `.sttc-preview-*/` after acquiring the
-build lock. It skips publication and checks directory identity before cleanup. If another
-writer replaces the stage, inspect any remaining directories manually.
-Trusted loaders can run project code with their own
-side effects. Their stdout is suppressed. Repair cannot be combined with `--skip-build`.
+build lock. It skips publication. Apply checks the previous `dist/` directory identity before publishing.
+
+Both modes check the stage and image cache before and after collection loaders run, including
+on each image pass. A changed entry stops the build and leaves the affected trees for inspection.
+Check for unexpected links or replacements in `.sttc-preview-*/`, `dist.__next-*/` and the image
+cache before retrying. Loaders run trusted project code and can have their own side effects.
+Their stdout is suppressed. Repair cannot be combined with `--skip-build`.
 `--dry-run` requires `--fix`. Neither option applies to `doctor` or `build`.
 
 ## Route owners and file impact

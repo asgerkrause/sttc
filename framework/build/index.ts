@@ -428,46 +428,88 @@ async function acquireBuildLock(context: BuildContext) {
   })
 }
 
-// A dry run has no publication destination. Keep its cold image cache beside
-// the checked output and verify both directories before using or removing them.
-function previewStage(context: BuildContext) {
-  const root = mkdtempSync(join(context.rootDir, '.sttc-preview-'))
-  const rootId = directoryId(root)
-  const output = join(root, 'output')
-  const cache = join(root, 'cache')
-  function verify(path: string, id: string) {
-    if (directoryId(path) !== id) throw new BuildError('Preview stage changed during the build.')
+// Only repair builds need to detect project loaders changing their writable trees.
+// A preview owns both trees. Apply publishes its stage and keeps the project image cache.
+function repairStage(context: BuildContext, dryRun: boolean) {
+  const root = dryRun ? mkdtempSync(join(context.rootDir, '.sttc-preview-')) : undefined
+  const output = root ? join(root, 'output') : stagedDistDir(context)
+  const modules = join(context.rootDir, 'node_modules')
+  const cache = root ? join(root, 'cache') : join(modules, '.cache', 'sttc')
+  mkdirSync(output)
+  mkdirSync(cache, { recursive: true })
+  const parents = root ? [root] : [modules, join(modules, '.cache')]
+  const roots = new Map([...parents, output, cache].map((path) => [path, directoryId(path)]))
+  // Publication moves the previous dist aside and deletes it on success.
+  function publishedId() {
+    if (!dryRun && lstatSync(context.distDir, { throwIfNoEntry: false })) return directoryId(context.distDir)
   }
-  function create(path: string) {
-    verify(root, rootId)
-    mkdirSync(path)
-    return directoryId(path)
+  const published = publishedId()
+  function changed(): never {
+    throw new BuildError('Repair output or image cache changed during the build.')
   }
-  const outputId = create(output)
-  const cacheId = create(cache)
-  function check() {
-    verify(root, rootId)
-    verify(output, outputId)
-    verify(cache, cacheId)
+  function checkRoots() {
+    for (const [path, id] of roots) if (directoryId(path) !== id) changed()
   }
+  function remove(path: string) {
+    checkRoots()
+    rmSync(path, { recursive: true })
+    roots.delete(path)
+  }
+
+  // No renderer writes occur during collection compilation. Check each entry before
+  // descending, so a replacement directory is neither traversed nor removed.
+  function scan(expected?: Map<string, string>) {
+    checkRoots()
+    const entries = expected ?? new Map<string, string>()
+    function visit(dir: string) {
+      for (const name of readdirSync(dir)) {
+        const path = join(dir, name)
+        const stat = lstatSync(path, { bigint: true })
+        if (!stat.isDirectory() && (!stat.isFile() || stat.nlink !== 1n)) changed()
+        const id = [stat.dev, stat.ino, stat.ctimeNs].join(':')
+        if (expected) {
+          if (expected.get(path) !== id) changed()
+          expected.delete(path)
+        } else entries.set(path, id)
+        if (stat.isDirectory()) visit(path)
+      }
+    }
+    visit(output)
+    visit(cache)
+    if (expected?.size) changed()
+    return entries
+  }
+
+  let owned = true
   return {
     context: {
       ...context,
       get distDir() {
-        check()
+        checkRoots()
         return output
       },
       imageCacheRoot: cache,
-      checkStage: check,
+      beforeLoad() {
+        owned = false
+        const entries = scan()
+        return () => {
+          scan(entries)
+          owned = true
+        }
+      },
+    },
+    checkPublication() {
+      checkRoots()
+      if (publishedId() !== published) changed()
     },
     cleanup() {
-      check()
-      rmSync(output, { recursive: true })
-      verify(root, rootId)
-      verify(cache, cacheId)
-      rmSync(cache, { recursive: true })
-      verify(root, rootId)
-      rmdirSync(root)
+      if (!owned) return
+      remove(output)
+      if (root) {
+        remove(cache)
+        checkRoots()
+        rmdirSync(root)
+      }
     },
   }
 }
@@ -555,7 +597,8 @@ async function checkedBuild(
   const lockStarted = performance.now()
   const lock = await acquireBuildLock(context)
   const lockMs = Math.round(performance.now() - lockStarted)
-  let preview: ReturnType<typeof previewStage> | undefined
+  const preview = repair?.dryRun
+  let stage: ReturnType<typeof repairStage> | undefined
   let normalStage: string | undefined
   let backupDir: string | null = null
   let result: BuildResult
@@ -564,9 +607,9 @@ async function checkedBuild(
     lock.check()
     repair?.validate()
     let stageContext
-    if (repair?.dryRun) {
-      preview = previewStage(context)
-      stageContext = preview.context
+    if (repair) {
+      stage = repairStage(context, repair.dryRun)
+      stageContext = stage.context
     } else {
       normalStage = stagedDistDir(context)
       await rm(normalStage, { recursive: true, force: true })
@@ -630,6 +673,7 @@ async function checkedBuild(
     if (current && !(await current())) throw superseded
     lock.check()
     if (!preview) {
+      stage?.checkPublication()
       if (changed) publishText(context.distDir, stageDir, changed.files)
       else backupDir = await publishStagedDist(context, stageDir)
     }
@@ -658,7 +702,7 @@ async function checkedBuild(
     throw err
   } finally {
     try {
-      preview?.cleanup()
+      if (!backupDir) stage?.cleanup()
       if (normalStage)
         await rm(normalStage, { recursive: true, force: true }).catch((error: unknown) => {
           if (current) throw error
@@ -670,7 +714,7 @@ async function checkedBuild(
 }
 
 async function buildInto(
-  context: BuildContext & { imageCacheRoot?: string; checkStage?: () => void },
+  context: BuildContext & { imageCacheRoot?: string; beforeLoad?: () => () => void },
   logger: BuildLogger,
   linkSources: Map<string, BuildErrorFrame | null>,
   checkLock: () => void,
@@ -821,14 +865,14 @@ async function buildInto(
   })
   scriptBlocks.push(...routeScripts.flat())
 
+  const afterLoad = context.beforeLoad?.()
   const contentRoutes = await compileContentFrom({
     rootDir: context.rootDir,
     srcDir: context.srcDir,
     siteUrl: site.url,
     markLinks: true,
     dependencies,
-  })
-  context.checkStage?.()
+  }).finally(afterLoad)
   const contentByslug = new Map<string, ContentRoute>()
   const contentStart = sourceRoutes.length
   for (const route of contentRoutes) {
