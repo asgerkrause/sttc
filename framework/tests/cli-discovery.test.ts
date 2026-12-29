@@ -45,6 +45,7 @@ test('help wins over invalid arguments, writes and JSON, even for discovery', as
   const guide = run(cwd, 'bun', cli, '--help')
   expect(guide.code).toBe(0)
   expect(guide.stdout).toContain('sttc commands --json')
+  expect(guide.stdout).toContain('check --fix [--dry-run]')
   expect(guide.stdout).toContain('sttc types [--json]')
   expect(guide.stdout).toContain('sttc audit --performance [--json]')
   expect(guide.stdout).toContain('sttc migrate astro <source> [--write <new-directory>] [--json]')
@@ -229,7 +230,7 @@ test('packed binary lists only installed commands from an empty directory with n
     impact: ['--json'],
     audit: ['--performance', '--json'],
     build,
-    check,
+    check: [...check, '--fix', '--dry-run'],
     doctor: check,
   }
   const commands = Object.entries(flags).map(([name, options]) => ({

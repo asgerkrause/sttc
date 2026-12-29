@@ -105,6 +105,7 @@ export function jsonResult(
   profile?: { timings: Record<string, number>; totalMs: number },
   outputs?: string[],
   performance?: import('./performance-audit').PerformanceReport,
+  repair?: { dryRun: boolean; fixes: import('./check-fix').QuoteFix[] },
 ) {
   return JSON.stringify({
     version: jsonVersion,
@@ -121,6 +122,7 @@ export function jsonResult(
     profile,
     outputs,
     performance,
+    ...repair,
   })
 }
 

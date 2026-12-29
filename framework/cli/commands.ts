@@ -127,8 +127,10 @@ const definitions: Command[] = [
   {
     name: 'check',
     entry: 'build/check.ts',
-    options: checkFlags,
-    files: checkFiles,
+    options: [...checkFlags, '--fix', '--dry-run'],
+    files:
+      checkFiles +
+      ' check --fix repairs one component call and rechecks. check --fix --dry-run preserves source and dist. Both run trusted loaders.',
     example: 'check --json --launch',
     json: 'check',
   },
@@ -194,7 +196,9 @@ export const guide = `Usage: sttc <command> [options]
   sttc audit --performance [--json]  Measure local route files and check performance.json
   sttc build  [${buildFlags.join('] [')}]
   sttc check  [${checkFlags.join('] [')}]
-  sttc doctor                 Same options as check
+  sttc check --fix [--dry-run]  Repair one component call and recheck. Preview preserves source and dist.
+    Runs trusted project loaders. Cannot combine with --skip-build.
+  sttc doctor [${checkFlags.join('] [')}]
 
 Pass --force to new only to replace existing source files.
 Check rebuilds by default. --skip-build inspects existing output, which can be stale.

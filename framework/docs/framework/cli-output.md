@@ -18,6 +18,47 @@ Request `--json` only when `output.json` exists. Validate the returned version a
 
 Machine errors include a stable `code`. Use `INVALID_ARGUMENT` for rejected CLI arguments, `BUILD_ERROR` for reported build or check errors and `UNEXPECTED_ERROR` for other caught exceptions. Warnings use `WARNING`. These categories preserve existing messages and source coordinates. Older v1 producers may omit codes.
 
+## Preview and repair component quotes
+
+Run these commands from a trusted site with no other writers.
+
+```sh
+sttc check --fix --dry-run --json
+sttc check --fix --json
+```
+
+Preview runs a fresh check against temporary output. It leaves source and existing `dist/` alone.
+A proposed edit means the page still fails, so preview exits 1. Apply checks the current source
+again, replaces only the proposed single quote delimiters with double quotes, then runs a fresh
+check. Each invocation plans independently. Inspect changes between invocations before applying.
+A successful check publishes `dist/` unless previewing. Failure leaves published output alone.
+If another error remains, apply exits 1 and reports the edits already made. It stops after one call.
+Run ordinary `sttc check` for full diagnostics, which may contain source values.
+
+Version 1 `check` results in repair mode add `dryRun` and `fixes`. Each entry identifies one
+delimiter in the original file. Lines and columns start at 1. Offsets start at 0. Columns and
+offsets count UTF-16 code units, including a leading BOM. An empty array means no proposed
+or applied changes. Without `--json`, read the same positions as `file:line:column`.
+
+```json
+{"file":"src/pages/index.html","line":5,"column":13,"offset":161,"replacement":"\""}
+```
+
+Only a fresh parser error on a single, known, top-level component in an authored page qualifies.
+Repeated calls, nested components, dynamic attributes, ambiguous HTML and unsupported markup
+require manual correction. Ordinary HTML attributes stay as written. Repair rejects linked paths,
+nonregular or multiply linked page files, invalid UTF-8 and unsafe modes. It checks the original
+bytes and file identity again before replacing the page by rename in its own directory.
+This preserves BOM, line endings and permission bits. Replacement creates a new inode and may
+drop extended metadata. The last check and rename are separate operations. A concurrent writer
+can still race them. Interruption can leave a temporary file or directory, or an applied edit
+without a final report. Inspect the source and rerun the check.
+
+Both modes can update `.snz/` and `node_modules/.cache/sttc/`. Preview stages under
+`.sttc-preview-*/` in the project root. Trusted loaders can run project code with their own
+side effects. Their stdout is suppressed. Repair cannot be combined with `--skip-build`.
+`--dry-run` requires `--fix`. Neither option applies to `doctor` or `build`.
+
 ## Route owners and file impact
 
 Use [inspection](./dependencies.md) only in a trusted project. Both commands run loaders and publish a fresh checked production build to `dist/`. They accept one optional `--json` flag. They never accept `--skip-build` or `--allow-broken-links`.

@@ -1,0 +1,189 @@
+import { afterAll, beforeAll, expect, test } from 'bun:test'
+import { chmod, link, mkdtemp, readFile, readdir, rename, rm, stat, symlink, unlink } from 'fs/promises'
+import { tmpdir } from 'os'
+import { join } from 'path'
+import { version } from '../../package.json'
+
+const root = join(import.meta.dir, '../..')
+const install = await mkdtemp(join(tmpdir(), 'sttc-fix-'))
+const bin = join(install, 'node_modules/.bin/sttc')
+
+beforeAll(async () => {
+  await Bun.write(join(install, 'package.json'), '{"private":true}')
+  const pack = Bun.spawnSync(['bun', 'pm', 'pack', '--destination', install, '--quiet'], { cwd: root })
+  expect(pack.exitCode, pack.stderr.toString()).toBe(0)
+  const add = Bun.spawnSync(['bun', 'add', join(install, 'byak-sttc-' + version + '.tgz')], { cwd: install })
+  expect(add.exitCode, add.stderr.toString()).toBe(0)
+})
+afterAll(() => rm(install, { recursive: true, force: true }))
+
+const file = 'src/pages/index.html'
+const call = "<Section id='PRIVATE' />"
+
+async function starter() {
+  const cwd = await mkdtemp(join(install, 'site-'))
+  const create = Bun.spawnSync([bin, 'create', cwd], { cwd: install })
+  expect(create.exitCode, create.stderr.toString()).toBe(0)
+  return { cwd, page: join(cwd, file) }
+}
+
+function run(cwd: string, ...args: string[]) {
+  const proc = Bun.spawnSync([bin, ...args], { cwd, timeout: 10000 })
+  const stdout = proc.stdout.toString()
+  const stderr = proc.stderr.toString()
+  expect(stdout + stderr).not.toContain('PRIVATE')
+  return { code: proc.exitCode, stdout, stderr }
+}
+
+function report(cwd: string, code: number, ...args: string[]) {
+  const result = run(cwd, ...args, '--json')
+  expect(result.code, result.stdout + result.stderr).toBe(code)
+  expect(result.stdout).toMatch(/^[^\n]+\n$/)
+  const value: unknown = JSON.parse(result.stdout)
+  expect(value).toMatchObject({
+    version: 1,
+    command: args[0] === 'build' ? 'build' : 'check',
+    outcome: code ? 'failure' : 'success',
+    errors: code ? [{ hint: expect.any(String) }] : [],
+    warnings: expect.any(Array),
+  })
+  return value
+}
+
+test('packed repair rejects invalid options before building', async () => {
+  const { cwd } = await starter()
+  for (const args of [
+    ['check', '--dry-run'],
+    ['check', '--fix', '--skip-build'],
+    ['check', '--skip-build', '--dry-run', '--fix'],
+    ['check', '--fix', '--fix'],
+    ['doctor', '--fix'],
+    ['build', '--fix'],
+  ])
+    expect(report(cwd, 1, ...args)).toMatchObject({ errors: [{ code: 'INVALID_ARGUMENT' }] })
+  expect(await readdir(cwd)).not.toContain('.snz')
+})
+
+test('packed repair refuses ambiguous calls, unsafe files and unknown components', async () => {
+  const { cwd, page } = await starter()
+  for (const source of [
+    call + call,
+    '<div>' + call + '</div>',
+    '<template>' + call + '</template>',
+    '<Section>' + call + '</Section>',
+    "<Missing id='PRIVATE' />",
+    "<Section id='PRIVATE' id='other' />",
+  ]) {
+    await Bun.write(page, source)
+    expect(report(cwd, 1, 'check', '--fix')).toMatchObject({ fixes: [] })
+    expect(await readFile(page, 'utf8')).toBe(source)
+  }
+  const other = join(cwd, 'other')
+  await Bun.write(other, call)
+  await unlink(page)
+  for (const alias of [symlink, link]) {
+    await alias(other, page)
+    expect(report(cwd, 1, 'check', '--fix')).toMatchObject({ fixes: [] })
+    expect(await readFile(other, 'utf8')).toBe(call)
+    await unlink(page)
+  }
+  await Bun.write(page, call)
+  const pages = join(cwd, 'src/pages')
+  await rename(pages, pages + '-real')
+  await symlink(pages + '-real', pages)
+  expect(report(cwd, 1, 'check', '--fix')).toMatchObject({ fixes: [] })
+  expect(await readFile(page, 'utf8')).toBe(call)
+})
+
+test('packed preview and repair preserve starter bytes, report coordinates and recheck once', async () => {
+  const { cwd, page } = await starter()
+  const original = '\uFEFF' + (await readFile(page, 'utf8')).replaceAll('\n', '\r\n')
+  const broken = original.replace('id="hero"', "id='hero'")
+  await Bun.write(page, broken)
+  await chmod(page, 0o640)
+  const dist = join(cwd, 'dist')
+  await Bun.write(join(dist, 'index.html'), 'published')
+  const fixes = [0, 5].map((delta) => ({
+    file,
+    line: 5,
+    column: 13 + delta,
+    offset: broken.indexOf("'hero'") + delta,
+    replacement: '"',
+  }))
+  expect(report(cwd, 1, 'check', '--fix', '--dry-run')).toMatchObject({ dryRun: true, fixes })
+  const preview = run(cwd, 'check', '--fix', '--dry-run')
+  expect(preview.code).toBe(1)
+  expect(preview.stdout).toContain(file + ':5:13')
+  expect(await readFile(page, 'utf8')).toBe(broken)
+  expect(await readdir(dist)).toEqual(['index.html'])
+  expect(await readFile(join(dist, 'index.html'), 'utf8')).toBe('published')
+  expect(report(cwd, 0, 'check', '--fix', '--profile')).toMatchObject({
+    dryRun: false,
+    fixes,
+    profile: expect.any(Object),
+  })
+  expect(await readFile(page, 'utf8')).toBe(original)
+  expect((await stat(page)).mode & 0o777).toBe(0o640)
+  expect(await readFile(join(dist, 'index.html'), 'utf8')).toContain('id="hero"')
+  expect(report(cwd, 0, 'check', '--fix')).toMatchObject({ fixes: [] })
+  const html = "<p title='PRIVATE'>Text</p>"
+  await Bun.write(page, html)
+  await Bun.write(join(dist, 'index.html'), 'published')
+  expect(report(cwd, 0, 'check', '--fix', '--dry-run')).toMatchObject({ fixes: [] })
+  expect(await readFile(join(dist, 'index.html'), 'utf8')).toBe('published')
+  expect(await readFile(page, 'utf8')).toBe(html)
+})
+
+test('an applied repair stays visible on launch failure and the next check recovers', async () => {
+  const { cwd, page } = await starter()
+  await Bun.write(page, call)
+  expect(report(cwd, 1, 'check', '--fix', '--launch')).toMatchObject({ dryRun: false, fixes: [{ file }, { file }] })
+  expect(await readFile(page, 'utf8')).toBe('<Section id="PRIVATE" />')
+  expect(report(cwd, 0, 'check', '--fix')).toMatchObject({ fixes: [] })
+})
+
+test('packed preview refuses stale evidence while waiting for the build lock', async () => {
+  const { cwd, page } = await starter()
+  await Bun.write(page, call)
+  const lock = join(cwd, '.snz/build.lock')
+  await Bun.write(join(lock, 'pid'), String(process.pid))
+  const proc = Bun.spawn([bin, 'check', '--fix', '--dry-run', '--json'], { cwd, stdout: 'pipe', timeout: 10000 })
+  const changed = call + '\n<p>New work</p>'
+  try {
+    const deadline = Date.now() + 3000
+    while (!(await readdir(cwd)).some((name) => name.startsWith('.sttc-preview-'))) {
+      if (Date.now() > deadline) throw new Error('Preview did not start')
+      await Bun.sleep(10)
+    }
+    await Bun.write(page, changed)
+  } finally {
+    await rm(lock, { recursive: true, force: true })
+  }
+  expect(await proc.exited).toBe(1)
+  const value: unknown = JSON.parse(await new Response(proc.stdout).text())
+  expect(value).toMatchObject({ outcome: 'failure', dryRun: true, fixes: [] })
+  expect(await readFile(page, 'utf8')).toBe(changed)
+  expect(run(cwd, 'check', '--fix').stdout).toContain('Applied ' + file + ':1:13')
+  expect(await readFile(page, 'utf8')).toBe(changed.replaceAll("'", '"'))
+})
+
+test('packed preview isolates trusted loader stdout and refuses nonregular inputs', async () => {
+  const { cwd, page } = await starter()
+  for (const [name, text] of Object.entries({
+    'content/collections.json':
+      '[{"name":"cases","path":"content/cases","route":"cases/{slug}","template":"case.html","loader":true}]',
+    'src/collections/cases.ts': 'export default ()=>{console.log("PRIVATE");return {}}',
+    'content/cases/one.yaml': 'title: Case',
+    'src/templates/case.html': '<p>{{title}}</p>{{body}}',
+  }))
+    await Bun.write(join(cwd, name), text)
+  expect(report(cwd, 0, 'check', '--fix', '--dry-run')).toMatchObject({ fixes: [] })
+  await unlink(page)
+  const server = Bun.listen({ unix: page, socket: { data() {} } })
+  try {
+    expect(report(cwd, 1, 'check', '--fix')).toMatchObject({ fixes: [] })
+    expect((await stat(page)).isSocket()).toBe(true)
+  } finally {
+    server.stop()
+  }
+})
