@@ -118,6 +118,12 @@ export async function checkDevStyles(browser: Browser, repo: string) {
       await change(() => writeFile(css, original), true)
       // Hold only the new sheet. A reload must be free to request the same URL again.
       for (const scenario of ['load', 'error', 'import', 'drift', 'attribute', 'overlap', 'timeout']) {
+        // After a reload, the event stream can open while HMR is still fetching the initial HTML.
+        await page.waitForFunction(() =>
+          performance
+            .getEntriesByName(location.href, 'resource')
+            .some((entry) => entry instanceof PerformanceResourceTiming && entry.initiatorType === 'fetch'),
+        )
         const old = await page.locator(project).getAttribute('href')
         const previous = await color('p')
         const from = await build()
