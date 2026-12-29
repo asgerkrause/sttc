@@ -96,19 +96,24 @@ export function diagnostic(error: unknown) {
       }
 }
 
+export const jsonVersion = 1
+
 export function printJsonResult(
-  command: 'build' | 'check',
-  errors: ReturnType<typeof diagnostic>[],
+  command: 'build' | 'check' | 'commands',
+  errors: (ReturnType<typeof diagnostic> & { code?: string; hint?: string })[],
   warnings: string[],
   profile?: { timings: Record<string, number>; totalMs: number },
 ) {
   console.log(
     JSON.stringify({
-      version: 1,
+      version: jsonVersion,
       command,
       outcome: errors.length ? 'failure' : 'success',
-      errors,
-      warnings: warnings.map((message) => ({ message })),
+      errors: errors.map((error) => ({
+        code: error.name === 'BuildError' ? 'BUILD_ERROR' : 'UNEXPECTED_ERROR',
+        ...error,
+      })),
+      warnings: warnings.map((message) => ({ code: 'WARNING', message })),
       profile,
     }),
   )

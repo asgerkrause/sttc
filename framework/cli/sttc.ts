@@ -2,7 +2,8 @@
 
 import { spawn } from 'bun'
 import { mkdir, readdir } from 'fs/promises'
-import { diagnostic, printJsonResult } from '../build/errors'
+import { commands, guide, printCommands } from './commands'
+import { printJsonResult } from '../build/errors'
 import { exists } from '../build/paths'
 import { basename, join, resolve, sep } from 'path'
 
@@ -12,38 +13,11 @@ const args = process.argv.slice(2)
 const cmd = args[0]
 const rest = args.slice(1)
 
-const buildFlags = ['--json', '--profile', '--launch', '--allow-broken-links']
-const checkFlags = [...buildFlags, '--skip-build']
-const commands = new Map([
-  ['dev', 'dev.ts'],
-  ['preview', 'preview.ts'],
-  ['build', 'build/index.ts'],
-  ['check', 'build/check.ts'],
-  ['doctor', 'build/check.ts'],
+const command = commands.get(cmd)
+const delegated = new Map([
   ['new', 'build/scaffold.ts'],
   ['skills', 'build/skills.ts'],
 ])
-
-const guide = `Usage: sttc <command> [options]
-
-  sttc create <directory>     Create a site in an empty directory
-  sttc dev                    Build and reload on save
-  sttc preview                Serve the last build in dist/
-  sttc new route pricing      Add src/pages/pricing.html
-  sttc new component Hero [--demo]
-  sttc new cms
-  sttc new post hello-world
-  sttc new collection projects [--route work/{slug}] [--template project] [--label Projects]
-  sttc skills sync [--check]  Install or check project skills
-
-  sttc build  [${buildFlags.join('] [')}]
-  sttc check  [${checkFlags.join('] [')}]
-  sttc doctor                 Same options as check
-
-Pass --force to new only to replace existing source files.
-Check rebuilds by default. --skip-build inspects existing output, which can be stale.
-For launch, run bun run typecheck and bun run check --json --launch.
-For a site walkthrough, see .agents/skills/snz-marketing/SKILL.md.`
 
 function usage(): never {
   console.error(guide)
@@ -52,8 +26,13 @@ function usage(): never {
 
 function invalid(arg: string): never {
   const message = `Unexpected argument "${arg}" for sttc ${cmd}. Run sttc ${cmd} --help.`
-  if (rest.includes('--json') && (cmd === 'build' || cmd === 'check' || cmd === 'doctor')) {
-    printJsonResult(cmd === 'build' ? 'build' : 'check', [diagnostic(new Error(message))], [])
+  const json = command?.output.json
+  if (rest.includes('--json') && json) {
+    printJsonResult(
+      json.command,
+      [{ name: 'Error', code: 'INVALID_ARGUMENT', message, hint: `Run sttc ${cmd} --help.` }],
+      [],
+    )
   } else console.error(message)
   process.exit(1)
 }
@@ -128,7 +107,7 @@ async function hasEnvFiles() {
 if (!cmd) usage()
 if (cmd === 'help' || args.includes('--help') || args.includes('-h')) {
   const topic = cmd === 'help' ? rest[0] : cmd
-  if (topic && !['--help', '-h', 'create'].includes(topic) && !commands.has(topic)) usage()
+  if (topic && !['--help', '-h'].includes(topic) && !delegated.has(topic) && !commands.has(topic)) usage()
   console.log(guide)
   process.exit(0)
 }
@@ -139,13 +118,16 @@ if (cmd === 'create') {
   process.exit(0)
 }
 
-const entry = commands.get(cmd)
-if (!entry) usage()
-// Scaffolds and skills validate their own subcommands before writing.
-if (cmd !== 'new' && cmd !== 'skills') {
-  const flags = cmd === 'build' ? buildFlags : cmd === 'check' || cmd === 'doctor' ? checkFlags : []
-  for (const arg of rest) if (arg !== '--' && !flags.includes(arg)) invalid(arg)
+if (command) {
+  for (const arg of rest) if (arg !== '--' && !command.flags.includes(arg)) invalid(arg)
 }
+if (cmd === 'commands') {
+  if (rest.includes('--json')) printCommands()
+  else console.log(guide)
+  process.exit(0)
+}
+const entry = command?.entry ?? delegated.get(cmd)
+if (!entry) usage()
 if (cmd === 'build' && !(await hasEnvFiles())) {
   const { runBuildCli } = await import('../build/index')
   await runBuildCli()

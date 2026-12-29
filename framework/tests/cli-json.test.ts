@@ -107,7 +107,9 @@ test('build and nested/skip-build check emit one success envelope with warnings 
   const build = await run(dir, 'build')
   expect(build.code).toBe(0)
   expect(build.result.command).toBe('build')
-  expect(build.result.warnings).toEqual([expect.objectContaining({ message: expect.stringContaining('no OG source') })])
+  expect(build.result.warnings).toEqual([
+    expect.objectContaining({ code: 'WARNING', message: expect.stringContaining('no OG source') }),
+  ])
   for (const flags of [[], ['--profile'], ['--skip-build'], ['--skip-build', '--profile']]) {
     const check = await run(dir, 'check', flags)
     expect(check.code).toBe(0)
@@ -148,7 +150,12 @@ test('malformed config and unexpected caught filesystem failures produce useful 
     const result = await run(dir, command)
     expect(result.code).toBe(1)
     expect(result.result.errors).toEqual([
-      expect.objectContaining({ name: 'BuildError', file: 'src/site.json', message: expect.any(String) }),
+      expect.objectContaining({
+        code: 'BUILD_ERROR',
+        name: 'BuildError',
+        file: 'src/site.json',
+        message: expect.any(String),
+      }),
     ])
   }
   const unexpected = await fixture()
@@ -259,7 +266,9 @@ test('skip-build catches unexpected checker errors without leaking a stack', asy
   await writeFile(join(dir, 'vercel.json'), 'null')
   const result = await run(dir, 'check', ['--skip-build', '--profile'])
   expect(result.code).toBe(1)
-  expect(result.result.errors).toEqual([expect.objectContaining({ name: 'TypeError', message: expect.any(String) })])
+  expect(result.result.errors).toEqual([
+    expect.objectContaining({ code: 'UNEXPECTED_ERROR', name: 'TypeError', message: expect.any(String) }),
+  ])
   expect(result.stdout).not.toContain('"stack"')
 })
 
