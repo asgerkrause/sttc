@@ -5,7 +5,7 @@ import type { BuildContext } from './build-context'
 import { checkPageEdit } from './check'
 import { prepareComponents } from './components'
 import { createComposer, type ComposeInstance } from './compose'
-import { llmsHeading, routeSchemaExtras, type RouteRecord } from './discovery'
+import { llmsHeading, routeMarkdown, routeSchemaExtras, type RouteRecord } from './discovery'
 import { bundleProjectCss } from './extract-css'
 import { writeAppJs, type ScriptBlock } from './extract-js'
 import type { ImageMeta } from './images'
@@ -47,7 +47,7 @@ export function pageMarkup(source: string) {
   if (!source.slice(end).includes('<')) return digest(tags)
 }
 
-export function identity(markup: string, { renderedHtml: _html, ...record }: RouteRecord) {
+export function identity(markup: string, { renderedHtml: _html, renderedBody: _body, ...record }: RouteRecord) {
   return digest([markup, record])
 }
 
@@ -193,7 +193,7 @@ export async function stageText(
 
   const route = routeMarkdownPathFromSlug(slug)
   const alias = publicMarkdownPathFromSlug(slug)
-  const markdown = htmlToMarkdown(record.renderedHtml ?? '') + '\n'
+  const markdown = routeMarkdown(record) + '\n'
   const full = read('llms-full.txt').toString()
   const header = llmsHeading(site, record) + '\n'
   const section = header + read(route).toString()

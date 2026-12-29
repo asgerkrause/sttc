@@ -789,7 +789,10 @@ export function createComposer(
     return currentRoute.run(route.slug, () => composeRoute(raw, route))
   }
 
-  async function composeRoute(raw: string, route: RouteComposeInput) {
+  async function composeRoute(
+    raw: string,
+    route: RouteComposeInput,
+  ): Promise<{ html: string; unlisted: boolean; renderedBody?: string }> {
     const { slug, fileHint, headLinks = [], data = {} } = route
     const routedRaw = Object.keys(data).length
       ? renderTemplate(raw, data, {
@@ -821,7 +824,11 @@ export function createComposer(
     const composedBody = ensureHeadingIds(await composeAuthored(body, fileHint), fileHint).trimStart()
     const headExtras = [seoHead, ...headLinks].filter(Boolean)
     const extraHead = headExtras.length ? `\n${headExtras.join('\n')}` : ''
-    return { html: `<head>\n${seoMarkup}${extraHead}\n</head>\n${composedBody}`, unlisted }
+    return {
+      html: `<head>\n${seoMarkup}${extraHead}\n</head>\n${composedBody}`,
+      unlisted,
+      renderedBody: extraHead ? undefined : composedBody,
+    }
   }
 
   async function prepareRouteSource(raw: string, route: RouteComposeInput) {
