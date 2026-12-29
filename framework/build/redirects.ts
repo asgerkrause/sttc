@@ -14,21 +14,28 @@ function literal(path: unknown): path is string {
 function errorLine(raw: string, published: boolean, key: string, index?: number) {
   let depth = 0
   let inRules = published
+  const itemDepth = published ? 1 : 2
   let item = 0
+  let offset = 0
   for (const token of raw.matchAll(/("(?:[^"\\]|\\.)*")(\s*:)?|[{}[\],]|[^\s:,{}[\]"]+/g)) {
     const value = token[0]
-    if (!inRules && depth === 1 && token[2] && JSON.parse(token[1]) === key) {
-      if (index === undefined) return lineOf(raw, token.index)
-      inRules = true
-      depth = 0
-      continue
+    // JSON.parse keeps the last occurrence of a repeated key.
+    if (!published && depth === 1 && token[2] && JSON.parse(token[1]) === key) {
+      offset = token.index
+      inRules = index !== undefined
+      item = 0
     }
-    if (inRules && depth === 1 && value === ',') item++
-    else if (inRules && depth === 1 && item === index) return lineOf(raw, token.index)
+    if (inRules && depth === itemDepth) {
+      if (value === ',') item++
+      else if (item === index) {
+        offset = token.index
+        inRules = false
+      }
+    }
     if (value === '[' || value === '{') depth++
     if (value === ']' || value === '}') depth--
   }
-  return 1
+  return lineOf(raw, offset)
 }
 
 function decode(raw: string, published: boolean, routes?: Routes) {
@@ -66,6 +73,9 @@ function decode(raw: string, published: boolean, routes?: Routes) {
     served.add(path + 'index/')
     if (!route.unlisted && route.slug !== '404') targets.add(path)
   }
+
+  // findDistFile tries /docs/index.html before /docs/index/index.html.
+  for (const route of routes ?? []) targets.delete(publicPathFromSlug(route.slug) + 'index/')
 
   const sources = new Set<string>()
   const rules: Redirect[] = []
@@ -107,8 +117,10 @@ function decode(raw: string, published: boolean, routes?: Routes) {
 
   for (const [index, { destination }] of rules.entries()) {
     if (sources.has(destination)) fail('Redirect chain or loop', 'Point directly to the final page.', index)
+    if (destination === '/__snz/events/')
+      fail('Reserved event stream', 'Choose a page outside the dev event endpoint.', index)
     if (destination === '/404/' || (routes && !targets.has(destination)))
-      fail('Missing or nonpublic destination', 'Choose the canonical path of a published, listed page.', index)
+      fail('Missing or nonpublic destination', 'Choose a listed page clear of other pages’ index aliases.', index)
   }
   return rules
 }

@@ -1,6 +1,9 @@
 import { expect, test } from 'bun:test'
+import { join } from 'path'
+import { findDistFile, requestPath } from '../build/dist-file'
 import { BuildError } from '../build/errors'
 import { matchRedirect, parseRedirects, readPublishedRedirects } from '../build/redirects'
+import { withSite } from './site'
 
 const routes = [
   { slug: 'index' },
@@ -167,4 +170,66 @@ test('rejects the whole published table on tampering', () => {
     expect(() => readPublishedRedirects(JSON.stringify([published, bad]))).toThrow(BuildError)
   for (const raw of ['{', '{}', 'null']) expect(() => readPublishedRedirects(raw)).toThrow(BuildError)
   expect(() => readPublishedRedirects(JSON.stringify([published]), [])).toThrow(BuildError)
+})
+
+test('a parent index file shadows a listed nested destination', async () => {
+  const destination = '/docs/index/'
+  const nested = { slug: 'docs/index' }
+  const raw = config({ ...move, destination })
+  const table = JSON.stringify([{ ...published, destination }])
+  await withSite(
+    {
+      'src/pages/docs.html': '<head><SEO unlisted /></head><h1>Parent</h1>',
+      'src/pages/docs/index/index.html': '<h1>Nested</h1>',
+    },
+    async (site) => {
+      await site.build()
+      const path = requestPath(new Request('https://fixture.test' + destination))
+      const found = await findDistFile(join(site.dir, 'dist'), path)
+      expect(found?.path).toBe('/docs/index.html')
+      expect(await site.dist('docs/index/index.html')).toContain('Nested')
+    },
+  )
+  expect(parseRedirects(raw, [nested])).toEqual(readPublishedRedirects(table, [nested]))
+  for (const unlisted of [true, false]) {
+    const parent = { slug: 'docs', unlisted }
+    for (const inventory of [
+      [parent, nested],
+      [nested, parent],
+    ]) {
+      expect(() => parseRedirects(raw, inventory)).toThrow(BuildError)
+      expect(() => readPublishedRedirects(table, inventory)).toThrow(BuildError)
+    }
+  }
+})
+
+test('the dev event stream cannot be a page destination', () => {
+  const destination = '/__snz/events/'
+  const inventory = [{ slug: '__snz/events' }]
+  const table = JSON.stringify([{ ...published, destination }])
+  expect(() => parseRedirects(config({ ...move, destination }), inventory)).toThrow(BuildError)
+  expect(() => readPublishedRedirects(table, inventory)).toThrow(BuildError)
+  expect(() => readPublishedRedirects(table)).toThrow(BuildError)
+})
+
+test('diagnostics follow the last top-level value of repeated JSON keys', () => {
+  const raw = `{
+    "trailingSlash": true,
+    "redirects": [
+      ${JSON.stringify(move)}],
+    "redirects": [
+      ${JSON.stringify({ ...move, destination: '/missing/' })}],
+    "nested": {"redirects": [], "trailingSlash": true}
+  }`
+  expect.assertions(2)
+  for (const { line, text } of [
+    { line: 6, text: raw },
+    { line: 8, text: raw.replace('\n  }', ',\n    "trailingSlash": false\n  }') },
+  ]) {
+    try {
+      parseRedirects(text, routes)
+    } catch (error) {
+      expect(error).toMatchObject({ file: 'vercel.json', line })
+    }
+  }
 })
