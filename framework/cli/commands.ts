@@ -1,5 +1,5 @@
 import { version } from '../../package.json'
-import { jsonVersion } from '../build/errors'
+import { jsonVersion, repairSafety } from '../build/errors'
 
 export const migrationGuidance =
   'Run from a trusted directory outside the source. Bun can load preloads before STTC starts.'
@@ -130,7 +130,8 @@ const definitions: Command[] = [
     options: [...checkFlags, '--fix', '--dry-run'],
     files:
       checkFiles +
-      ' check --fix repairs one component call and rechecks. check --fix --dry-run preserves source and dist. Both run trusted loaders.',
+      ' check --fix repairs one component call and rechecks. check --fix --dry-run preserves source and dist. Both run trusted loaders. ' +
+      repairSafety,
     example: 'check --json --launch',
     json: 'check',
   },
@@ -198,6 +199,7 @@ export const guide = `Usage: sttc <command> [options]
   sttc check  [${checkFlags.join('] [')}]
   sttc check --fix [--dry-run]  Repair one component call and recheck. Preview preserves source and dist.
     Runs trusted project loaders. Cannot combine with --skip-build.
+    ${repairSafety}
   sttc doctor [${checkFlags.join('] [')}]
 
 Pass --force to new only to replace existing source files.

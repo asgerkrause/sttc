@@ -5,6 +5,7 @@ import {
   copyFile,
   link,
   lstat,
+  mkdir,
   mkdtemp,
   open,
   readFile,
@@ -36,6 +37,7 @@ afterAll(() => rm(install, { recursive: true, force: true }))
 
 const file = 'src/pages/index.html'
 const call = "<Section id='PRIVATE' />"
+const inspection = /inspect .*unexpected links.*before any build or check/i
 
 async function starter() {
   const cwd = await mkdtemp(join(install, 'site-'))
@@ -154,7 +156,13 @@ test('packed preview and repair preserve starter bytes, report coordinates and r
 test('an applied repair stays visible on launch failure and the next check recovers', async () => {
   const { cwd, page } = await starter()
   await Bun.write(page, call)
-  expect(report(cwd, 1, 'check', '--fix', '--launch')).toMatchObject({ dryRun: false, fixes: [{ file }, { file }] })
+  const result = report(cwd, 1, 'check', '--fix', '--launch')
+  expect(result).toMatchObject({
+    dryRun: false,
+    fixes: [{ file }, { file }],
+    errors: [{ hint: expect.stringMatching(inspection) }],
+  })
+  expect(JSON.stringify(result)).not.toMatch(/sttc (?:build|check)/)
   expect(await readFile(page, 'utf8')).toBe('<Section id="PRIVATE" />')
   expect(report(cwd, 0, 'check', '--fix')).toMatchObject({ fixes: [] })
 })
@@ -285,6 +293,13 @@ async function loader(cwd: string, source: string) {
 
 const catalog = '.snz/components-catalog.md'
 
+function expectSafeRefusal(result: unknown) {
+  expect(result).toMatchObject({
+    errors: [{ message: expect.stringMatching(/unsafe|changed/i), hint: expect.stringMatching(inspection) }],
+  })
+  expect(JSON.stringify(result)).not.toMatch(/sttc (?:build|check)/)
+}
+
 function stagePaths(dryRun: boolean) {
   const prefix = dryRun ? '.sttc-preview-' : 'dist.__next-'
   return `const stage = fs.readdirSync('.').find(name => name.startsWith('${prefix}'))
@@ -294,6 +309,41 @@ function stagePaths(dryRun: boolean) {
 
 for (const dryRun of [true, false]) {
   const mode = dryRun ? 'preview' : 'apply'
+  const args = ['check', '--fix', ...(dryRun ? ['--dry-run'] : [])]
+  test(`packed ${mode} requires inspection before recovery from a linked image sidecar`, async () => {
+    const { cwd, page } = await starter()
+    const before = await readFile(page)
+    const sidecar = join(cwd, 'node_modules/.cache/sttc/og.json')
+    await mkdir(join(cwd, 'node_modules/.cache/sttc'), { recursive: true })
+    await symlink('../../../' + file, sidecar)
+    const result = report(cwd, 1, ...args)
+    expectSafeRefusal(result)
+    expect(result).toMatchObject({ dryRun, fixes: [] })
+    const text = run(cwd, ...args)
+    expect(text.code).toBe(1)
+    expect(text.stderr).toMatch(inspection)
+    expect(text.stderr).toContain('node_modules/.cache/sttc/')
+    expect(text.stderr).not.toContain(cwd)
+    expect(text.stderr).not.toMatch(/sttc (?:build|check)/)
+    expect(await readFile(page)).toEqual(before)
+    expect((await lstat(sidecar)).isSymbolicLink()).toBe(true)
+    await unlink(sidecar)
+    expect(report(cwd, 0, ...args)).toMatchObject({ fixes: [] })
+    expect(await readFile(page)).toEqual(before)
+  })
+
+  test(`packed ${mode} redacts warning details without directing users to another build`, async () => {
+    const { cwd } = await starter()
+    await unlink(join(cwd, 'src/images/og.png'))
+    const result = report(cwd, 0, ...args)
+    expect(result).toMatchObject({ warnings: [{ code: 'WARNING', message: expect.stringMatching(inspection) }] })
+    const text = run(cwd, ...args)
+    expect(text.code).toBe(0)
+    expect(text.stderr).toMatch(inspection)
+    expect(text.stderr + JSON.stringify(result)).not.toContain(cwd)
+    expect(text.stderr + JSON.stringify(result)).not.toMatch(/sttc (?:build|check)/)
+  })
+
   for (const target of [file, 'dist/index.html']) {
     for (const destination of ['output', 'cache', 'catalog']) {
       test(`packed ${mode} refuses a loader link to ${target} inside ${destination}`, async () => {
@@ -323,6 +373,7 @@ for (const dryRun of [true, false]) {
           }`,
         )
         const result = report(cwd, 1, 'check', '--fix', dryRun ? '--dry-run' : '--launch')
+        expectSafeRefusal(result)
         const linked = await readFile(join(cwd, 'linked'), 'utf8')
         expect((await lstat(join(cwd, linked))).ino).toBe((await stat(join(cwd, target))).ino)
         expect(await readFile(page, 'utf8')).toBe(expected)
@@ -332,6 +383,13 @@ for (const dryRun of [true, false]) {
           dryRun,
           fixes: dryRun ? [] : [{ file }, { file }, { file }, { file }],
         })
+        if (destination === 'cache' && target === file) {
+          await loader(cwd, 'export default ()=>({})')
+          await unlink(join(cwd, linked))
+          expect(report(cwd, 0, 'check', '--fix', '--dry-run')).toMatchObject({ fixes: [] })
+          expect(await readFile(page, 'utf8')).toBe(expected)
+          expect(await readFile(published, 'utf8')).toBe('published')
+        }
       })
     }
   }

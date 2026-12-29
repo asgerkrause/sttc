@@ -69,6 +69,16 @@ export class BuildError extends Error {
   }
 }
 
+// Repair can report the failure category without forwarding paths or loader messages.
+export class UnsafeBuildPath extends BuildError {
+  constructor(message = 'Unsafe or changed repair input.', ctx?: BuildErrorContext) {
+    super(message, ctx)
+  }
+}
+
+export const repairSafety =
+  'Inspect source, dist/, .snz/, node_modules/.cache/sttc/ and staging directories for unexpected links before any build or check.'
+
 export function lineOf(source: string, index: number) {
   let line = 1
   for (let i = 0; i < index && i < source.length; i++) if (source[i] === '\n') line++

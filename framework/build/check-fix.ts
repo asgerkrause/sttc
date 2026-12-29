@@ -12,7 +12,7 @@ import {
 } from 'fs'
 import { createBuildContext } from './build-context'
 import { checkBuildPaths } from './performance-audit'
-import { BuildError, diagnostic, jsonResult, lineOf } from './errors'
+import { BuildError, UnsafeBuildPath, diagnostic, jsonResult, lineOf, repairSafety } from './errors'
 import { htmlTokens, matchesMalformedCall, readAttrs, validComponentAttrs, type HtmlToken } from './tags'
 
 // Prove the context from literal markup alone. Even a preceding sibling component
@@ -89,20 +89,21 @@ export function planComponentQuotes(error: unknown, source: string, components?:
 type Plan = NonNullable<ReturnType<typeof planComponentQuotes>>
 export type QuoteFix = { file: string } & Plan['edits'][number]
 
-class UnsafeInput extends BuildError {
-  constructor() {
-    super('Unsafe or changed repair input.', {
-      hint: 'Check file links and permissions, stop concurrent edits and retry.',
-    })
+function checkRepairPaths() {
+  try {
+    checkBuildPaths()
+  } catch {
+    // The audit diagnostic can include a private path.
+    throw new UnsafeBuildPath()
   }
 }
 
 function snapshot(file: string) {
   const stat = lstatSync(file, { bigint: true })
-  if (!stat.isFile() || stat.nlink !== 1n || stat.mode & 0o7000n || !(stat.mode & 0o222n)) throw new UnsafeInput()
+  if (!stat.isFile() || stat.nlink !== 1n || stat.mode & 0o7000n || !(stat.mode & 0o222n)) throw new UnsafeBuildPath()
   const bytes = readFileSync(file)
   const source = bytes.toString('utf8')
-  if (!Buffer.from(source).equals(bytes)) throw new UnsafeInput()
+  if (!Buffer.from(source).equals(bytes)) throw new UnsafeBuildPath()
   return { source, stat }
 }
 
@@ -110,11 +111,11 @@ function componentFiles() {
   const names = new Set<string>()
   const dir = lstatSync('src/components', { throwIfNoEntry: false })
   if (!dir) return names
-  if (!dir.isDirectory()) throw new UnsafeInput()
+  if (!dir.isDirectory()) throw new UnsafeBuildPath()
   for (const name of readdirSync('src/components')) {
     if (!name.endsWith('.html')) continue
     const stat = lstatSync('src/components/' + name)
-    if (!stat.isFile() || stat.nlink !== 1) throw new UnsafeInput()
+    if (!stat.isFile() || stat.nlink !== 1) throw new UnsafeBuildPath()
     names.add(name)
   }
   return names
@@ -122,17 +123,17 @@ function componentFiles() {
 
 // Capture before waiting for the build lock or normalizing route paths.
 function inputs() {
-  checkBuildPaths()
+  checkRepairPaths()
   const pages = new Map<string, ReturnType<typeof snapshot>>()
   function visit(dir: string, authored: boolean) {
     if (!lstatSync(dir, { throwIfNoEntry: false })) return
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
-      if (/[\\\p{Cc}]/u.test(entry.name)) throw new UnsafeInput()
+      if (/[\\\p{Cc}]/u.test(entry.name)) throw new UnsafeBuildPath()
       const path = dir + '/' + entry.name
       if (entry.isDirectory()) visit(path, authored)
       else if (authored) {
         if (entry.name.endsWith('.html')) pages.set(path, snapshot(path))
-      } else if (!entry.isFile() || lstatSync(path).nlink !== 1) throw new UnsafeInput()
+      } else if (!entry.isFile() || lstatSync(path).nlink !== 1) throw new UnsafeBuildPath()
     }
   }
   visit('src/pages', true)
@@ -152,9 +153,9 @@ function repair(error: unknown, before: ReturnType<typeof inputs>, dryRun: boole
   if (!plan) throw error
   const fixes = plan.edits.map((edit) => ({ file, ...edit }))
   function unchanged() {
-    checkBuildPaths()
+    checkRepairPaths()
     const names = componentFiles()
-    for (const name of before.components) if (!names.has(name)) throw new UnsafeInput()
+    for (const name of before.components) if (!names.has(name)) throw new UnsafeBuildPath()
     const current = snapshot(file)
     if (
       current.source !== source ||
@@ -163,13 +164,13 @@ function repair(error: unknown, before: ReturnType<typeof inputs>, dryRun: boole
       current.stat.ctimeNs !== stat.ctimeNs ||
       current.stat.mode !== stat.mode
     )
-      throw new UnsafeInput()
+      throw new UnsafeBuildPath()
   }
   unchanged()
   if (dryRun) return fixes
   const chars = source.split('')
   for (const { offset, replacement } of fixes) {
-    if (chars[offset] !== "'") throw new UnsafeInput()
+    if (chars[offset] !== "'") throw new UnsafeBuildPath()
     chars[offset] = replacement
   }
   const temp = file + '.' + crypto.randomUUID() + '.tmp'
@@ -195,7 +196,7 @@ export async function runCheckFix(json: boolean, dryRun: boolean) {
   const { buildForRepair } = await import('./index')
   const context = createBuildContext()
   const warnings: string[] = []
-  const logger = { log: () => {}, warn: () => warnings.push('Build warning. Run sttc check for details.') }
+  const logger = { log: () => {}, warn: () => warnings.push('Build warning. Details redacted. ' + repairSafety) }
   const build = () => buildForRepair({ context, logger }, { validate: inputs, dryRun })
   let fixes: QuoteFix[] = []
   let failure: BuildError | undefined
@@ -215,24 +216,30 @@ export async function runCheckFix(json: boolean, dryRun: boolean) {
   } catch (error) {
     // Parser messages and other build diagnostics can contain attribute values.
     const page = error instanceof BuildError && error.file?.startsWith('src/pages/') ? error : undefined
-    failure =
-      error instanceof UnsafeInput
-        ? error
-        : new BuildError(
-            fixes.length && dryRun
-              ? 'Component attributes need double quotes.'
-              : fixes.length
-                ? 'Check failed after repair.'
-                : 'Check failed. No safe repair available.',
-            {
-              file: page?.file,
-              line: page?.line,
-              hint:
-                fixes.length && dryRun
-                  ? 'Run sttc check --fix to apply.'
-                  : 'Run sttc check for details and correct the source manually.',
-            },
-          )
+    if (error instanceof UnsafeBuildPath) {
+      failure = new BuildError('Unsafe or changed project files.', {
+        hint:
+          'Stop other writers. ' +
+          repairSafety +
+          ' Verify permissions and disable any loader creating links. Unlink only confirmed cache or stage aliases. Keep their targets.',
+      })
+    } else {
+      const proposed = dryRun && fixes.length > 0
+      failure = new BuildError(
+        proposed
+          ? 'Component attributes need double quotes.'
+          : fixes.length
+            ? 'Check failed after repair.'
+            : 'Check failed. No safe repair available.',
+        {
+          file: page?.file,
+          line: page?.line,
+          hint: proposed
+            ? 'Review the proposed edits and verify project paths. Omit --dry-run to apply.'
+            : 'Review the source manually. ' + repairSafety,
+        },
+      )
+    }
     process.exitCode = 1
   }
   const send = process.send ?? console.log

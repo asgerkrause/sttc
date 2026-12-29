@@ -72,7 +72,7 @@ import {
   type ContentRoute,
 } from './content'
 import { writeFeeds } from './feeds'
-import { diagnostic, printJsonResult, BuildError, type BuildErrorFrame } from './errors'
+import { diagnostic, printJsonResult, BuildError, UnsafeBuildPath, type BuildErrorFrame } from './errors'
 import { copyAssetsTo, copyTree } from './assets'
 import { autoGenerateIndexes } from './generated-routes'
 import { extractTemplateData } from './template-data'
@@ -323,7 +323,7 @@ export type BuildOptions = BuildContextOptions & {
 }
 
 function unsafeLock(): never {
-  throw new BuildError('Unsafe or changed build lock.', {
+  throw new UnsafeBuildPath('Unsafe or changed build lock.', {
     file: '.snz/build.lock',
     hint: 'Check the state directory and lock contents before retrying.',
   })
@@ -445,7 +445,7 @@ function repairStage(context: BuildContext, dryRun: boolean) {
   }
   const published = publishedId()
   function changed(): never {
-    throw new BuildError('Repair output or image cache changed during the build.')
+    throw new UnsafeBuildPath('Repair output or image cache changed during the build.')
   }
   function checkRoots() {
     for (const [path, id] of roots) if (directoryId(path) !== id) changed()

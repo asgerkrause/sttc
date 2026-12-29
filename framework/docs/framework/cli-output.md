@@ -20,20 +20,19 @@ Machine errors include a stable `code`. Use `INVALID_ARGUMENT` for rejected CLI 
 
 ## Preview and repair component quotes
 
-Run these commands from a trusted site with no other writers.
-
-```sh
-sttc check --fix --dry-run --json
-sttc check --fix --json
-```
+Use a trusted site with no other writers. Verify project paths first, including the
+[state and cache directories](#recover-after-a-refusal-or-interruption).
+Preview with `sttc check --fix --dry-run --json`. If preview proposes edits, review
+each one and verify that the files and paths are unchanged before applying with
+`sttc check --fix --json`.
 
 Preview runs a fresh check against temporary output. It leaves source and existing `dist/` alone.
 A proposed edit means the page still fails, so preview exits 1. Apply checks the current source
 again, replaces only the proposed single quote delimiters with double quotes, then runs a fresh
-check. Each invocation plans independently. Inspect changes between invocations before applying.
+check. Each invocation plans independently.
 A successful check publishes `dist/` unless previewing. Failure leaves published output alone.
 If another error remains, apply exits 1 and reports the edits already made. It stops after one call.
-Run ordinary `sttc check` for full diagnostics, which may contain source values.
+Repair redacts diagnostic details, including warnings, because they can contain source values.
 
 Version 1 `check` results in repair mode add `dryRun` and `fixes`. Each entry identifies one
 delimiter in the original file. Lines and columns start at 1. Offsets start at 0. Columns and
@@ -51,7 +50,7 @@ nonregular or multiply linked page files, invalid UTF-8 and unsafe modes. It che
 bytes and file identity again before replacing the page by rename in its own directory.
 This preserves BOM, line endings and permission bits. Replacement creates a new inode and may
 drop extended metadata. Interruption can leave a temporary file or directory,
-or an applied edit without a final report. Inspect the source and rerun the check.
+or an applied edit without a final report. Inspect the source for edits already made.
 
 The build lock coordinates STTC builds. Each repair build checks paths again after acquiring it.
 STTC checks the state and lock directories before removing a lock. Cleanup removes only the
@@ -68,10 +67,24 @@ build lock. It skips publication. Apply checks the previous `dist/` directory id
 
 Both modes check the stage and image cache before and after collection loaders run, including
 on each image pass. A changed entry stops the build and leaves the affected trees for inspection.
-Check for unexpected links or replacements in `.sttc-preview-*/`, `dist.__next-*/` and the image
-cache before retrying. Loaders run trusted project code and can have their own side effects.
+Loaders run trusted project code and can have their own side effects.
 Their stdout is suppressed. Repair cannot be combined with `--skip-build`.
 `--dry-run` requires `--fix`. Neither option applies to `doctor` or `build`.
+
+### Recover after a refusal or interruption
+
+**Stop before another build or check.** Ordinary checks rebuild by default. A linked cache
+file can redirect a write into an authored page or published output.
+
+1. Stop other writers. Disable any loader that changed these paths. Disabling it leaves existing links in place.
+2. Inspect `src/`, `content/`, `dist/`, `.snz/`, `node_modules/.cache/sttc/`, `.sttc-preview-*/`
+   and `dist.__next-*/` for unexpected symlinks, hard links and replacements. Check parent directories,
+   permissions and file identities without following links.
+3. Confirm which entry belongs to the generated cache or stage. Unlink only that entry,
+   preserving its target. Never truncate a linked file or delete an unverified directory.
+   If ownership is uncertain, leave the files in place and resolve it with the project owner.
+4. Verify source and published bytes against a trusted copy. Only after the paths are safe,
+   preview again and review any remaining edits.
 
 ## Route owners and file impact
 
@@ -81,7 +94,7 @@ Use [inspection](./dependencies.md) only in a trusted project. Both commands run
 - `sttc inspect /work/ --json` limits `routes` to one owner and includes its file's `impact` unless generated.
 - `sttc impact src/shell.html --json` returns `impact` with the queried `file` and [lookup fields](./dependencies.md#read-the-result). Its `routes` lists owners of direct and potential consumers. Check `shell` and `global` separately even when `routes` is empty.
 
-Version 1 successes include `effects` for the file or the whole site, site-wide `uncertainImages` and a `next` instruction. Loader stdout is suppressed. Run `sttc build` for detailed warnings. On any failure discard previous evidence. A caught error exits 1 and omits the report. Build diagnostics may contain local paths.
+Version 1 successes include `effects` for the file or the whole site, site-wide `uncertainImages` and a `next` instruction. Loader stdout is suppressed. On any failure discard previous evidence. A caught error exits 1 and omits the report. Build diagnostics may contain local paths.
 
 ## Astro migration
 
@@ -116,6 +129,8 @@ Read `performance.routes` for local file bytes and `performance.comparison` for 
 A limit violation exits 1 with diagnostics and measurements. See [performance budgets](./performance-audit.md).
 
 ## Build and check results
+
+After a refusal or interruption, [verify project paths](#recover-after-a-refusal-or-interruption) before any build or check.
 
 `sttc build --json` and `sttc check --json` write exactly one JSON object and a newline to stdout on successful completion or caught failure. Human output remains the default. No global console methods are replaced.
 

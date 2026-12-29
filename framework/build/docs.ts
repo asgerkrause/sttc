@@ -4,7 +4,7 @@ import { closeSync, constants, lstatSync, openSync, readFileSync, renameSync, un
 import { mkdir } from 'fs/promises'
 import { join } from 'path'
 import type { ComponentSchema, SchemaAttr } from './compose'
-import { BuildError } from './errors'
+import { UnsafeBuildPath } from './errors'
 
 export async function writeComponentsReadme(
   root: string,
@@ -130,7 +130,7 @@ export async function writeComponentsReadme(
     const dir = lstatSync(docsDir)
     const file = dir.isDirectory() && lstatSync(path, { throwIfNoEntry: false })
     if (file === false || (file && (!file.isFile() || file.nlink !== 1))) {
-      throw new BuildError('Unsafe component catalog.', {
+      throw new UnsafeBuildPath('Unsafe component catalog.', {
         file: '.snz/components-catalog.md',
         hint: 'Check that .snz is a directory and the catalog is a regular file without links.',
       })
