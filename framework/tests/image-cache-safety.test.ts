@@ -125,9 +125,11 @@ test('a linked parent with no cache beneath it stays empty', async () => {
 
 test('custom staging reuses valid sidecars and refuses a linked warm hit', async () => {
   await withSite({ 'src/images/hero.png': pixel, 'src/images/og.png': pixel }, async (site) => {
+    // A system temporary directory can itself be a link above the project.
+    await symlink('.', join(site.dir, 'tmp'), 'dir')
     const src = join(site.dir, 'src/images')
-    const output = join(site.dir, '.preview/output/assets')
-    const root = join(site.dir, '.preview/cache')
+    const output = join(site.dir, 'tmp/.preview/output/assets')
+    const root = join(site.dir, 'tmp/.preview/cache')
     const images = join(output, 'images')
     const sidecars = join(root, 'images')
     const logger = { log() {}, warn() {} }
@@ -151,6 +153,9 @@ test('custom staging reuses valid sidecars and refuses a linked warm hit', async
       await expect(stage()).rejects.toThrow('Unsafe image cache')
       await unlink(alias)
     }
+    await rename(root, root + '-old')
+    await symlink(root + '-old', root, 'dir')
+    await expect(stage()).rejects.toThrow('Unsafe image cache')
   })
 })
 

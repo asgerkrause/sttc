@@ -238,26 +238,28 @@ function unsafeCache(path: string): never {
   })
 }
 
-// Check parents first, even on a cold build where the last directory may be missing.
-function cacheDirectory(dir: string): boolean {
+// Check from the common project or staging directory down, even when the cache is missing.
+// Ancestors above it (such as a system temp directory) can themselves be links.
+function cacheDirectory(dir: string, distDir: string): boolean {
   const parent = dirname(dir)
-  if (parent !== dir && parent !== process.cwd() && !cacheDirectory(parent)) return false
+  const shared = dir === distDir || distDir.startsWith(dir + sep)
+  if (!shared && parent !== dir && !cacheDirectory(parent, distDir)) return false
   const entry = lstatSync(dir, { throwIfNoEntry: false })
   if (!entry) return false
   if (!entry.isDirectory()) unsafeCache(dir)
   return true
 }
 
-function checkSidecar(path: string) {
-  if (!cacheDirectory(dirname(path))) return false
+function checkSidecar(path: string, distDir: string) {
+  if (!cacheDirectory(dirname(path), distDir)) return false
   const entry = lstatSync(path, { throwIfNoEntry: false })
   if (!entry) return false
   if (!entry.isFile() || entry.nlink !== 1) unsafeCache(path)
   return true
 }
 
-async function readSidecar(path: string): Promise<EncodeSidecar | null> {
-  if (!checkSidecar(path)) return null
+async function readSidecar(path: string, distDir: string): Promise<EncodeSidecar | null> {
+  if (!checkSidecar(path, distDir)) return null
   try {
     return JSON.parse(await readFile(path, 'utf8')) as EncodeSidecar
   } catch {
@@ -294,14 +296,14 @@ function imageName(file: string) {
   return basename(file, extname(file))
 }
 
-function writeSidecar(sidecar: string, data: EncodeSidecar) {
+function writeSidecar(sidecar: string, distDir: string, data: EncodeSidecar) {
   const dir = dirname(sidecar)
-  if (!cacheDirectory(dir)) mkdirSync(dir, { recursive: true })
+  if (!cacheDirectory(dir, distDir)) mkdirSync(dir, { recursive: true })
   // Replace the directory entry without ever opening the destination for truncation.
   const temp = join(dir, `.${crypto.randomUUID()}.tmp`)
   writeFileSync(temp, JSON.stringify(data), { flag: 'wx' })
   try {
-    checkSidecar(sidecar)
+    checkSidecar(sidecar, distDir)
     renameSync(temp, sidecar)
   } catch (error) {
     unlinkSync(temp)
@@ -323,18 +325,19 @@ export async function pruneStaleImages(distDir: string, cacheDir: string, curren
   const keep = new Set<string>()
   for (const name of names) {
     keep.add(`${name}.webp`)
-    for (const variant of (await readSidecar(sidecarPath(cacheDir, name)))?.variants ?? []) keep.add(variant.file)
+    for (const variant of (await readSidecar(sidecarPath(cacheDir, name), distDir))?.variants ?? [])
+      keep.add(variant.file)
   }
   const entries = await readdir(distDir, { withFileTypes: true }).catch(() => [])
   for (const entry of entries) {
     if (!entry.isFile() || !/\.webp$/i.test(entry.name) || keep.has(entry.name)) continue
     await unlink(join(distDir, entry.name))
   }
-  if (!cacheDirectory(cacheDir)) return
+  if (!cacheDirectory(cacheDir, distDir)) return
   for (const file of readdirSync(cacheDir)) {
     if (!file.endsWith('.json') || names.has(basename(file, '.json'))) continue
     const path = join(cacheDir, file)
-    if (checkSidecar(path)) unlinkSync(path)
+    if (checkSidecar(path, distDir)) unlinkSync(path)
   }
 }
 
@@ -466,7 +469,7 @@ export async function processImages(
 
     const files = [`${name}.webp`, ...responsiveSizes.map((edge) => variantFile(name, edge, masters))]
     const sidecar = sidecarPath(cacheDir, name)
-    let sidecarData = await readSidecar(sidecar)
+    let sidecarData = await readSidecar(sidecar, distDir)
     const fresh =
       sidecarData?.srcMtime === srcMtime &&
       sidecarData.srcHash === srcHash &&
@@ -516,7 +519,7 @@ export async function processImages(
       const transparent = bytes.toString('ascii', 12, 16) === 'VP8X' && (bytes[20] & 0x10) !== 0
       sidecarData.previewV2 = transparent ? null : await previewUrl(bytes)
     }
-    if (!fresh || needsPreview) writeSidecar(sidecar, sidecarData)
+    if (!fresh || needsPreview) writeSidecar(sidecar, distDir, sidecarData)
 
     meta[name] = {
       preview: preview ? (sidecarData.previewV2 ?? undefined) : undefined,
@@ -539,7 +542,7 @@ export async function processOgImage(
   assertImageApi()
   const sidecar = sidecarPath(cacheDir, 'og')
   if (!(await Bun.file(srcPath).exists())) {
-    checkSidecar(sidecar)
+    checkSidecar(sidecar, distDir)
     logger.warn(`images: no OG source at ${srcPath} — skipped`)
     return
   }
@@ -549,7 +552,7 @@ export async function processOgImage(
   const sourceBytes = await readFile(srcPath)
   const srcMtime = (await stat(srcPath)).mtimeMs
   const srcHash = sourceHash(sourceBytes)
-  const previous = await readSidecar(sidecar)
+  const previous = await readSidecar(sidecar, distDir)
   const fresh =
     previous?.srcMtime === srcMtime &&
     previous.srcHash === srcHash &&
@@ -561,6 +564,6 @@ export async function processOgImage(
   await new Bun.Image(sourceBytes).resize(1200, 630, FIT).webp({ quality: 82 }).write(webp)
   await new Bun.Image(sourceBytes).resize(1200, 630, FIT).png({ compressionLevel: 6 }).write(png)
   const outHash = await outputHash(distDir, ['og.webp', 'og.png'])
-  writeSidecar(sidecar, { srcMtime, srcHash, outHash, max: 1200, quality: 82 })
+  writeSidecar(sidecar, distDir, { srcMtime, srcHash, outHash, max: 1200, quality: 82 })
   logger.log('  image og → og.webp, og.png')
 }
