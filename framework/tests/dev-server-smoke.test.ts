@@ -676,7 +676,7 @@ describe.concurrent('dev server smoke', () => {
     await waitFor(async () => (await text(base + '/docs/')).body.includes('>Restored</h1>'))
     await writeFile(page, body.replace('Original', '/__snz/hmr'))
     await waitFor(async () => (await text(base + '/docs/')).response.status === 500)
-    expect(dev.output()).toContain('HMR client leaked')
+    await waitFor(async () => dev.output().includes('HMR client leaked'))
   }, 40_000)
 
   test('warm nested body saves match every clean output byte', async () => {
