@@ -6,6 +6,7 @@ import { readFileSync } from 'fs'
 import { readdir, readFile } from 'fs/promises'
 import { join } from 'path'
 import { BuildError, lineOf } from './errors'
+import type { DependencyCapture } from './dependencies'
 import { fmString, fmStringArray, normalizeSource, render as renderMarkdown, slugify } from './markdown'
 import { htmlTokens, isComponentOpen, readAttr } from './tags'
 import { exists, root } from './paths'
@@ -494,7 +495,7 @@ type ContentInput = {
 }
 
 /** `compose` renders the template; with `pages`, only tags whose page is listed there become links. */
-function compileFile(input: ContentInput, siteUrl?: string, markLinks?: boolean) {
+function compileFile(input: ContentInput, siteUrl?: string, markLinks?: boolean, dependencies?: DependencyCapture) {
   const { collection, template, sourceRel, raw, body, basename, draft } = input
   const data = input.load()
   const slug = routeSlugFor(collection.route, basename)
@@ -514,6 +515,7 @@ function compileFile(input: ContentInput, siteUrl?: string, markLinks?: boolean)
   const anchoredBody = !md && !literal
   const markdownLine = literal ? keyLine + 1 : keyLine
   const { html, markdown } = renderBody(body, markdownLine, sourceRel, anchoredBody, siteUrl, markLinks)
+  dependencies?.content(sourceRel, collection, html)
   const frontMatterTags = fmStringArray(data, 'tags')
   const tags = normalizeContentTags(frontMatterTags.length ? frontMatterTags : parseTags(fmString(data, 'tags')))
   const flat: Record<string, string> = {}
@@ -635,6 +637,7 @@ export async function compileContentFrom(
     srcDir?: string
     /** Site origin, so absolute URLs to the site's own images count as site images. */
     siteUrl?: string
+    dependencies?: DependencyCapture
     includeDrafts?: boolean
     markLinks?: boolean
   } = {},
@@ -652,7 +655,10 @@ export async function compileContentFrom(
     })
   }
 
-  const register = collectionIndex((data, file, raw) => normalizeContentTemplateValue(data, file, raw, options.siteUrl))
+  const register = collectionIndex(
+    (data, file, raw) => normalizeContentTemplateValue(data, file, raw, options.siteUrl),
+    options.dependencies?.reference,
+  )
   const inputs: ContentInput[] = []
   for (const collection of await loadContentCollections(projectRoot)) {
     const dir = join(projectRoot, collection.path)
@@ -661,6 +667,7 @@ export async function compileContentFrom(
     if (files.length === 0) continue
     const template = await loadTemplate(sourceRoot, collection.template)
     const loader = collection.loader ? await collectionLoader(sourceRoot, collection.name) : undefined
+    if (loader) options.dependencies?.loader(collection.name)
     for (const filename of files) {
       const { sourceRel, raw, data, body, basename, draft } = readContentFile(dir, collection, filename)
       if (loader && draft && !includeDrafts) continue
@@ -671,7 +678,7 @@ export async function compileContentFrom(
     }
   }
   for (const input of inputs) {
-    const file = compileFile(input, options.siteUrl, options.markLinks)
+    const file = compileFile(input, options.siteUrl, options.markLinks, options.dependencies)
     const { route } = file
     if (route.draft && !includeDrafts) continue
     const existing = seenSlugs.get(route.slug)

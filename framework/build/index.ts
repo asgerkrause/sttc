@@ -2,6 +2,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'fs'
 import { mkdir, readFile, rename, rm, stat, writeFile } from 'fs/promises'
 import { join } from 'path'
 import { createComposer, runtimeRequired, staticMarkup, staticNavigation } from './compose'
+import { DependencyCapture } from './dependencies'
 import { prepareComponents } from './components'
 import {
   bundleComponentCss,
@@ -399,6 +400,14 @@ export async function build(options: BuildOptions = {}): Promise<BuildResult> {
   return checkedBuild(options)
 }
 
+/** Internal inspection only. A failed check never returns dependency evidence. */
+export async function buildWithDependencies(options: BuildOptions = {}) {
+  const context = options.context ?? createBuildContext(options)
+  const capture = { current: new DependencyCapture(context.rootDir) }
+  const result = await checkedBuild({ ...options, context }, undefined, undefined, capture)
+  return { ...result, dependencies: capture.current.result() }
+}
+
 const superseded = Symbol('superseded dev build')
 
 type Edit = { source: string; snapshot: Snapshot }
@@ -406,6 +415,7 @@ async function checkedBuild(
   options: BuildOptions,
   current?: () => Promise<boolean>,
   edit?: Edit,
+  inspection?: { current: DependencyCapture },
 ): Promise<BuildResult> {
   const context = options.context ?? createBuildContext(options)
   const logger = options.logger ?? console
@@ -447,7 +457,7 @@ async function checkedBuild(
     } else {
       await seedBuildCache(context.distDir, stageDir, context.rootDir)
       const linkSources = new Map<string, BuildErrorFrame | null>()
-      result = await buildInto(stageContext, logger, linkSources, undefined, capture ? remember : undefined)
+      result = await buildInto(stageContext, logger, linkSources, undefined, capture ? remember : undefined, inspection)
 
       // A dev request can arrive during validation. Never serve a build that may still fail checks.
       t = performance.now()
@@ -507,8 +517,10 @@ async function buildInto(
   linkSources: Map<string, BuildErrorFrame | null>,
   encodePlan?: Record<string, ImageEncodeOptions>,
   capture?: (snapshot: Snapshot) => void,
+  inspection?: { current: DependencyCapture },
 ): Promise<BuildResult> {
   assertImageApi()
+  const dependencies = inspection?.current
 
   const t0 = performance.now()
   const timings: Record<string, number> = {}
@@ -524,7 +536,7 @@ async function buildInto(
     schemas,
     scripts: componentScripts,
     data: componentData,
-  } = await prepareComponents(context.componentsDir, context.rootDir)
+  } = await prepareComponents(context.componentsDir, context.rootDir, dependencies?.data)
   tick('components', t)
   let imageMeta: Record<string, ImageMeta> = {}
   const instancesByRoute = new Map<string, ComposeInstance[]>()
@@ -535,6 +547,7 @@ async function buildInto(
     schemas,
     () => imageMeta,
     (inst) => {
+      dependencies?.instance(inst)
       const route = inst.route ?? '__shell__'
       if (!instancesByRoute.has(route)) instancesByRoute.set(route, [])
       instancesByRoute.get(route)!.push(inst)
@@ -542,7 +555,7 @@ async function buildInto(
     },
     scriptComponentNames,
     componentData,
-    { siteFile: context.siteFile, linkSources },
+    { siteFile: context.siteFile, linkSources, onImage: dependencies?.image },
   )
   composer.resetSiteConfig()
 
@@ -552,7 +565,7 @@ async function buildInto(
   // Images first — fs.cp(recursive: true) on sibling dirs has been observed to race with
   // subsequent writes (variants get truncated). Encoding before any cp call avoids it.
   t = performance.now()
-  const writtenImages = await scanWrittenImages(context.srcDir, templates)
+  const writtenImages = await scanWrittenImages(context.srcDir, templates, dependencies)
   // Only composed routes tell which options an image renders with. When a tag sets its own, a first pass composes
   // them without writing assets, and a second one builds with the result.
   const planOnly =
@@ -567,6 +580,7 @@ async function buildInto(
   const assetsDist = join(context.distDir, 'assets')
   await mkdir(imagesDist, { recursive: true })
   await assertUniqueImageNames(...imageRoots)
+  dependencies?.images(imageRoots)
   // (Variant pruning intentionally removed — it raced with the cache check in processImages.
   // Stale variants are harmless: srcset only references widths the current sidecar reports.)
   if (planOnly) {
@@ -589,6 +603,7 @@ async function buildInto(
         sourceStylesFile(context.rootDir),
         sourceStylesDir(context.rootDir),
         join(context.distDir, 'assets', 'css'),
+        dependencies?.style,
       )
     : null
   tick('assets', t)
@@ -629,11 +644,13 @@ async function buildInto(
     const routeRaw = markLines(source, 'links')
     const { html: routeHtml, data: routeData } = await extractTemplateData(routeRaw, {
       file: route.sourceRel,
+      onData: dependencies?.data,
       projectRoot: context.rootDir,
     })
     const { body: withoutScripts, scripts } = extractRouteTopScripts(routeHtml, route.sourceRel)
     const { html: body, css } = extractRouteStyleBlocks(withoutScripts)
     const cssAsset = !planOnly && (await bundleRouteCss(route.slug, css, componentsCssDir))
+    if (cssAsset) dependencies?.routeStyles.add(route.sourceRel)
     await routeGraph.compose(staticOwners[index]!, body, {
       headLinks: cssAsset ? [routeCssLink(cssAsset)] : undefined,
       data: { site, ...routeData },
@@ -648,6 +665,7 @@ async function buildInto(
     srcDir: context.srcDir,
     siteUrl: site.url,
     markLinks: true,
+    dependencies,
   })
   const contentByslug = new Map<string, ContentRoute>()
   const contentStart = sourceRoutes.length
@@ -694,7 +712,8 @@ async function buildInto(
       await pruneStaleImages(imagesDist, join(imageCacheRoot, 'images'), right)
     }
     linkSources.clear()
-    const result = await buildInto(context, logger, linkSources, imageOptions, capture)
+    if (inspection) inspection.current = new DependencyCapture(context.rootDir)
+    const result = await buildInto(context, logger, linkSources, imageOptions, capture, inspection)
     result.timings['image-plan'] = Math.round(performance.now() - t0 - result.totalMs)
     return result
   }
@@ -718,6 +737,12 @@ async function buildInto(
   )
 
   const routeRecords = routeGraph.records()
+  dependencies?.posts(posts)
+  if (dependencies)
+    for (const { slug, internalLinks } of routeRecords) {
+      const owner = routeGraph.get(slug)
+      if (owner) dependencies.route(owner, internalLinks)
+    }
   await writeSitemap(context.distDir, site.url, routeRecords.filter(isPublicRoute))
   await writeRobots(context.distDir, site.url, site.robots?.groups)
   await writeFeeds(context.distDir, site, posts)

@@ -1,0 +1,195 @@
+import { expect, test } from 'bun:test'
+import { symlink, unlink } from 'fs/promises'
+import { join } from 'path'
+import { buildWithDependencies } from '../build/index'
+import { withSite } from './site'
+
+const badge = 'src/components/Badge.html'
+const page = 'src/pages/da/work/index.html'
+const capture = (rootDir: string) => buildWithDependencies({ rootDir, logger: { log: () => {}, warn: () => {} } })
+
+test('a dormant Badge remains a potential dependency until removed or activated', async () => {
+  await withSite(
+    {
+      [page]: '<Card />',
+      'src/components/Card.html': '<div>{#if show}<Badge />{/if}</div>',
+      [badge]: '<b>New</b>',
+    },
+    async (site) => {
+      const lookup = async () => (await capture(site.dir)).dependencies.lookup(badge)
+      expect(await lookup()).toMatchObject({ direct: [], potential: ['/da/work/'] })
+      expect(await site.dist('da/work/index.html')).not.toContain('<b>New</b>')
+      await site.write({ [page]: '<Card show />' })
+      await site.build()
+      const independent = await site.dist('da/work/index.html')
+      expect(await lookup()).toMatchObject({ direct: ['/da/work/'], potential: [] })
+      expect(await site.dist('da/work/index.html')).toEqual(independent)
+      expect(await site.dist('da/work/index.html')).toContain('<b>New</b>')
+      await site.write({ 'src/components/Card.html': '<div><!-- <Badge /> --></div>' })
+      expect(await lookup()).toMatchObject({ direct: [], potential: [], status: 'known' })
+    },
+  )
+})
+
+test('checked publication is byte identical with capture and keeps shell and shared inputs separate', async () => {
+  const data = '<script type="application/json" data-snz src="values.json"></script>'
+  const values = 'src/data/values.json'
+  const image = 'src/images/nested/hero.png'
+  await withSite(
+    {
+      [badge]: data + '<b>{{label}}</b>',
+      [values]: '{"label":"New"}',
+      'src/components/Header.html': '<header><Badge /></header>',
+      'src/components/Image.html': await Bun.file('templates/default/src/components/Image.html').text(),
+      [image]: Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=',
+        'base64',
+      ),
+      'src/styles.css': '@import "./styles/theme.css";',
+      'src/styles/theme.css': '@import "./colors.css";',
+      'src/styles/colors.css': 'body{color:red}',
+      [page]: data + '<h1>{{label}}</h1><Image src="hero" alt="" max="640" /><style>h1{color:blue}</style>',
+      'src/pages/index.html': '<Badge /><a href="/da/">Danish</a>',
+      'src/pages/da.html': '<h1>Danish</h1>',
+      'src/pages/other.html': '<img src="/assets/images/hero.webp" alt="">',
+      'src/pages/dynamic.html': '{#if hidden}<Image src="{{asset}}" alt="" />{/if}',
+      'src/pages/potential.html': '{#if hidden}<Image src="hero" alt="" />{/if}',
+      'src/pages/rooms.html': '<Badge />',
+    },
+    async (site) => {
+      const shell = 'src/shell.html'
+      await site.write({
+        [shell]: (await Bun.file(join(site.dir, shell)).text()).replace('<main>', '<Header /><main>'),
+      })
+      await site.build()
+      const tree = async () => {
+        const cwd = join(site.dir, 'dist')
+        const files = [...new Bun.Glob('**/*').scanSync({ cwd, onlyFiles: true, dot: true })].sort()
+        return Promise.all(files.map(async (file) => [file, await Bun.file(join(cwd, file)).bytes()]))
+      }
+      const before = await tree()
+      const {
+        dependencies: { lookup, uncertainImages },
+      } = await capture(site.dir)
+      expect(await tree()).toEqual(before)
+      expect(lookup(shell)).toMatchObject({ direct: [], shell: 'direct' })
+      expect(lookup('src/components/Header.html')).toMatchObject({ direct: [], shell: 'direct' })
+      expect(lookup(badge)).toMatchObject({ direct: ['/', '/rooms/'], shell: 'direct' })
+      expect(lookup(values)).toMatchObject({ direct: ['/', '/da/work/', '/rooms/'], shell: 'direct' })
+      expect(lookup(page)).toMatchObject({ style: 'route', direct: ['/da/work/'] })
+      expect(uncertainImages).toEqual(['/dynamic/'])
+      expect(lookup(image).effects).toContain('uncertain-images')
+      expect(lookup(image)).toMatchObject({ direct: ['/da/work/', '/other/'], potential: ['/potential/'] })
+      expect(lookup('src/pages/da.html')).toMatchObject({
+        direct: ['/da/'],
+        descendants: ['/da/work/'],
+        linkedFrom: ['/'],
+      })
+      for (const file of ['src/styles.css', 'src/styles/theme.css', 'src/styles/colors.css']) {
+        expect(lookup(file)).toMatchObject({ global: true, style: 'global', direct: [] })
+      }
+    },
+  )
+})
+
+test('post and generated templates include inactive branches, Markdown excludes code', async () => {
+  const post = 'content/posts/work.md'
+  const template = 'src/templates/post.html'
+  await withSite(
+    {
+      [post]:
+        '---\ntitle: Work\ndescription: Example\ndate: 2026-01-01\ntags: [Art]\n---\n\n<Badge />\n\n`<Sample />`\n\n```html\n<Sample />\n```',
+      [template]: '<article>{#if featured}<Sample />{/if}{{body}}</article>',
+      'src/templates/posts-index.html': '<div>{#if featured}<Sample />{/if}{{items}}</div>',
+      'src/templates/tags.html': '<div><Badge />{{items}}</div>',
+      'src/components/Sample.html': '<p>Sample</p>',
+      [badge]: '<b>New</b>',
+      'src/components/Section.html': '<div>{{slot}}</div>',
+    },
+    async (site) => {
+      const {
+        dependencies: { lookup, routes },
+      } = await capture(site.dir)
+      expect(routes).toContainEqual({ path: '/tags/art/', kind: 'generated', source: 'generated:tag:art' })
+      expect(lookup(post).direct).toEqual(['/insights/', '/insights/work/', '/tags/', '/tags/art/'])
+      expect(lookup(template).direct).toEqual(['/insights/work/'])
+      expect(lookup('src/templates/tags.html').direct).toEqual(['/tags/art/'])
+      expect(lookup(badge).direct).toEqual(['/insights/work/', '/tags/art/'])
+      expect(lookup('src/components/Sample.html')).toMatchObject({
+        direct: [],
+        potential: ['/insights/', '/insights/work/'],
+      })
+      await site.write({ [template]: '<article>{#if featured}{{body}}{/if}</article>' })
+      const next = await capture(site.dir)
+      expect(next.dependencies.lookup(badge)).toMatchObject({ direct: ['/tags/art/'], potential: ['/insights/work/'] })
+      expect(next.dependencies.lookup('src/components/Sample.html').potential).toEqual(['/insights/'])
+      expect(await site.dist('insights/work/index.html')).not.toContain('<b>New</b>')
+    },
+  )
+})
+
+test('loader references cross records without inheriting their templates', async () => {
+  const config = 'content/collections.json'
+  await withSite(
+    {
+      [config]: JSON.stringify(
+        ['cases', 'studios'].map((name) => ({
+          name,
+          path: 'content/' + name,
+          route: name + '/{slug}',
+          template: name + '.html',
+          loader: true,
+        })),
+      ),
+      'src/templates/cases.html': '<p>{{studio.title}}</p>{{body}}',
+      'src/templates/studios.html': '<h1>{{title}}</h1>{{body}}',
+      'src/collections/cases.ts': "export default ({reference})=>({studio:reference('studio','studios')})",
+      'src/collections/studios.ts': 'export default ()=>({})',
+      'content/cases/work.yaml': 'title: Work\nstudio: north',
+      'content/studios/north.json': '{"title":"North"}',
+    },
+    async (site) => {
+      const {
+        dependencies: { lookup },
+      } = await capture(site.dir)
+      for (const file of [config, 'content/studios/north.json', 'src/collections/studios.ts']) {
+        expect(lookup(file).direct).toEqual(['/cases/work/', '/studios/north/'])
+      }
+      expect(lookup('src/templates/studios.html').direct).toEqual(['/studios/north/'])
+      expect(lookup('src/pages/index.html').effects).toContain('opaque-loaders')
+      expect(await site.dist('cases/work/index.html')).toContain('<p>North</p>')
+    },
+  )
+})
+
+test('failed checks give no new evidence and unsafe or missing inputs require a full build', async () => {
+  await withSite({ [page]: '<Badge />', [badge]: '<b>New</b>' }, async (site) => {
+    const {
+      dependencies: { lookup },
+    } = await capture(site.dir)
+    await site.write({ [page]: '<a href="/missing/">Broken</a>' })
+    await expect(capture(site.dir)).rejects.toThrow()
+    expect(await site.dist('da/work/index.html')).toContain('<b>New</b>')
+    await site.write({ [page]: '<p>Recovered</p>', 'src/pages/new.html': '<p>New</p>' })
+    await symlink('pages', join(site.dir, 'src/alias'))
+    await unlink(join(site.dir, badge))
+    for (const [file, status] of Object.entries({
+      [badge]: 'deleted',
+      'src/alias/index.html': 'symlink',
+      'src/pages/new.html': 'new-or-unknown',
+      'src/app.ts': 'new-or-unknown',
+      'src/missing': 'missing',
+      '../escape': 'unsafe',
+      '/root': 'unsafe',
+      'src\\pages': 'unsafe',
+      'src/pages': 'unsafe',
+    })) {
+      expect(lookup(file).status).toBe(status)
+      expect(lookup(file).effects).toContain('full-build')
+    }
+    expect(lookup(badge).direct).toEqual(['/da/work/'])
+    const next = await capture(site.dir)
+    expect(next.dependencies.lookup(badge)).toMatchObject({ status: 'missing', direct: [] })
+    expect(next.dependencies.lookup('src/pages/new.html').direct).toEqual(['/new/'])
+  })
+})

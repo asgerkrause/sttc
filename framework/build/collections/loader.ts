@@ -95,7 +95,10 @@ type Entry = {
 }
 
 /** A fresh index for every build. Resolve forward references on demand and validate each target once. */
-export function collectionIndex(validate: (data: Record<string, unknown>, file: string, raw: string) => void) {
+export function collectionIndex(
+  validate: (data: Record<string, unknown>, file: string, raw: string) => void,
+  onReference?: (file: string, target: string) => void,
+) {
   const entries = new Map<string, Entry>()
   function resolve(entry: Entry): Record<string, unknown> {
     if (entry.result) return entry.result
@@ -118,6 +121,7 @@ export function collectionIndex(validate: (data: Record<string, unknown>, file: 
             typeof slug === 'string' && !collection.includes('/') ? entries.get(`${collection}/${slug}`) : undefined
           if (!target) return invalid(field, `Unknown reference to ${collection}: ${JSON.stringify(slug)}`)
           if (target.pending) return invalid(field, `Circular reference to ${target.file}`)
+          onReference?.(file, target.file)
           return resolve(target)
         },
         select(field, rows) {

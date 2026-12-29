@@ -1,3 +1,4 @@
+import type { DependencyCapture } from './dependencies'
 import { readFileSync } from 'fs'
 import { readdir, readFile } from 'fs/promises'
 import { join } from 'path'
@@ -55,30 +56,41 @@ async function readTemplates(srcDir: string) {
   const dir = join(srcDir, 'templates')
   const files = (await readdir(dir).catch(() => [])).filter((file) => file.endsWith('.html'))
   // The loader reports a template it cannot read; one that no collection uses may stay broken.
-  return Promise.all(files.map((file) => readFile(join(dir, file), 'utf8').catch(() => '')))
+  return Promise.all(
+    files.map(async (file) => ({
+      file: 'src/templates/' + file,
+      source: await readFile(join(dir, file), 'utf8').catch(() => undefined),
+    })),
+  )
 }
 
 export type WrittenImage = ImageEncodeOptions & { name: string }
 
 /** Every <Image src="name"> written out in the shell, routes, content templates, and components. */
-export async function scanWrittenImages(srcDir: string, components: Map<string, string>): Promise<WrittenImage[]> {
+export async function scanWrittenImages(
+  srcDir: string,
+  components: Map<string, string>,
+  dependencies?: DependencyCapture,
+): Promise<WrittenImage[]> {
   const written: WrittenImage[] = []
   const routes = await discoverSourceRoutes({ srcDir })
-  const html = [
-    await readFile(join(srcDir, 'shell.html'), 'utf8'),
-    ...routes.map((route) => readFileSync(route.sourcePath, 'utf8')),
-    ...(await readTemplates(srcDir)),
-    ...components.values(),
-  ]
-  const withImages = html.filter((source) => source.includes('<Image'))
-  for (const token of withImages.flatMap((source) => [...htmlTokens(source)])) {
-    if (token.kind !== 'open' || token.name !== 'Image') continue
-    const attrs = parseAttrs(token.attrs)
-    try {
-      written.push({ name: imageNameFromSrc(attrs.src ?? ''), ...imageEncodeOptionsFromAttrs(attrs) })
-    } catch {
-      // Forwarded and invalid values are not written out. Composition reports them where the tag renders.
+  function scan(file: string, source: string) {
+    dependencies?.known.add(file)
+    if (!dependencies && !source.includes('<Image')) return
+    for (const token of htmlTokens(source)) {
+      const attrs = token.kind === 'open' && token.name === 'Image' ? parseAttrs(token.attrs) : undefined
+      dependencies?.token(file, token, attrs)
+      if (!attrs) continue
+      try {
+        written.push({ name: imageNameFromSrc(attrs.src ?? ''), ...imageEncodeOptionsFromAttrs(attrs) })
+      } catch {
+        // Forwarded and invalid values are not written out. Composition reports them where the tag renders.
+      }
     }
   }
+  scan('src/shell.html', await readFile(join(srcDir, 'shell.html'), 'utf8'))
+  for (const route of routes) scan(route.sourceRel, readFileSync(route.sourcePath, 'utf8'))
+  for (const { file, source } of await readTemplates(srcDir)) if (source !== undefined) scan(file, source)
+  for (const [name, source] of components) scan('src/components/' + name + '.html', source)
   return written
 }

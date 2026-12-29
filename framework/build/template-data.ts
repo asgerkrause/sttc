@@ -123,6 +123,7 @@ export async function extractTemplateData(
   options: {
     file: string
     projectRoot: string
+    onData?: (file: string, path: string) => void
   },
 ): Promise<TemplateDataResult> {
   const blocks: Array<{ attrs: string; body: string; index: number }> = []
@@ -138,6 +139,7 @@ export async function extractTemplateData(
   for (const block of blocks) {
     const src = readAttr(block.attrs, 'src')
     const dataPath = src ? await safeDataPath(options.projectRoot, src) : undefined
+    if (dataPath) options.onData?.(options.file, dataPath)
     const raw = dataPath
       ? await readFile(dataPath, 'utf8').catch((err) => {
           throw new BuildError(`Could not read SNZ data file "${src}"`, {
