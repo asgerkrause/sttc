@@ -1,5 +1,6 @@
-import type { PostBody } from './compose'
+import type { PostBlock, PostBody } from './compose'
 import { decodeEntities, sliceHtmlText } from './html'
+import { normalizeSource } from './markdown'
 import { htmlTokens, readAttr, readAttrs, type HtmlToken } from './tags'
 
 const BLOCK_TAGS = new Set([
@@ -83,6 +84,7 @@ type Element = {
   children: (Element | string)[]
   closed: boolean
   copy?: PostCopy
+  original?: PostBlock
   postAlt?: string
 }
 
@@ -127,7 +129,12 @@ function readTag(html: string, { kind, name, attrs, index, end }: HtmlToken) {
   }
 }
 
-type PostCopy = PostBody['copies'][number] & { started?: boolean; output: string; visible?: boolean }
+type PostCopy = PostBody['copies'][number] & {
+  started?: boolean
+  output: string
+  visible?: boolean
+  chunks: (PostBlock | string)[]
+}
 
 // The attribute grammar from tags.ts with capture offsets. Equal values in title or data-alt
 // cannot establish which part of the first alt belongs to the post.
@@ -163,6 +170,7 @@ function parse(html: string, copies?: PostCopy[]) {
       if (!copy.started && html.slice(copy.start, index).trim()) copy.convert = true
       copy.started = true
       node.copy = copy
+      if (!parent.copy && node.name) node.original = copy.originals?.get(index)
     }
     const target = parent.copy && parent.copy !== copy ? root : parent
     target.children.push(node)
@@ -187,7 +195,11 @@ function parse(html: string, copies?: PostCopy[]) {
     const end = index + child.length
     while (copy && copy.start < end) {
       const part = sliceHtmlText(child, Math.max(0, copy.start - index), copy.end - index)
-      if (part && (copy.started || decodeEntities(part).trim())) {
+      // Leading indentation can be its own text node. Only nonblank output establishes visibility.
+      if (
+        part &&
+        (copy.started || decodeEntities(part).trim() || (!image && open.some((node) => node.name === 'pre')))
+      ) {
         if (image) {
           // Keep the post's text in the alt only if the image itself survives conversion.
           image.copy = copy
@@ -273,11 +285,11 @@ function find(element: Element, names: string[], found: Element[] = []) {
 
 // Whitespace that the final cleanup must not touch travels as control characters, which HTML text cannot hold.
 function keep(value: string) {
-  return value.replaceAll(' ', '\0').replaceAll('\t', '\x01').replaceAll('\n', '\x02')
+  return value.replaceAll(' ', '\0').replaceAll('\t', '\x01').replaceAll('\n', '\x02').replaceAll('\u00a0', '\x03')
 }
 
 function restore(value: string) {
-  return value.replaceAll('\0', ' ').replaceAll('\x01', '\t').replaceAll('\x02', '\n')
+  return value.replaceAll('\0', ' ').replaceAll('\x01', '\t').replaceAll('\x02', '\n').replaceAll('\x03', '\u00a0')
 }
 
 function text(value: string) {
@@ -402,7 +414,18 @@ function list(element: Element, rank: number, nested: boolean) {
     const marker = element.name === 'ol' ? `${number++}. ` : '- '
     // Every line of a nested list starts with a kept space; it lines up with this item's text.
     const body = text(renderAll(item, rank + 1, true))
-    const line = marker + (body.includes('\n\0') ? body.replace(/\s*\n\0/g, `\n${'\0'.repeat(marker.length)}`) : body)
+    const indent = '\0'.repeat(marker.length)
+    const sublist = body.includes('\n\0')
+    let continuation = sublist ? body.replace(/\s*\n\0(?!\0)|\n\0/g, '\n' + indent) : body
+    // A block fence starts the item, follows a paragraph or belongs to a nested item.
+    // Add each enclosing marker's width to the content and the closing fence.
+    if (body.includes('\x02') && (sublist || body.startsWith('```') || body.includes('\n\n```'))) {
+      // Only loose items wrap their prose in paragraphs. Don't introduce a blank line in tight ones.
+      if (!sublist && !item.children.some((child) => typeof child !== 'string' && child.name === 'p'))
+        continuation = continuation.replace(/\n{2,}/g, '\n')
+      continuation = continuation.replace(/\n[ \t]*(?=[^\s\0])/g, '\n' + indent).replaceAll('\x02', '\x02' + indent)
+    }
+    const line = marker + continuation
     if (item.copy && item.copy !== element.copy) {
       // A single item needs no template marker. Keep the actual numbering between sibling items.
       const neighbor = (other: Element | string | undefined) =>
@@ -465,19 +488,49 @@ function renderAll(element: Element, limit: number | null, inList = false) {
   let out = ''
   for (const child of element.children) {
     if (typeof child === 'string') out += renderedText(element, child)
-    else out += formatted(element, child, limit === null ? preText(child, element) : render(child, limit, inList))
+    else {
+      const value = limit === null ? preText(child, element) : render(child, limit, inList)
+      const { copy, original } = child
+      if (limit === FLOW && !inList && copy?.convert && original && child.closed && value.trim()) {
+        const before = markdown(copy.output)
+        if (before) copy.chunks.push(before)
+        copy.chunks.push(original)
+        copy.output = ''
+        out += value
+      } else out += formatted(element, child, value)
+    }
   }
+  // A mixed list or quote has no reusable source. Keep a literal opening tag out of component syntax.
+  if (limit && element.copy && (element.name === 'p' || element.name === 'li'))
+    return out.replace(/^(\s*)(&lt;[A-Z])/, '$1\\$2')
   return out
+}
+
+/** Keep the author's separators only across uninterrupted runs of visible Markdown. */
+function postMarkdown(copy: PostCopy, source: string) {
+  const tail = markdown(copy.output)
+  if (!copy.chunks.length) return tail
+  const lines = normalizeSource(source).split('\n')
+  let out = ''
+  let end: number | undefined
+  for (const chunk of copy.chunks) {
+    const gap =
+      end !== undefined && typeof chunk !== 'string' && chunk.start >= end ? lines.slice(end, chunk.start) : undefined
+    if (out) out += gap && gap.every((line) => !line.trim()) ? '\n' + gap.map((line) => line + '\n').join('') : '\n\n'
+    out += typeof chunk === 'string' ? chunk : lines.slice(chunk.start, chunk.end).join('\n')
+    end = typeof chunk === 'string' ? undefined : chunk.end
+  }
+  return tail ? out + '\n\n' + tail : out
 }
 
 /** Parse and render together with the template once. Only a copy that emits content can win. */
 export function feedMarkdown({ html, copies }: PostBody, source: string) {
   if (!copies.length) return ''
-  const bodies: PostCopy[] = copies.map((copy) => ({ ...copy, output: '' }))
+  const bodies: PostCopy[] = copies.map((copy) => ({ ...copy, output: '', chunks: [] }))
   renderAll(parse(html, bodies), FLOW)
   for (const copy of bodies) {
     if (!copy.visible) continue
-    const content = markdown(copy.output)
+    const content = postMarkdown(copy, source)
     if (content) return copy.convert ? content : source
   }
   return ''

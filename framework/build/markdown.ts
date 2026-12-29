@@ -25,6 +25,8 @@ export type MarkdownOptions = {
   /** Gets the source of each code span and fence, and returns what to print. */
   code?: (text: string) => string
   markLinks?: boolean
+  /** Source lines [start, end) for complete top-level Markdown, undefined for mixed blocks. */
+  onBlock?: (html: string, lines?: { start: number; end: number }) => void
 }
 
 /** One newline style and no byte order mark, so every later pattern can expect `\n`. */
@@ -435,7 +437,8 @@ function renderTable(lines: string[], opts: MarkdownOptions, line: number) {
   const body = rows.length
     ? `<tbody>${rows.map((row, r) => `<tr>${headers.map((_, i) => `<td>${inline(row[i] ?? '', { ...opts, line: line + 2 + r })}</td>`).join('')}</tr>`).join('')}</tbody>`
     : ''
-  return `<table>${head}${body}</table>`
+  // Extra cells are not rendered. Their source cannot be included in a visible block.
+  return { html: `<table>${head}${body}</table>`, complete: rows.every((row) => row.length <= headers.length) }
 }
 
 /**
@@ -606,7 +609,23 @@ function tokenize(source: string[], opts: MarkdownOptions, inItem = false, inLis
   let spaced = false
   let i = 0
   let end = 0
-  const add = (content: string, paragraph = false) => {
+  let start = 0
+  let reusable = false
+  // A nested item or quote can disqualify its whole block, but has no independent source span.
+  const nested: MarkdownOptions = opts.onBlock
+    ? {
+        ...opts,
+        onBlock(_, lines) {
+          if (!lines) reusable = false
+        },
+      }
+    : opts
+  const add = (content: string, paragraph = false, ordinary = true) => {
+    if (opts.onBlock)
+      opts.onBlock(
+        content,
+        ordinary && reusable && !/<[A-Z]/.test(content) ? { start, end: Math.max(i, start + 1) } : undefined,
+      )
     blocks.push({ content, paragraph, spaced: spaced && blocks.length > 0 })
     spaced = false
   }
@@ -619,7 +638,10 @@ function tokenize(source: string[], opts: MarkdownOptions, inItem = false, inLis
       i++
       continue
     }
-    const at = { ...opts, line: (opts.line ?? 1) + i }
+    const at = { ...nested, line: (opts.line ?? 1) + i }
+    // Components can enclose several blocks, or leave just part of a line as prose.
+    start = i
+    reusable = !open.length && lines[i] === source[i]
     const itemText = inItem && i === 0
 
     const fence = line.match(FENCE_RE)
@@ -674,12 +696,13 @@ function tokenize(source: string[], opts: MarkdownOptions, inItem = false, inLis
         buf.push(lines[i])
         i++
       }
-      add(renderTable(buf, at, at.line))
+      const table = renderTable(buf, at, at.line)
+      add(table.html, false, table.complete)
       continue
     }
 
     if (!itemText && LIST_ITEM_RE.test(line)) {
-      const list = renderList(lines, i, opts, endsList)
+      const list = renderList(lines, i, nested, endsList)
       i = list.end
       add(list.content)
       continue
@@ -697,7 +720,7 @@ function tokenize(source: string[], opts: MarkdownOptions, inItem = false, inLis
       // `- <Your name>`, is text.
       const strict = inList || indent > 0
       if (!strict && SAFE_HTML_RE.test(html.trim())) {
-        add(html)
+        add(html, false, false)
         i = end
         continue
       }
@@ -717,7 +740,7 @@ function tokenize(source: string[], opts: MarkdownOptions, inItem = false, inLis
         const rest = html.slice(length)
         const block = rest.trim() ? html.slice(0, length) : html
         assertSafePassthrough(block, at)
-        add(block)
+        add(block, false, false)
         if (!rest.trim()) i = end
         else {
           // Text after a component is ordinary markdown.

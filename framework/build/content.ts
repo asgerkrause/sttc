@@ -6,7 +6,7 @@ import { readFileSync } from 'fs'
 import { readdir, readFile } from 'fs/promises'
 import { join } from 'path'
 import { BuildError, lineOf } from './errors'
-import { renderPostTemplate, type PostBody } from './compose'
+import { POST_BLOCK, renderPostTemplate, type PostBlock, type PostBody } from './compose'
 import type { DependencyCapture } from './dependencies'
 import { fmString, fmStringArray, normalizeSource, render as renderMarkdown, slugify } from './markdown'
 import { htmlTokens, isComponentOpen, readAttr } from './tags'
@@ -213,6 +213,9 @@ function renderBody(
   const marked = replaceMediaRefs(body, siteUrl, (ref) => {
     return ref.path + mediaMark(refs.push(ref) - 1)
   })
+  const blocks: (PostBlock & { offset: number })[] = []
+  const withoutMediaMarks = (value: string) => (refs.length ? value.replace(/[\ufdd0-\ufdda]/g, '') : value)
+  let offset = 0
   const resolve = (text: string, pick: (ref: MediaRef) => string) => {
     let out = ''
     let cursor = 0
@@ -231,6 +234,13 @@ function renderBody(
       file,
       markLinks,
       line,
+      onBlock: /<[A-Z]/.test(marked)
+        ? (content, lines) => {
+            const part = withoutMediaMarks(content)
+            if (lines) blocks.push({ ...lines, html: dropLines(part), offset })
+            offset += part.length + 1
+          }
+        : undefined,
       code: (text) =>
         resolve(text, (ref) => {
           ref.inCode = true
@@ -250,7 +260,8 @@ function renderBody(
   if (unsupported)
     throw unsupportedMedia(unsupported, file, anchored ? line : line + lineOf(body, unsupported.index) - 1)
   return {
-    html: refs.length ? html.replace(/[\ufdd0-\ufdda]/g, '') : html,
+    html: withoutMediaMarks(html),
+    blocks,
     markdown: resolve(marked, (ref) => (ref.inCode ? ref.written : ref.path)),
   }
 }
@@ -497,14 +508,22 @@ type ContentInput = {
 }
 
 /** Only the build needs to follow component-bearing post bodies through the template and its slots. */
-function postBody(html: string, slug: string, posts?: Map<string, PostBody>) {
+function postBody({ html, blocks }: ReturnType<typeof renderBody>, slug: string, posts?: Map<string, PostBody>) {
   if (posts && /<[A-Z]/.test(html)) {
     for (const token of htmlTokens(html)) {
       if (!isComponentOpen(token)) continue
-      posts.set(slug, { html: '', boundary: lineMark(0), copies: [] })
+      posts.set(slug, { html: '', boundary: lineMark(0), blocks, copies: [] })
+      // Annotate the resolved HTML, keeping its link marks and normalized media paths intact.
+      let marked = ''
+      let cursor = 0
+      for (const { offset } of blocks) {
+        marked += html.slice(cursor, offset) + POST_BLOCK
+        cursor = offset
+      }
+      marked += html.slice(cursor)
       // Source lines start at one. Line zero travels with the inserted HTML, outside conditions and filters.
-      const body = html.trimEnd()
-      return safeHtml(dropLines(html), lineMark(0) + body + lineMark(0) + html.slice(body.length))
+      const body = marked.trimEnd()
+      return safeHtml(dropLines(html), lineMark(0) + body + lineMark(0) + marked.slice(body.length))
     }
   }
   return safeHtml(dropLines(html), html)
@@ -536,7 +555,8 @@ function compileFile(
   const literal = !md && /^\s*(?:"body"|'body'|body)\s*:\s*\|/.test(raw.split('\n')[keyLine - 1])
   const anchoredBody = !md && !literal
   const markdownLine = literal ? keyLine + 1 : keyLine
-  const { html, markdown } = renderBody(body, markdownLine, sourceRel, anchoredBody, siteUrl, markLinks)
+  const content = renderBody(body, markdownLine, sourceRel, anchoredBody, siteUrl, markLinks)
+  const { html, markdown } = content
   dependencies?.content(sourceRel, collection, html)
   const frontMatterTags = fmStringArray(data, 'tags')
   const tags = normalizeContentTags(frontMatterTags.length ? frontMatterTags : parseTags(fmString(data, 'tags')))
@@ -547,7 +567,7 @@ function compileFile(
     typedData[k] = normalized
     flat[k] = typeof normalized === 'string' ? normalized : normalized == null ? '' : JSON.stringify(normalized)
   }
-  const rendered = postBody(html, slug, collection.name === 'posts' && !draft ? feedBodies : undefined)
+  const rendered = postBody(content, slug, collection.name === 'posts' && !draft ? feedBodies : undefined)
   const vars: TemplateContext = {
     ...typedData,
     title: fmString(data, 'title'),

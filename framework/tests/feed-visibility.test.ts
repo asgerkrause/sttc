@@ -1022,6 +1022,164 @@ test.each([
   )
 })
 
+const nonbreaking = 'str.replaceAll("\u00a0", " ")'
+
+test.each([
+  '- ```\n  <Note>Example</Note>\n  ```',
+  '1. ```\n   if ready:\n       print(1)\n   ```',
+  '10. ````\n    ```\n    <Note>Example</Note>\n    ```\n    ````',
+  '10. Steps\n    - ```\n      <Note>Example</Note>\n      ```\n    - Next',
+  '- Run\n\n  ```\n  if ready:\n      print(1)\n  ```',
+  '- Run\n  ```\n  if ready:\n      print(1)\n  ```\n  Still in the list.',
+  '10. Run\n\n    ```\n    step()\n    ```\n\n    Still in the list.',
+  '`' + nonbreaking + '`',
+  '```\n' + nonbreaking + '\n```',
+  '## [`' + nonbreaking + '`](/)',
+  '| `' + nonbreaking + '` | value |\n| --- | --- |',
+  '\\<Note>Example</Note>',
+  '\\<Note>Example\\</Note>',
+  '\\<Note />',
+  '\\<br>',
+  '\\<kbd>Enter\\</kbd>',
+  '\\<Note>Example</Note>\n\n`<Note>Example</Note>`',
+  '- \\<Note>Example</Note>',
+  'Use \\`op\\` here.',
+  'Use \\\\`op` here.',
+])('reading converted examples keeps literal text and structure for %s', async (example) => {
+  const source = example + '\n\nAfter.'
+  const story = 'content/posts/story.md'
+  await withSite(
+    { ...files, 'src/templates/post.html': article, [story]: post(source + '\n\n<Note>OMIT</Note>') },
+    async (site) => {
+      await site.build()
+      const feed = JSON.parse(await site.dist('feed.json')).items[0].content_text
+      expect(feed).not.toContain('OMIT')
+      expect(feed).toBe(source)
+      expect(render(feed)).toBe(render(source))
+      await site.write({ [story]: post(feed) })
+      await site.build()
+      expect(await site.dist('insights/story/index.html')).toContain(`<article>${render(source)}</article>`)
+    },
+  )
+})
+
+test.each([
+  ['<pre>{{body}}</pre>', '&#32;'.repeat(4), '    '],
+  ['<pre><code>{{body}}</code></pre>', '&Tab;', '\t'],
+  ['<pre>Prefix{{body}}Suffix</pre>', '&nbsp;', '\u00a0'],
+  ['<pre><span>{{body}}</span></pre>', '&Tab;&#32;', '\t '],
+])('preformatted text keeps leading whitespace before markup in %s', async (layout, indent, expected) => {
+  const body = `<Copy>${indent}<span>print(1)</span><span hidden>OMIT</span></Copy>`
+  await withSite(
+    {
+      ...files,
+      'src/components/Copy.html': '{{slot}}',
+      'src/templates/post.html': layout,
+      'content/posts/story.md': post(body),
+    },
+    async (site) => {
+      await site.build()
+      expect(JSON.parse(await site.dist('feed.json'))).toMatchObject({
+        items: [{ content_text: expected + 'print(1)' }],
+      })
+      expect(await site.dist('insights/story/index.md')).toContain(expected + 'print(1)')
+      await site.write({ 'src/components/Copy.html': indent + '<span hidden>{{slot}}</span>' })
+      await site.build()
+      expect(JSON.parse(await site.dist('feed.json'))).toMatchObject({ items: [{ content_text: '' }] })
+    },
+  )
+})
+
+test('prose and literal code normalize nonbreaking spaces independently', async () => {
+  const body = '<Copy>One&nbsp;two <code>one&#160;two</code><span hidden>OMIT</span></Copy>'
+  await withSite(
+    {
+      ...files,
+      'src/templates/post.html': article,
+      'src/components/Copy.html': '{{slot}}',
+      'content/posts/story.md': post(body),
+    },
+    async (site) => {
+      await site.build()
+      const expected = 'One two `one\u00a0two`'
+      expect(JSON.parse(await site.dist('feed.json'))).toMatchObject({ items: [{ content_text: expected }] })
+      expect(await site.dist('insights/story/index.md')).toBe(expected + '\n')
+    },
+  )
+})
+
+const publicQuote = '> __Same__'
+const secret = '<Note>OMIT</Note>'
+const sourceBlocks = [
+  '## __Title__\n> __Quoted__ text\n> and [a link](/ "Link title")',
+  'A **bold**\nnew line and \\*literal\\*',
+  '```ts\n\nlet a = 1\n\n```',
+  '3. First\n9. Last',
+  '| A | B |\n| :--- | ---: |\n| 1 | 2 |',
+  '***',
+  '![Art](/src/images/pic.png "Photo") and `/src/images/pic.png`',
+].join('\n\n\n')
+
+test('mixed posts preserve complete Markdown blocks and separators with normalized media', async () => {
+  const expected = sourceBlocks.replace('](/src/images/pic.png', '](/assets/images/pic.webp')
+  await withSite(
+    {
+      ...files,
+      'src/images/pic.png': picture,
+      'content/posts/story.md': post(`${secret}\n\n${sourceBlocks}\n\n${secret}`),
+    },
+    async (site) => {
+      await site.build()
+      expect(JSON.parse(await site.dist('feed.json'))).toMatchObject({ items: [{ content_text: expected }] })
+      expect(await site.dist('insights/story/index.html')).not.toMatch(/sttc-[\da-f-]{36}-(?:line|slot)/)
+    },
+  )
+})
+
+const mixedSource = publicQuote + '\n\n' + secret
+const discardedCells = '| A | B |\n| --- | --- |\n| 1 | 2 | OMIT |'
+const visibleCells = '| A | B |\n| --- | --- |\n| 1 | 2 |'
+
+test.each([
+  [article, publicQuote + '\n\n' + secret + '\n\n> **Same**', publicQuote + '\n\n> **Same**'],
+  [article, '<Open />\n\n> **Same**\n\n<Close />\n\n' + publicQuote, publicQuote],
+  [article, '<Note>\n\n> __OMIT__\n\n</Note>\n\n' + publicQuote, publicQuote],
+  [article, '<Panel>Keep<slot name="extra">OMIT</slot></Panel>\n\n' + publicQuote, 'Keep\n\n' + publicQuote],
+  [article, '> __Intro__\n> ' + secret + '\n\n' + publicQuote, '**Intro**\n\n' + publicQuote],
+  [article, '> \\<Note>Example</Note>\n> ' + secret, '\\<Note>Example</Note>'],
+  [article, '- \\<Note>Example</Note>\n- ' + secret, '- \\<Note>Example</Note>\n-'],
+  [
+    article,
+    '<Copy><ol start="10"><li>Top<ul><li><p>Run</p>\n<pre><code>step()</code></pre></li></ul></li></ol></Copy>\n\n' +
+      secret,
+    '10. Top\n    - Run\n\n      ```\n      step()\n      ```',
+  ],
+  [article, secret + ' **Keep**\n\n' + publicQuote, '**Keep**\n\n' + publicQuote],
+  [article, discardedCells + '\n\n' + secret, visibleCells],
+  [article, '> ' + discardedCells.replaceAll('\n', '\n> ') + '\n\n' + secret, visibleCells],
+  ['<aside hidden>{{body}}</aside>' + article + article, mixedSource, publicQuote],
+  ['<dialog>{{body}}</dialog>', mixedSource, ''],
+  ['<Drop>{{body}}</Drop>', mixedSource, ''],
+  ['<pre>{{body | lower}}</pre><dialog>{{body}}</dialog>', mixedSource, render(mixedSource).toLowerCase()],
+])('mixed post ownership in %s with %s', async (layout, body, expected) => {
+  await withSite(
+    {
+      ...files,
+      'src/components/Open.html': '<div hidden>',
+      'src/components/Copy.html': '{{slot}}',
+      'src/components/Close.html': '</div>',
+      'src/components/Panel.html': '<aside>{{slot}}{#if full}{{slot:extra}}{/if}</aside>',
+      'src/components/Drop.html': '<p>Chrome</p>',
+      'src/templates/post.html': layout,
+      'content/posts/story.md': post(body),
+    },
+    async (site) => {
+      await site.build()
+      expect(JSON.parse(await site.dist('feed.json'))).toMatchObject({ items: [{ content_text: expected }] })
+    },
+  )
+})
+
 const copyright = '&{{body | slug}};'
 
 test.each([

@@ -216,8 +216,32 @@ export type RouteComposeInput = {
   post?: PostBody
 }
 
+// A reserved source line travels with ordinary blocks through unfiltered slots only.
+export const POST_BLOCK = lineMark(Number.MAX_SAFE_INTEGER)
+export type PostBlock = { start: number; end: number; html: string }
+
 /** Each copy of {{body}} that survived template and slot expansion, in the unmarked page body. */
-export type PostBody = { html: string; boundary: string; copies: { start: number; end: number; convert: boolean }[] }
+export type PostBody = {
+  html: string
+  boundary: string
+  blocks: PostBlock[]
+  copies: { start: number; end: number; convert: boolean; originals?: Map<number, PostBlock> }[]
+}
+
+/** Match only at recorded boundaries. A missing or duplicated mark makes this copy ambiguous. */
+function originalBlocks(part: string, start: number, blocks: PostBlock[], marker: string) {
+  if (!blocks.length || !part.includes(marker)) return
+  const pieces = part.split(marker)
+  if (pieces.length !== blocks.length + 1) return
+  const originals = new Map<number, PostBlock>()
+  let at = start + dropLines(pieces[0]).length
+  for (const [i, block] of blocks.entries()) {
+    const piece = dropLines(pieces[i + 1])
+    if (piece.startsWith(block.html)) originals.set(at, block)
+    at += piece.length
+  }
+  return originals
+}
 
 /** Keep the original boundaries for interpolation. Validation and metadata use the parsed, unmarked attributes. */
 function postCall(call: ComponentMatch, post?: PostBody) {
@@ -228,15 +252,17 @@ function postCall(call: ComponentMatch, post?: PostBody) {
 
 /** Odd parts are post copies when every boundary has a partner. Attributes use decoded offsets,
  * while Markdown needs the original HTML. A reference shared with the template belongs to neither. */
-function postContent(parts: string[], attribute: boolean) {
+function postContent(parts: string[], attribute: boolean, blocks?: PostBlock[], marker = '') {
   const copies: PostBody['copies'] = []
   const paired = parts.length % 2 === 1
   let html = ''
   for (const [i, part] of parts.entries()) {
     const start = html.length
     html += dropLines(part)
-    if (paired && i % 2 === 1 && html.length > start)
-      copies.push({ start, end: html.length, convert: part.includes(lineMark(0)) })
+    if (paired && i % 2 === 1 && html.length > start) {
+      const originals = blocks && originalBlocks(part, start, blocks, marker)
+      copies.push({ start, end: html.length, convert: part.includes(lineMark(0)), originals })
+    }
   }
   if (!html.includes('&') || (!attribute && !copies.length)) return { html, copies }
 
@@ -813,7 +839,7 @@ export function createComposer(
     let composed = await compose(pruneUnsetFields(signed, file), file, [])
     if (post) {
       const parts = composed.split(post.boundary)
-      const body = postContent(parts, false)
+      const body = postContent(parts, false, post.blocks, signLines(POST_BLOCK, source))
       post.html = body.html
       post.copies = body.copies
       composed = parts.join('').replaceAll(lineMark(0), '')
