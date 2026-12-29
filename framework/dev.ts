@@ -46,6 +46,45 @@ function pageEdit(files: Map<string, string>) {
   return edits
 }
 
+function styleEdit(files: Map<string, string>) {
+  if (files.size !== builtFrom.size) return false
+  for (const [file, stamp] of files) {
+    if (builtFrom.get(file) === stamp) continue
+    if (!builtFrom.has(file) || !file.endsWith('.css')) return false
+    if (file !== join(src, 'styles.css') && !file.startsWith(join(src, 'styles') + sep)) return false
+  }
+  return true
+}
+
+// A full publish replaces every inode. Verify each tree against its own snapshot,
+// then compare companion assets by name and content, including unhashed scripts.
+async function styleAssets(state: string) {
+  if (!state) return
+  try {
+    const { outputStamp } = await import('./build/incremental')
+    const { output } = JSON.parse(state)
+    if (outputStamp(dist)() !== output) return
+    const assets = join(dist, 'assets')
+    const companions = new Map<string, string>()
+    let href = ''
+    for (const path of new Bun.Glob('**/*').scanSync({ cwd: assets, dot: true })) {
+      const file = Bun.file(join(assets, path))
+      const name = '/assets/' + path.split(sep).join('/')
+      if (/^\/assets\/css\/styles\.[a-f0-9]{8}\.css$/.test(name)) {
+        if (href) return
+        href = name
+        continue
+      }
+      const hash = new Bun.CryptoHasher('sha256')
+      for await (const chunk of file.stream()) hash.update(chunk)
+      companions.set(name, hash.digest('hex'))
+    }
+    if (href && outputStamp(dist)() === output) return { href, companions }
+  } catch {
+    // Missing or changing output can only force a normal reload.
+  }
+}
+
 let snapshot = ''
 let publishing: Promise<void> | undefined
 let unreportedFailure = false
@@ -99,11 +138,12 @@ function distInode() {
   return lstatSync(dist, { throwIfNoEntry: false })?.ino
 }
 
-async function runBuild(current?: () => Promise<boolean>, source?: string) {
+async function runBuild(current?: () => Promise<boolean>, source?: string, stylesCurrent?: () => Promise<boolean>) {
   const previous = snapshot
   snapshot = ''
   const pending = nextPage
   nextPage = undefined
+  const before = stylesCurrent && (await styleAssets(previous))
   let pageRoot: number | undefined
   let success = false
   if (current) {
@@ -155,6 +195,11 @@ async function runBuild(current?: () => Promise<boolean>, source?: string) {
     unreportedFailure = !success && confirmed !== false && (unreportedFailure || !!publishing)
     if (success) snapshot = fresh
   }
+  const after = before && success && (await stylesCurrent?.()) && (await styleAssets(snapshot))
+  const styles =
+    before && after && before.href !== after.href && Bun.deepEquals(before.companions, after.companions)
+      ? { before: before.href, after: after.href }
+      : undefined
   const from = buildId
   const incremental = snapshot && pageRoot && pageRoot === distInode()
   buildId = crypto.randomUUID()
@@ -164,7 +209,7 @@ async function runBuild(current?: () => Promise<boolean>, source?: string) {
   } else {
     nextPage = preparePage()
     const slug = incremental && source ? slugFromPageRel(source.slice('src/pages/'.length)) : undefined
-    broadcast('reload', slug ? { from, build: buildId, slug } : {})
+    broadcast('reload', slug ? { from, build: buildId, slug } : styles ? { from, build: buildId, styles } : {})
   }
   return true
 }
@@ -195,6 +240,7 @@ async function check(): Promise<void> {
       await Bun.sleep(Math.max(0, early - performance.now()))
       return check()
     }
+    const styles = changed && !page && retryAt === Infinity && styleEdit(files)
     builtFrom = files
     const folders = folderStamps(files, roots)
     async function current() {
@@ -206,7 +252,11 @@ async function check(): Promise<void> {
 
     // Only the early attempt can be discarded. The normal retry must make progress under continuous saves.
     const single = page && page.length === 1 && retryAt === Infinity ? page[0] : undefined
-    const published = await runBuild((page && early) || single ? current : undefined, single)
+    const published = await runBuild(
+      (page && early) || single ? current : undefined,
+      single,
+      styles ? current : undefined,
+    )
     retryAt = published ? Infinity : 0
     // A folder move needs one prompt retry. Repeated editor temp files also change directory timestamps.
     if (!Bun.deepEquals(folders, folderStamps(files, roots))) retryAt = changed ? 0 : performance.now() + RESCAN_MS
@@ -260,9 +310,11 @@ const HMR_CLIENT = String.raw`
   const url = location.href
   let reloading = false
   let updating = false
+  let cancelStyle
   const reload = () => {
     if (reloading) return
     reloading = true
+    cancelStyle?.()
     location.reload()
   }
 
@@ -302,7 +354,7 @@ const HMR_CLIENT = String.raw`
   }
 
   // Mirror syncNavCurrent and the starter bootstrap only on the detached document.
-  function matchesLive(served) {
+  function matchesLive(served, pending) {
     const scripts = eligible(served)
     if (!scripts) return false
     const doc = served.cloneNode(true)
@@ -322,11 +374,61 @@ const HMR_CLIENT = String.raw`
         if (window.lenis.isScrolling === 'native') doc.documentElement.classList.add('lenis-scrolling')
       }
     }
+    if (pending) doc.querySelector('link[href^="/assets/css/styles."]').after(pending)
     return doc.isEqualNode(document)
   }
 
+  function projectLink(doc, href) {
+    const links = doc.querySelectorAll('link[href^="/assets/css/styles."]')
+    const link = links[0]
+    if (links.length === 1 && link.parentNode === doc.head &&
+        /^\/assets\/css\/styles\.[a-f0-9]{8}\.css$/.test(href) &&
+        link.outerHTML === '<link rel="stylesheet" href="' + href + '">') return link
+  }
+
+  async function replaceStyle(before, after, from, build, styles) {
+    const old = projectLink(document, styles.before)
+    const active = () => old && old.sheet && !old.disabled && !old.sheet.disabled
+    if (!active() || styles.before === styles.after || !projectLink(after, styles.after)) return false
+    const copy = before.cloneNode(true)
+    const prior = projectLink(copy, styles.before)
+    if (!prior) return false
+    prior.setAttribute('href', styles.after)
+    copy.querySelector('script[src="/__snz/hmr.js"]').dataset.build = build
+    if (!copy.isEqualNode(after)) return false
+
+    // Keep the loaded node in place. Removing and reinserting it can restart the request.
+    const link = old.cloneNode()
+    link.href = styles.after
+    link.media = 'not all'
+    const expected = link.cloneNode()
+    const loaded = await new Promise(resolve => {
+      const timer = setTimeout(() => resolve(false), 5000)
+      cancelStyle = () => {
+        clearTimeout(timer)
+        link.onload = link.onerror = null
+        link.remove()
+        resolve(false)
+      }
+      link.onload = event => {
+        clearTimeout(timer)
+        link.onload = link.onerror = null
+        resolve(event.isTrusted)
+      }
+      link.onerror = cancelStyle
+      old.after(link)
+    })
+    if (!loaded || reloading || client.dataset.build !== from || location.href !== url ||
+        !active() || !link.sheet || link.disabled || link.sheet.disabled ||
+        old.parentNode !== document.head || old.nextSibling !== link || !link.isEqualNode(expected) ||
+        !matchesLive(before, expected)) return false
+    link.removeAttribute('media')
+    old.remove()
+    cancelStyle = undefined
+    return true
+  }
+
   function patch(before, after, build) {
-    if (!before || !after || location.href !== url || !matchesLive(before)) return false
     // Try one substitution on the detached copy, then require equality of the entire document.
     const tree = doc => doc.createTreeWalker(doc.querySelector('body > main'), NodeFilter.SHOW_TEXT)
     const old = tree(before), fresh = tree(after), live = tree(document)
@@ -356,12 +458,15 @@ const HMR_CLIENT = String.raw`
     es.addEventListener('build-error', reload)
     es.addEventListener('reload', async event => {
       try {
-        const { from, build, slug } = JSON.parse(event.data)
+        const { from, build, slug, styles } = JSON.parse(event.data)
         if (!previous || updating || from !== client.dataset.build || !build || reloading) return reload()
-        if (document.documentElement.dataset.snzRoute !== slug) return reload()
+        if (build === from || (styles ? slug !== undefined : document.documentElement.dataset.snzRoute !== slug)) return reload()
         updating = true
         const [before, after] = await Promise.all([previous, published(build)])
-        if (reloading || !patch(before, after, build)) return reload()
+        if (reloading || !before || !after || location.href !== url || !matchesLive(before)) return reload()
+        if (styles) {
+          if (!await replaceStyle(before, after, from, build, styles)) return reload()
+        } else if (!patch(before, after, build)) return reload()
         client.dataset.build = build
         updating = false
         // Reconnect on the applied generation. A missed publication gets an immediate reload.

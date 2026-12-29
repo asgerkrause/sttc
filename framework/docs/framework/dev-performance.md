@@ -10,7 +10,7 @@ After a checked dev build, the server keeps the shell, titles, script inputs, im
 
 A hit replaces four files under the build lock. They are the route HTML, both Markdown copies and `llms-full.txt`. Dev holds requests during replacement. The child confirms success after validation, publication, snapshot refresh or invalidation, stage cleanup, lock release and removal of the previous error banner. Dev can then announce the build while that child exits. Only the confirming child’s snapshot can seed the next edit. Each file replacement is atomic. An independent process reading `dist` directly during publication could see different revisions across files. Dev rolls back ordinary write failures. If the publisher exits without confirming success or reporting a build error, dev keeps requests on hold through a full rebuild, even for exit code zero. Before permission, a child exit reports a build error and leaves the previous output available. A published error banner lasts until a successful build replaces it, including a build run outside dev. If repair fails silently, dev returns HTTP 500 until it can confirm a new build.
 
-A cache miss runs a full build. Examples include a new or deleted page, multiple changed files, a changed SEO title, route scripts or styles, template syntax, a changed component attribute, an ambiguous section in `llms-full.txt`, and an unexpected output change. A full build still reloads the document on success.
+A cache miss runs a full build. Examples include a new or deleted page, multiple changed files, a changed SEO title, route scripts or styles, template syntax, a changed component attribute, an ambiguous section in `llms-full.txt`, and an unexpected output change. A full build reloads the document on success except for verified project stylesheet changes.
 
 ### Same-document text updates
 
@@ -23,6 +23,14 @@ The created starter can keep its document with default Lenis scrolling, native s
 Dev compares the live document with a detached copy that includes the expected Lenis stylesheet, script and classes. Only when the router is present does dev mirror its same-origin navigation updates on that copy. It sets `aria-current="page"` on matching links and removes `aria-current` from other same-origin navigation links. With `"runtime": "none"`, dev compares the navigation exactly as built. The two served documents still have to match after just the text and build ID substitution. A heading with a stable ID can patch. A changed generated anchor reloads.
 
 Expect a reload for a missing or incorrect current link, a toggled disclosure, an active Lenis animation, an unexpected class or script, a component mount, editable content, changed markup or multiple text edits. The seeded Chromium gate checks consecutive edits and request counts on the created home page and a stateful directory route, compares fresh documents, and exercises fallback, stale responses and recovery after failed validation.
+
+### Same-document stylesheet updates
+
+Edits confined to existing `src/styles.css` and `src/styles/**/*.css` files keep the 50 ms editor window and run a full checked build. Dev compares each output tree with its own publication snapshot before and after reading assets. Exactly one project bundle must change its hashed name. Every other file under `dist/assets/` must keep its name and SHA-256 digest, including raw files, scroll scripts and Lenis CSS. Dev rechecks the sources after publication. Missing evidence, mixed edits, retries and repairs use the usual reload path.
+
+Each eligible tab checks both build IDs and the entire served document with only the project link and build ID substituted. The old sheet stays active while the new link loads beside it with `media="not all"`. After the load event, dev checks the URL, generation, live DOM, link positions and Lenis state again. It activates the link in place and removes the old one before reconnecting. This preserves cascade order and leaves focus, selection, input values and scrolling under browser control. CSS that changes layout can still move content. A failed load, five-second timeout, overlapping build or unexpected mutation discards the pending link and reloads.
+
+On Linux x64 and Bun 1.5.0, 30 consecutive edits to a freshly created starter read eight companion assets (27,141 bytes) twice per save. Timing both asset checks together, including output stamps, gave 18.1 ms on the first save, 3.2 ms median and 5.7 ms p95 across all 30. Save to reload event took 197.4 ms median and 232.1 ms p95. These are local timings. Larger sites pay for more output stamps and larger media files on each CSS candidate. Other edits skip these asset reads.
 
 ### 1,000-page comparison
 
