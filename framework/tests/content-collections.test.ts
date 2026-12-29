@@ -849,3 +849,58 @@ test('YAML flow mappings after a document marker retain physical field lines', a
     })
   })
 })
+
+test('editor checks selected rows and Markdown references against all published template records', async () => {
+  await withProject(async (dir) => {
+    await editorial(dir)
+    await writeFile(
+      join(dir, 'src/site.json'),
+      '{"name":"Example","description":"Example site","url":"https://example.org"}',
+    )
+    const template = 'src/templates/case.html'
+    const yaml = 'content/cases/port.yaml'
+    const md = 'content/cases/bay.md'
+    const markdown = '---\ntitle: Bay\nstudio: north\nrows: [0]\ncredit: New\n---\nBody'
+    await writeFile(join(dir, md), markdown)
+    await writeFile(join(dir, 'content/cases/old.yml'), 'draft: true\nstudio: missing\nsecret: value')
+    await writeFile(
+      join(dir, 'src/collections/cases.ts'),
+      caseLoader.replace('studio.rows)', 'studio.rows).map(label => ({ items: [{ label }] }))'),
+    )
+    const markup = '{#each selected as row}\n{#each row.items as item}\n{{item.label}} {{studio.title}}\n{/each}{/each}'
+    await writeFile(join(dir, template), markup.replace('item.label', 'item.lbael'))
+    const run = (...args: string[]) =>
+      Bun.spawnSync([process.execPath, ...args], { cwd: dir, env: { ...process.env, SNZ_DEV: '' } })
+    const command = join(import.meta.dir, '../build/editor-types.ts')
+    const generate = () => run(command)
+    const dev = Bun.spawnSync([process.execPath, command], { cwd: dir, env: { ...process.env, SNZ_DEV: '1' } })
+    expect(dev.exitCode).toBe(1)
+    expect(dev.stderr.toString()).toContain('content/cases/old.yml:2')
+    expect(generate().stderr.toString()).toContain(`item.lbael" (${template}:3)`)
+    await writeFile(join(dir, template), markup)
+    await writeFile(join(dir, md), markdown.replace('north', 'missing'))
+    expect(generate().stderr.toString()).toContain(`${md}:3`)
+    await writeFile(join(dir, md), markdown)
+    for (const rows of ['[2]', '[0, 0]', '[]']) {
+      await writeFile(join(dir, yaml), story.replace('[1, 0]', rows))
+      expect(generate().stderr.toString()).toContain(`${yaml}:3`)
+    }
+    await writeFile(join(dir, yaml), story)
+    const good = generate()
+    expect(good.stderr.toString()).toBe('')
+    expect(good.exitCode).toBe(0)
+    const usage = `import type { TemplateData } from './.snz/template-types'
+declare const data: TemplateData['src/templates/case.html']
+const label: string = data.selected[0].items[0].label
+const title: string = data.studio.title
+const credit: string | undefined = data.credit
+const body: string = data.body`
+    const check = () =>
+      run(join(import.meta.dir, '../../node_modules/typescript/bin/tsc'), '--strict', '--noEmit', 'usage.ts')
+    await writeFile(join(dir, 'usage.ts'), usage)
+    expect(check().exitCode).toBe(0)
+    await writeFile(join(dir, 'usage.ts'), usage + '\ndata.secret\ndata.credit.toUpperCase()\ndata.studio.tilte')
+    const errors = check().stdout.toString()
+    for (const code of ['TS2339', 'TS18048', 'TS2551']) expect(errors).toContain(code)
+  })
+}, 15000)

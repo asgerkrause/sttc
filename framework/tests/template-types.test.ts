@@ -157,3 +157,55 @@ test('uncertain paths suggest the nearest key without blocking type generation',
     await rm(cwd, { recursive: true, force: true })
   }
 })
+
+test('editor writes deterministic HTML custom data and returns structured warnings silently', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'sttc-html-'))
+  try {
+    await Bun.write(
+      join(cwd, 'src/site.json'),
+      '{"name":"Example","description":"Example site","url":"https://example.org"}',
+    )
+    await Bun.write(
+      join(cwd, file),
+      '<!--\n@desc People list\n@attr title! Heading\n@attr tone=[light|dark] Palette\n-->\n{{site.names}}',
+    )
+    const run = () =>
+      Bun.spawnSync(
+        [
+          process.execPath,
+          '-e',
+          `import { generateEditorTypes } from '${command}'; await Bun.write('warnings.json', JSON.stringify(await generateEditorTypes()))`,
+        ],
+        { cwd },
+      )
+    const result = run()
+    expect(result.stderr.toString()).toBe('')
+    expect(result.stdout.toString()).toBe('')
+    expect(result.exitCode).toBe(0)
+    expect(await Bun.file(join(cwd, 'warnings.json')).json()).toMatchObject({
+      warnings: [{ file, line: 6, hint: 'Did you mean "site.name"?' }],
+    })
+    const custom = Bun.file(join(cwd, '.snz/html-custom-data.json'))
+    const first = await custom.text()
+    expect(await custom.json()).toEqual({
+      version: 1.1,
+      tags: [
+        {
+          name: 'People',
+          description: 'People list',
+          attributes: [
+            { name: 'title', description: 'Required. Heading' },
+            { name: 'tone', description: 'Palette', values: [{ name: 'light' }, { name: 'dark' }] },
+          ],
+        },
+      ],
+    })
+    expect(run().exitCode).toBe(0)
+    expect(await custom.text()).toBe(first)
+    await Bun.write(join(cwd, file), '<!-- @attr ! -->')
+    expect(run().exitCode).not.toBe(0)
+    expect(await custom.text()).toBe(first)
+  } finally {
+    await rm(cwd, { recursive: true, force: true })
+  }
+})
