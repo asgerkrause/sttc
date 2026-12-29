@@ -8,7 +8,8 @@ import { chromium, type Page } from 'playwright-core'
 import { observe } from '../incremental/observe'
 import { summarize } from '../performance/checks'
 import { childPath } from '../performance/process'
-import { check, checkBuild, notice, original, site, type Stack } from './site'
+import { replay } from './replay'
+import { check, checkBuild, edits, notice, original, site, type Stack } from './site'
 
 const repo = resolve(import.meta.dir, '../../..')
 const pairs = process.argv.includes('--smoke') ? 1 : 30
@@ -176,13 +177,8 @@ async function sample(page: Page, size: number, pair: number, stack: Stack, orde
         })
       }
       await frame(original, launched, calibration)
-      for (const [kind, path, next] of [
-        ['first', files.page, 'Breakfast starts at nine'],
-        ['warm', files.page, 'Breakfast starts at ten'],
-        ['shared', files.component, 'Check in at two'],
-      ]) {
+      for (const [kind, path, next, previous] of edits(files)) {
         phase = kind
-        const previous = kind === 'shared' ? shared : paragraph
         const source = readFileSync(path, 'utf8')
         assert.equal(source.split(previous).length, 2)
         const edited = source.replace(previous, next)
@@ -243,6 +239,7 @@ try {
   const summary = Object.fromEntries(
     Array.from(samples, ([key, values]) => [key, { n: values.length, ...summarize(values) }]),
   )
+  await replay(browser, dir, revision, dirty)
   await log({ summary })
   console.log(JSON.stringify(summary))
   await rm(join(dir, 'node_modules'), { recursive: true })

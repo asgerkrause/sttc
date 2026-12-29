@@ -61,3 +61,11 @@ export function checkBuild(root: string, size: number) {
     check(readFileSync(join(root, 'dist', output), 'utf8'), route)
   }
 }
+
+export function edits(files: Awaited<ReturnType<typeof site>>) {
+  return [
+    ['first', files.page, 'Breakfast starts at nine', original],
+    ['warm', files.page, 'Breakfast starts at ten', 'Breakfast starts at nine'],
+    ['shared', files.component, 'Check in at two', notice],
+  ]
+}
