@@ -1,5 +1,20 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test'
-import { chmod, link, mkdtemp, readFile, readdir, rename, rm, stat, symlink, unlink } from 'fs/promises'
+import { renameSync } from 'fs'
+import {
+  chmod,
+  link,
+  lstat,
+  mkdtemp,
+  readFile,
+  readdir,
+  rename,
+  rm,
+  rmdir,
+  stat,
+  symlink,
+  unlink,
+  utimes,
+} from 'fs/promises'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { version } from '../../package.json'
@@ -145,6 +160,7 @@ test('an applied repair stays visible on launch failure and the next check recov
 async function lockedPreview(cwd: string, change: () => Promise<void>) {
   const lock = join(cwd, '.snz/build.lock')
   await Bun.write(join(lock, 'pid'), String(process.pid))
+  const held = await lstat(lock)
   const proc = Bun.spawn([bin, 'check', '--fix', '--dry-run', '--json'], { cwd, stdout: 'pipe', timeout: 10000 })
   try {
     const deadline = Date.now() + 3000
@@ -154,13 +170,58 @@ async function lockedPreview(cwd: string, change: () => Promise<void>) {
     }
     await change()
   } finally {
-    await rm(lock, { recursive: true, force: true })
+    if ((await lstat(lock)).ino === held.ino) {
+      await unlink(join(lock, 'pid'))
+      await rmdir(lock)
+    }
   }
   expect(await proc.exited).toBe(1)
   const value: unknown = JSON.parse(await new Response(proc.stdout).text())
   expect(value).toMatchObject({ outcome: 'failure', dryRun: true, fixes: [] })
-  expect(await readdir(join(cwd, '.snz'))).not.toContain('build.lock')
 }
+
+for (const root of ['src/pages', 'dist']) {
+  test('packed preview preserves ' + root + ' when the state directory is redirected while waiting', async () => {
+    const { cwd } = await starter()
+    await Bun.write(join(cwd, 'src/pages/build.lock/index.html'), '<p>Preserve this route</p>')
+    report(cwd, 0, 'check')
+    const target = join(cwd, root, 'build.lock')
+    const page = join(target, 'index.html')
+    const before = await readFile(page)
+    await utimes(target, new Date(0), new Date(0))
+    const state = join(cwd, '.snz')
+    await lockedPreview(cwd, async () => {
+      await Bun.sleep(80)
+      await rename(state, state + '-held')
+      await symlink(join(cwd, root), state)
+    })
+    expect(await readFile(page)).toEqual(before)
+    expect(await readFile(state + '-held/build.lock/pid', 'utf8')).toBe(String(process.pid))
+  })
+}
+
+test('packed preview refuses to reclaim a replacement lock while waiting', async () => {
+  const { cwd } = await starter()
+  const lock = join(cwd, '.snz/build.lock')
+  await lockedPreview(cwd, async () => {
+    await Bun.sleep(80)
+    const replacement = lock + '-replacement'
+    await Bun.write(join(replacement, 'pid'), '2147483647')
+    await utimes(replacement, new Date(0), new Date(0))
+    renameSync(lock, lock + '-held')
+    renameSync(replacement, lock)
+  })
+  expect(await readFile(join(lock, 'pid'), 'utf8')).toBe('2147483647')
+})
+
+test('packed check preserves unexpected files in an abandoned lock', async () => {
+  const { cwd } = await starter()
+  const lock = join(cwd, '.snz/build.lock')
+  await Bun.write(join(lock, 'index.html'), 'keep')
+  await utimes(lock, new Date(0), new Date(0))
+  expect(report(cwd, 1, 'check', '--fix', '--dry-run')).toMatchObject({ fixes: [] })
+  expect(await readFile(join(lock, 'index.html'), 'utf8')).toBe('keep')
+})
 
 for (const target of [file, 'dist/index.html']) {
   test('packed preview refuses a catalog link to ' + target + ' created during the lock wait', async () => {
@@ -205,16 +266,38 @@ test('packed preview refuses stale evidence while waiting for the build lock', a
   expect(await readFile(page, 'utf8')).toBe(changed.replaceAll("'", '"'))
 })
 
-test('packed preview isolates trusted loader stdout and refuses nonregular inputs', async () => {
-  const { cwd, page } = await starter()
+async function loader(cwd: string, source: string) {
   for (const [name, text] of Object.entries({
     'content/collections.json':
       '[{"name":"cases","path":"content/cases","route":"cases/{slug}","template":"case.html","loader":true}]',
-    'src/collections/cases.ts': 'export default ()=>{console.log("PRIVATE");return {}}',
+    'src/collections/cases.ts': source,
     'content/cases/one.yaml': 'title: Case',
     'src/templates/case.html': '<p>{{title}}</p>{{body}}',
   }))
     await Bun.write(join(cwd, name), text)
+}
+
+test('packed preview leaves a replacement lock intact on release', async () => {
+  const { cwd } = await starter()
+  await loader(
+    cwd,
+    `import {renameSync,mkdirSync,writeFileSync} from 'fs'
+    export default ()=>{
+      const lock='.snz/build.lock'
+      renameSync(lock,lock+'-held')
+      mkdirSync(lock)
+      writeFileSync(lock+'/pid',String(process.pid))
+      return {}
+    }`,
+  )
+  expect(report(cwd, 1, 'check', '--fix', '--dry-run')).toMatchObject({ fixes: [] })
+  const lock = join(cwd, '.snz/build.lock')
+  expect(await readFile(join(lock, 'pid'), 'utf8')).toBe(await readFile(lock + '-held/pid', 'utf8'))
+})
+
+test('packed preview isolates trusted loader stdout and refuses nonregular inputs', async () => {
+  const { cwd, page } = await starter()
+  await loader(cwd, 'export default ()=>{console.log("PRIVATE");return {}}')
   expect(report(cwd, 0, 'check', '--fix', '--dry-run')).toMatchObject({ fixes: [] })
   await unlink(page)
   const server = Bun.listen({ unix: page, socket: { data() {} } })

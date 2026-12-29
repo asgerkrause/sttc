@@ -50,9 +50,15 @@ require manual correction. Ordinary HTML attributes stay as written. Repair reje
 nonregular or multiply linked page files, invalid UTF-8 and unsafe modes. It checks the original
 bytes and file identity again before replacing the page by rename in its own directory.
 This preserves BOM, line endings and permission bits. Replacement creates a new inode and may
-drop extended metadata. The last check and rename are separate operations. A concurrent writer
-can still race them. Interruption can leave a temporary file or directory, or an applied edit
-without a final report. Inspect the source and rerun the check.
+drop extended metadata. Interruption can leave a temporary file or directory,
+or an applied edit without a final report. Inspect the source and rerun the check.
+
+The build lock coordinates STTC builds. Each repair build checks paths again after acquiring it.
+STTC checks the state and lock directories before removing a lock. Cleanup removes only the
+verified PID file and an empty lock directory. Unexpected contents require manual inspection.
+These checks and the following filesystem operations are separate. A concurrent writer can still
+swap paths or change files between them, including just before the page rename. Stop other writers
+before running repair.
 
 Both modes can update `.snz/` and `node_modules/.cache/sttc/`. Preview stages under
 `.sttc-preview-*/` in the project root. Trusted loaders can run project code with their own

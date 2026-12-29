@@ -1,5 +1,5 @@
-import { mkdirSync, readFileSync, writeFileSync } from 'fs'
-import { mkdir, readFile, rename, rm, stat, writeFile } from 'fs/promises'
+import { lstatSync, mkdirSync, readdirSync, readFileSync, rmdirSync, unlinkSync, writeFileSync } from 'fs'
+import { mkdir, readFile, rename, rm, writeFile } from 'fs/promises'
 import { join } from 'path'
 import { createComposer, runtimeRequired, staticMarkup, staticNavigation } from './compose'
 import { DependencyCapture } from './dependencies'
@@ -312,41 +312,104 @@ export type BuildOptions = BuildContextOptions & {
   context?: BuildContext
 }
 
+function unsafeLock(): never {
+  throw new BuildError('Unsafe or changed build lock.', {
+    file: '.snz/build.lock',
+    hint: 'Check the state directory and lock contents before retrying.',
+  })
+}
+
+function directoryId(path: string) {
+  const stat = lstatSync(path, { bigint: true })
+  if (!stat.isDirectory()) unsafeLock()
+  return [stat.dev, stat.ino, stat.birthtimeNs].join(':')
+}
+
+function ownerAlive(value: string) {
+  try {
+    process.kill(Number(value), 0)
+    return true
+  } catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === 'ESRCH') return false
+    throw error
+  }
+}
+
 async function acquireBuildLock(context: BuildContext) {
   const stateDir = join(context.rootDir, '.snz')
   const lockDir = join(stateDir, 'build.lock')
-  await mkdir(stateDir, { recursive: true })
+  const pid = join(lockDir, 'pid')
+  mkdirSync(stateDir, { recursive: true })
+  const state = directoryId(stateDir)
   const deadline = Date.now() + 30_000
 
+  function checkState() {
+    if (directoryId(stateDir) !== state) unsafeLock()
+  }
+
+  function owner() {
+    const stat = lstatSync(pid, { bigint: true, throwIfNoEntry: false })
+    if (!stat) return
+    if (!stat.isFile() || stat.nlink !== 1n || stat.size > 10n) unsafeLock()
+    const value = readFileSync(pid, 'utf8')
+    if (!/^[1-9]\d*$/.test(value) || Number(value) > 2147483647) unsafeLock()
+    return { value, id: [stat.dev, stat.ino, stat.ctimeNs].join(':') }
+  }
+
+  // Never recursively remove a path provided by the project. Even a stale
+  // lock may contain only its original pid file, or be empty after a crash.
+  function guard(lock: string, expected: ReturnType<typeof owner>) {
+    function checkDirectory() {
+      checkState()
+      if (directoryId(lockDir) !== lock) unsafeLock()
+    }
+    function check() {
+      checkDirectory()
+      if (readdirSync(lockDir).some((name) => name !== 'pid')) unsafeLock()
+      const current = owner()
+      if (current?.id !== expected?.id || current?.value !== expected?.value) unsafeLock()
+    }
+    function release() {
+      check()
+      if (expected) unlinkSync(pid)
+      checkDirectory()
+      rmdirSync(lockDir)
+    }
+    return { check, release }
+  }
+
+  let waitingOn: string | undefined
   while (Date.now() < deadline) {
+    checkState()
     try {
-      await mkdir(lockDir)
-      await Bun.write(join(lockDir, 'pid'), String(process.pid))
-      return async () => {
-        await rm(lockDir, { recursive: true, force: true })
-      }
+      mkdirSync(lockDir)
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
-      const owner = Number(await readFile(join(lockDir, 'pid'), 'utf8').catch(() => ''))
-      let alive = Number.isInteger(owner) && owner > 0
-      if (alive) {
-        try {
-          process.kill(owner, 0)
-        } catch {
-          alive = false
+      if (!(error instanceof Error && 'code' in error && error.code === 'EEXIST')) throw error
+      try {
+        const lock = directoryId(lockDir)
+        const age = Date.now() - lstatSync(lockDir).mtimeMs
+        if (age >= 2_000) {
+          const entry = owner()
+          if (!entry || !ownerAlive(entry.value)) {
+            if (waitingOn && waitingOn !== lock) unsafeLock()
+            guard(lock, entry).release()
+            continue
+          }
         }
-      }
-      const age =
-        Date.now() -
-        (await stat(lockDir)
-          .then((entry) => entry.mtimeMs)
-          .catch(() => 0))
-      if (!alive && age >= 2_000) {
-        await rm(lockDir, { recursive: true, force: true })
-        continue
+        waitingOn ??= lock
+      } catch (cause) {
+        // The current owner can release between our reads.
+        if (!(cause instanceof Error && 'code' in cause && cause.code === 'ENOENT')) throw cause
       }
       await Bun.sleep(25)
+      continue
     }
+    const lock = directoryId(lockDir)
+    guard(lock, undefined).check()
+    writeFileSync(pid, String(process.pid), { flag: 'wx' })
+    const entry = owner()
+    if (entry?.value !== String(process.pid)) unsafeLock()
+    return guard(lock, entry)
   }
 
   throw new BuildError('Timed out waiting for another build to finish.', {
@@ -435,7 +498,7 @@ async function checkedBuild(
   const logger = options.logger ?? console
   const totalStarted = performance.now()
   const lockStarted = performance.now()
-  const releaseBuildLock = await acquireBuildLock(context)
+  const lock = await acquireBuildLock(context)
   const lockMs = Math.round(performance.now() - lockStarted)
   const stageDir = stagedDistDir(context)
   const stageContext = withDistDir(context, stageDir)
@@ -443,6 +506,7 @@ async function checkedBuild(
   let result: BuildResult
 
   try {
+    lock.check()
     validateRepairPaths?.()
     await rm(stageDir, { recursive: true, force: true })
     const capture =
@@ -472,7 +536,15 @@ async function checkedBuild(
     } else {
       await seedBuildCache(context.distDir, stageDir, context.rootDir)
       const linkSources = new Map<string, BuildErrorFrame | null>()
-      result = await buildInto(stageContext, logger, linkSources, undefined, capture ? remember : undefined, inspection)
+      result = await buildInto(
+        stageContext,
+        logger,
+        linkSources,
+        lock.check,
+        undefined,
+        capture ? remember : undefined,
+        inspection,
+      )
 
       // A dev request can arrive during validation. Never serve a build that may still fail checks.
       t = performance.now()
@@ -492,6 +564,7 @@ async function checkedBuild(
     result.timings.check = Math.round(performance.now() - t)
     t = performance.now()
     if (current && !(await current())) throw superseded
+    lock.check()
     if (changed) publishText(context.distDir, stageDir, changed.files)
     else backupDir = await publishStagedDist(context, stageDir)
     if (snapshot && process.send) {
@@ -522,7 +595,7 @@ async function checkedBuild(
       .catch((error: unknown) => {
         if (current) throw error
       })
-      .finally(releaseBuildLock)
+      .finally(lock.release)
   }
 }
 
@@ -530,6 +603,7 @@ async function buildInto(
   context: BuildContext,
   logger: BuildLogger,
   linkSources: Map<string, BuildErrorFrame | null>,
+  checkLock: () => void,
   encodePlan?: Record<string, ImageEncodeOptions>,
   capture?: (snapshot: Snapshot) => void,
   inspection?: { current: DependencyCapture; siteUrl: string },
@@ -730,7 +804,7 @@ async function buildInto(
     }
     linkSources.clear()
     if (inspection) inspection.current = new DependencyCapture(context.rootDir)
-    const result = await buildInto(context, logger, linkSources, imageOptions, capture, inspection)
+    const result = await buildInto(context, logger, linkSources, checkLock, imageOptions, capture, inspection)
     result.timings['image-plan'] = Math.round(performance.now() - t0 - result.totalMs)
     return result
   }
@@ -764,6 +838,7 @@ async function buildInto(
   await writeRobots(context.distDir, site.url, site.robots?.groups)
   await writeFeeds(context.distDir, site, posts)
 
+  checkLock()
   await writeComponentsReadme(context.rootDir, templates, schemas)
 
   const routeExtrasBySlug = new Map(
