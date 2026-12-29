@@ -479,6 +479,7 @@ test('same-host image queries remain uncertain even when deletion passes checks'
       'src/pages/style.html': `<div style="color:#fff;background-image:url(${query})"></div>`,
       'src/pages/list.html': `<img srcset="https://cdn.test/p#a 1x, ${query} 2x">`,
       'src/pages/compact.html': `<img srcset="https://cdn.test/p,${query}">`,
+      'src/pages/trim.html': `<img src="https://cdn.test${query} ">`,
       'src/pages/comma.html': `<img src="https://cdn.test/w=80,q=75${query}">`,
       'src/pages/share.html': `<a href="https://pin.test/create${query}&d=a,b">Share</a>`,
       'src/pages/ordinary.html': '<img src="/photo?label=a%20b">',
@@ -516,13 +517,36 @@ test('checker paths can reach an image through another asset directory', async (
       [hero]: pixel,
       'src/pages/uses.html': '<img src="/assets/images/hero.webp">',
       'src/pages/external.html': `<img src="https://cdn.test${path}">`,
+      'src/pages/cdn.html': `<video poster="https://cdn.test${path}"></video>`,
+      'src/pages/local.html': `<video poster="https://fixture.test${path}"></video>`,
+      'src/pages/protocol.html': `<video poster="//fixture.test${path}"></video>`,
+      'src/pages/escaped.html': `<script type="application/ld+json">{"@context":"https://schema.org","@type":"Thing","image":"https://fixture.test${path.replace('..', '%2e%2e')}"}</script>`,
+      'src/pages/list.html': `<img srcset="https://fixture.test${path} 2x">`,
+      'src/pages/style.html': `<div style="background:url(https://fixture.test${path})"></div>`,
+      'src/pages/anchor.html': `<a href="https://fixture.test${path}">Image</a>`,
+      'src/pages/apostrophe.html': `<video poster="/assets/files/it's/../../images/hero.webp"></video>`,
+      'src/pages/paren.html': '<video poster="/assets/files/a)/../../images/hero.webp"></video>',
+      'src/pages/file.html': '<a href="/assets/files/my%20file.pdf">File</a>',
+      'src/files/my file.pdf': 'File',
       'src/pages/schema.html': `<script type="application/ld+json">{"@context":"https://schema.org","@type":"Thing","image":"https://cdn.test/it's${path}"}</script>`,
       'src/pages/quote.html': `<img src="https://cdn.test/it's${path}">`,
       'src/pages/poster.html': `<video poster="https://cdn.test/it's${path}"></video>`,
     },
     async (site) => {
       const { dependencies } = await capture(site.dir)
-      expect(dependencies.uncertainImages).toEqual(['/poster/', '/quote/', '/schema/'])
+      expect(dependencies.uncertainImages).toEqual([
+        '/anchor/',
+        '/apostrophe/',
+        '/escaped/',
+        '/list/',
+        '/local/',
+        '/paren/',
+        '/poster/',
+        '/protocol/',
+        '/quote/',
+        '/schema/',
+        '/style/',
+      ])
       expect(dependencies.lookup(hero).direct).toEqual(['/uses/'])
       expect(dependencies.lookup(hero).effects).toContain('full-build')
       await site.write({ 'src/pages/uses.html': '<p>Gone</p>' })

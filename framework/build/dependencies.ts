@@ -1,5 +1,5 @@
 import { existsSync, lstatSync } from 'fs'
-import { basename, extname, join, normalize, relative, sep } from 'path'
+import { basename, extname, join, posix, relative, sep } from 'path'
 import { publicPathFromSlug } from '../runtime/lib/paths.js'
 import { extractBuiltPublicAssetRefs } from './check'
 import type { ComposeInstance } from './compose'
@@ -20,8 +20,14 @@ function add(edges: Edges, key: string, value: string) {
   edges.set(key, values)
 }
 
+// Keep parent segments until we know the site host. A quoted value can extend
+// past punctuation that ends the checker's free-text match.
+function possibleImagePath(src: string) {
+  return src.includes('assets/images/') || (src.includes('/assets/') && /(?:\/|%2f)(?:\.|%2e){2}(?:\/|%2f)/i.test(src))
+}
+
 // Match the checker's distPath treatment of escaped names and dot segments.
-function checkerImage(src: string, siteUrl?: string) {
+function checkerImage(src: string, siteUrl: string) {
   return (
     src.includes('/assets/') &&
     extractBuiltPublicAssetRefs(src, siteUrl).some((ref) => {
@@ -30,7 +36,7 @@ function checkerImage(src: string, siteUrl?: string) {
       } catch {
         // The checker keeps malformed escapes literal.
       }
-      return normalize(ref).startsWith('/assets/images/')
+      return posix.normalize(ref).startsWith('/assets/images/')
     })
   )
 }
@@ -40,7 +46,7 @@ function checkerImage(src: string, siteUrl?: string) {
 function imageSource(key: string, path: string, siteUrl: string) {
   const src = key.slice(key.indexOf(':') + 1)
   const opaque = key.startsWith('opaque:')
-  if (opaque && !/^(?:https?:)?\/\/\S+$/i.test(src)) return null
+  if (opaque && !/^(?:https?:)?\/\/\S+$/i.test(src.trim())) return null
   if (path === shell && !src.startsWith('/') && !URL.canParse(src)) return null
   const base = new URL(path === shell ? '/' : path, siteUrl)
   const url = URL.parse(src, base)
@@ -207,7 +213,7 @@ export class DependencyCapture {
     if (!body.includes('assets/') && !body.includes('%') && !body.includes('\\') && !body.includes('{{')) return
     const inspect = (text: string) => {
       if (text.includes('{{')) this.dynamic.add(owner)
-      if (text.includes('assets/images/') || imageQuery(text) || checkerImage(text)) add(edges, owner, 'opaque:' + text)
+      if (possibleImagePath(text) || imageQuery(text)) add(edges, owner, 'opaque:' + text)
     }
     try {
       JSON.parse(body, (key, value: unknown) => {
@@ -244,7 +250,7 @@ export class DependencyCapture {
       }
       const source = img && name === 'src'
       if (source && src) add(edges, owner, 'url:' + src)
-      if (imageQuery(src) || (!source && (src.includes('assets/images/') || checkerImage(src)))) {
+      if (imageQuery(src) || (!source && possibleImagePath(src))) {
         if (img && name === 'srcset') {
           const variants = this.variants.get(readAttr(token.attrs, 'src') ?? '')
           if (variants && src.split(', ').every((candidate) => variants.has(candidate))) continue
