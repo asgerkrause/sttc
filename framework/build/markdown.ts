@@ -419,17 +419,6 @@ const CLOSING_END_RE = /<\/[A-Z][A-Za-z0-9]*\s*>\s*$/
 const LIST_ITEM_RE = /^( {0,3})([-*+]|\d{1,9}\.)(\s+)(.*)$/
 const QUOTE_PREFIX_RE = /^ {0,3}>\s?/
 
-/** A converted line can continue an indented list, enter quotes, then start one item.
- * The first line of that item treats any further quote or list marker as text. */
-export function escapeComponentStarts(source: string) {
-  return source.replace(/(?:^|\n)[^\n<]*<(?=[A-Z][A-Za-z0-9]*(?:\s|\/?>))/g, (start) => {
-    let prefix = start.slice(0, -1).trimStart()
-    while (prefix.startsWith('>')) prefix = prefix.replace(QUOTE_PREFIX_RE, '').trimStart()
-    if (prefix && prefix.match(LIST_ITEM_RE)?.[4] !== '') return start
-    return start.slice(0, -1) + '\\<'
-  })
-}
-
 function isTableStart(lines: string[], i: number) {
   return !!lines[i]?.includes('|') && /^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)+\|?\s*$/.test(lines[i + 1] ?? '')
 }
@@ -546,19 +535,18 @@ function interruptsParagraph(lines: string[], i: number, open: string[]) {
   return componentLength(line, [], (token) => token.kind !== 'open') >= line.trimEnd().length
 }
 
-/** Block parsing precedes inline parsing. Fold breaks that could expose a component
- * example, including lines a surrounding list can strip of their indentation. */
-export function inlineCodeText(code: string, ticks: string) {
-  if (!/[\r\n]/.test(code) || !/<[A-Z]/.test(code)) return code
-  const normalized = code.replace(/\r\n?/g, '\n')
-  const lines = (ticks + normalized + ticks).split('\n').map((line) => line.trimStart())
-  if (FENCE_RE.test(lines[0]) || lines.some((line, i) => i > 0 && (!line || interruptsParagraph(lines, i, []))))
-    return normalized.replaceAll('\n', ' ')
-  return normalized
+type BlockOptions = MarkdownOptions & { scan?: { components: Map<number, string>; continued: Set<number> } }
+
+/** Inspect block boundaries without rendering inline content or passing markup through.
+ * The line numbers include enclosing quotes and lists and start at zero. */
+export function scanBlocks(source: string) {
+  const scan = { components: new Map<number, string>(), continued: new Set<number>() }
+  tokenize(normalizeSource(source).split('\n'), { line: 0, scan })
+  return scan
 }
 
 /** `interrupts` tells whether an unindented line right after an item's text ends the list. */
-function renderList(lines: string[], start: number, opts: MarkdownOptions, interrupts: (i: number) => boolean) {
+function renderList(lines: string[], start: number, opts: BlockOptions, interrupts: (i: number) => boolean) {
   // Another bullet starts another list. Numbers only have to be numbers.
   const kind = (marker = '') => marker.replace(/\d+/, '')
   const first = lines[start]?.match(LIST_ITEM_RE)?.[2]
@@ -612,7 +600,7 @@ function renderList(lines: string[], start: number, opts: MarkdownOptions, inter
  * In a list item, the first line is text, code, or a component, so `- 2019. A year` and `- > 90%` keep their
  * characters. `inList` also counts for quotes inside the item.
  */
-function tokenize(source: string[], opts: MarkdownOptions, inItem = false, inList = inItem): Block[] {
+function tokenize(source: string[], opts: BlockOptions, inItem = false, inList = inItem): Block[] {
   const lines = [...source]
   /** Component tags whose closing tag is in a later block. */
   const open: string[] = []
@@ -635,7 +623,7 @@ function tokenize(source: string[], opts: MarkdownOptions, inItem = false, inLis
   let start = 0
   let reusable = false
   // A nested item or quote can disqualify its whole block, but has no independent source span.
-  const nested: MarkdownOptions = opts.onBlock
+  const nested: BlockOptions = opts.onBlock
     ? {
         ...opts,
         onBlock(_, lines) {
@@ -688,6 +676,10 @@ function tokenize(source: string[], opts: MarkdownOptions, inItem = false, inLis
 
     const heading = !itemText && line.match(/^(#{1,6})\s+(.*)$/)
     if (heading) {
+      if (opts.scan) {
+        i++
+        continue
+      }
       const depth = heading[1].length
       const content = inline(heading[2].trim(), at)
       const id = slugify(stripTags(dropLines(content)))
@@ -719,6 +711,7 @@ function tokenize(source: string[], opts: MarkdownOptions, inItem = false, inLis
         buf.push(lines[i])
         i++
       }
+      if (opts.scan) continue
       const table = renderTable(buf, at, at.line)
       add(table.html, false, table.complete)
       continue
@@ -762,8 +755,11 @@ function tokenize(source: string[], opts: MarkdownOptions, inItem = false, inLis
       if (length) {
         const rest = html.slice(length)
         const block = rest.trim() ? html.slice(0, length) : html
-        assertSafePassthrough(block, at)
-        add(block, false, false)
+        if (opts.scan) opts.scan.components.set(at.line, block)
+        else {
+          assertSafePassthrough(block, at)
+          add(block, false, false)
+        }
         if (!rest.trim()) i = end
         else {
           // Text after a component is ordinary markdown.
@@ -781,13 +777,17 @@ function tokenize(source: string[], opts: MarkdownOptions, inItem = false, inLis
       buf.push(lines[i])
       i++
     }
+    if (opts.scan) {
+      for (let n = 1; n < buf.length; n++) opts.scan.continued.add(at.line + n)
+      continue
+    }
     const content = inline(buf.join('\n').trim(), at)
     add(`<p>${line.startsWith('<') ? content : content.replaceAll('\n', ' ')}</p>`, true)
   }
   return blocks
 }
 
-function renderLines(lines: string[], opts: MarkdownOptions, inList = false) {
+function renderLines(lines: string[], opts: BlockOptions, inList = false) {
   return tokenize(lines, opts, false, inList)
     .map((block) => block.content)
     .join('\n')

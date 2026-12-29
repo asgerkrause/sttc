@@ -1141,11 +1141,89 @@ const mixedSource = publicQuote + '\n\n' + secret
 const literalNote = '&lt;Note&gt;Example&lt;/Note&gt;'
 const quotedNote = '\\<Note>Example</Note>'
 
+test.each([
+  ['<Your name>\n' + secret, '\\<Your name>'],
+  ['<Note>\n' + secret + '\n\nVisible\n\n<Copy>&lt;/Note&gt;</Copy>', '\\<Note>\n\nVisible\n\n</Note>'],
+  ['  <Missing>\n' + secret + '\n\nVisible\n\n<Copy>&lt;/Missing&gt;</Copy>', '  \\<Missing>\n\nVisible\n\n</Missing>'],
+  ['<Missing> is a placeholder\n' + secret, '<Missing> is a placeholder'],
+  ['- <Note>\n' + secret + '\n\nVisible\n\n<Copy>&lt;/Note&gt;</Copy>', '- <Note>\n\nVisible\n\n</Note>'],
+])('assembled feed keeps source examples literal after omissions for %s', async (body, expected) => {
+  const story = 'content/posts/story.md'
+  await withSite(
+    { ...files, 'src/templates/post.html': article, 'src/components/Copy.html': '{{slot}}', [story]: post(body) },
+    async (site) => {
+      await site.build()
+      const feed = JSON.parse(await site.dist('feed.json')).items[0].content_text
+      expect(feed).toBe(expected)
+      expect(render(feed)).not.toMatch(/<(Note|Missing|Your)\b/)
+      await site.write({ [story]: post(feed) })
+      await site.build()
+      expect(await site.dist('insights/story/index.html')).toContain(`<article>${render(feed)}</article>`)
+    },
+  )
+})
+
 for (const [encoded, literal] of [
   [literalNote, '<Note>Example</Note>'],
   ['&lt;Missing /&gt;', '<Missing />'],
 ]) {
   const escapedTag = '\\' + literal
+  test.each(['<Frame text="{{body}}" />', '<Image src="pic" alt="{{body}}" />'])(
+    'assembled feed keeps decoded examples literal through %s and a visible article',
+    async (layout) => {
+      const story = 'content/posts/story.md'
+      await withSite(
+        {
+          ...files,
+          'src/components/Copy.html': '{{slot}}',
+          'src/components/Frame.html': '<p>{{text}}</p>',
+          'src/components/Image.html': await Bun.file('templates/default/src/components/Image.html').text(),
+          'src/images/pic.png': picture,
+          'src/templates/post.html': layout + article,
+          [story]: post(`<Copy>${encoded}</Copy>`),
+        },
+        async (site) => {
+          await site.build()
+          const feed = JSON.parse(await site.dist('feed.json')).items[0].content_text
+          expect(render(feed)).toContain(encoded)
+          await site.write({ [story]: post(feed) })
+          await site.build()
+          expect(await site.dist('insights/story/index.html')).toContain(`<article>${render(feed)}</article>`)
+        },
+      )
+    },
+  )
+  const block = '```\n' + literal + '\n```'
+  const linked = '<a href="/"><pre><code>' + encoded + '</code></pre></a>'
+  test.each([
+    ['&gt; <code>Preview&#10;' + encoded + '</code>', '> `Preview ' + literal + '`'],
+    ['# <code>Preview&#10;' + encoded + '</code>', '# `Preview ' + literal + '`'],
+    ['&gt; - <code>Preview&#10;' + encoded + '</code>', '> - `Preview ' + literal + '`'],
+    [linked, block + '\n[/](/)'],
+    ['<ul><li>' + linked + '</li></ul>', '- ' + (block + '\n[/](/)').replaceAll('\n', '\n  ')],
+    ['<strong><pre><code>' + encoded + '</code></pre></strong>', block],
+  ])('assembled feed keeps code intact in %s', async (input, expected) => {
+    const story = 'content/posts/story.md'
+    await withSite(
+      {
+        ...files,
+        'src/templates/post.html': article,
+        'src/components/Copy.html': '{{slot}}',
+        [story]: post(`<Copy>${input}</Copy>\n\n${secret}`),
+      },
+      async (site) => {
+        await site.build()
+        const feed = JSON.parse(await site.dist('feed.json')).items[0].content_text
+        expect(feed).toBe(expected)
+        const html = render(feed)
+        expect(html).toContain(encoded + '</code>')
+        if (input.includes('href')) expect(html).toContain('<a href="/">/</a>')
+        await site.write({ [story]: post(feed) })
+        await site.build()
+        expect(await site.dist('insights/story/index.html')).toContain(`<article>${html}</article>`)
+      },
+    )
+  })
   test.each([
     ['-&emsp;' + encoded, '-\u2003' + escapedTag],
     ['1.&thinsp;' + encoded, '1.\u2009' + escapedTag],

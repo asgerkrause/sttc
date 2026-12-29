@@ -1,7 +1,12 @@
 import type { PostBlock, PostBody } from './compose'
 import { decodeEntities, sliceHtmlText } from './html'
-import { escapeComponentStarts, inlineCodeText, normalizeSource } from './markdown'
-import { htmlTokens, readAttr, readAttrs, type HtmlToken } from './tags'
+import { normalizeSource, scanBlocks } from './markdown'
+import { slotMark } from './marks'
+import { htmlTokens, isComponentOpen, readAttr, readAttrs, type HtmlToken } from './tags'
+
+// Keep generated multiline examples identifiable until we know their final Markdown block.
+const CODE_SPAN = slotMark(0)
+const BLOCK_FENCE = '```\x02'
 
 const BLOCK_TAGS = new Set([
   'address',
@@ -131,7 +136,6 @@ function readTag(html: string, { kind, name, attrs, index, end }: HtmlToken) {
 
 type PostCopy = PostBody['copies'][number] & {
   started?: boolean
-  templatePre?: boolean
   output: string
   visible?: boolean
   chunks: (PostBlock | string)[]
@@ -331,11 +335,7 @@ function preText(element: Element, parent?: Element): string {
   if (element.name === 'br') return '\n'
   const inner = renderAll(element, null)
   // A template's fence never reaches the feed. Keep the post's indentation before adding block breaks.
-  let body = inner
-  if (parent && element.copy && !parent.copy) {
-    element.copy.templatePre = true
-    body = keep(codeText(inner))
-  }
+  const body = parent && element.copy && !parent.copy ? keep(codeText(inner)) : inner
   return BREAK_TAGS.has(element.name) ? `\n${body}\n` : body
 }
 
@@ -424,7 +424,10 @@ function list(element: Element, rank: number, nested: boolean) {
     let continuation = sublist ? body.replace(/\s*\n\0(?!\0)|\n\0/g, '\n' + indent) : body
     // A block fence starts the item, follows a paragraph or belongs to a nested item.
     // Add each enclosing marker's width to the content and the closing fence.
-    if (body.includes('\x02') && (sublist || body.startsWith('```') || body.includes('\n\n```'))) {
+    if (
+      body.includes('\x02') &&
+      (sublist || body.startsWith('```') || body.includes('\n\n```') || (item.copy && body.includes(BLOCK_FENCE)))
+    ) {
       // Only loose items wrap their prose in paragraphs. Don't introduce a blank line in tight ones.
       if (!sublist && !item.children.some((child) => typeof child !== 'string' && child.name === 'p'))
         continuation = continuation.replace(/\n{2,}/g, '\n')
@@ -458,13 +461,16 @@ function render(element: Element, limit: number, inList: boolean): string {
     }
     const inner = renderAll(element, rank)
     if (name === 'code') {
-      const raw = codeText(inner)
-      const ticks = backticks(raw, 1)
-      const code = element.copy ? inlineCodeText(raw, ticks) : raw
+      const code = codeText(inner)
       if (element.copy && code) element.copy.visible = true
-      // Separate touching runs. Multi-tick spans also strip one space from paired edges.
-      const pad = ticks.length > 1 && (/^`|`$/.test(code) || (code.startsWith(' ') && code.endsWith(' '))) ? ' ' : ''
-      return ticks + keep(pad + code + pad) + ticks
+      if (element.copy && /[\r\n]/.test(code) && /<[A-Z]/.test(code))
+        return CODE_SPAN + keep(code.replace(/\r\n?/g, '\n')) + CODE_SPAN
+      return keep(codeSpan(code))
+    }
+    // A block fence cannot open or close inside inline delimiters. Keep its link separately.
+    if (element.copy && inner.includes(BLOCK_FENCE)) {
+      const url = name === 'a' && readAttr(attrs, 'href')
+      return url ? `${inner.trimEnd()}\n[${url}](${url})\n` : inner
     }
     if (name === 'a') {
       const label = text(inner)
@@ -498,7 +504,7 @@ function renderAll(element: Element, limit: number | null, inList = false) {
       const value = limit === null ? preText(child, element) : render(child, limit, inList)
       const { copy, original } = child
       if (limit === FLOW && !inList && copy?.convert && original && child.closed && value.trim()) {
-        const before = convertedMarkdown(copy)
+        const before = markdown(copy.output)
         if (before) copy.chunks.push(before)
         copy.chunks.push(original)
         copy.output = ''
@@ -509,19 +515,63 @@ function renderAll(element: Element, limit: number | null, inList = false) {
   return out
 }
 
-/** Check converted lines after joining visible text and decoding references, while
- * code newlines are still protected. Escaped template copies already hold plain text. */
-function convertedMarkdown(copy: PostCopy) {
-  const value = markdown(copy.output)
-  if (copy.plain || !value.includes('<')) return restore(value)
-  // Restore list indentation. Only a template's unfenced preformatted lines need their newlines back too.
-  const source = copy.templatePre ? restore(value) : value.replaceAll('\0', ' ')
-  return restore(escapeComponentStarts(source))
+function codeSpan(code: string) {
+  const ticks = backticks(code, 1)
+  // Separate touching runs. Multi-tick spans also strip one space from paired edges.
+  const pad = ticks.length > 1 && (/^`|`$/.test(code) || (code.startsWith(' ') && code.endsWith(' '))) ? ' ' : ''
+  return ticks + pad + code + pad + ticks
+}
+
+/** An escaped template can print the post's existing component source. Decoding
+ * its attributes must not introduce another call inside that source. */
+function openings(blocks: Map<number, string>) {
+  const tags = []
+  for (const block of blocks.values())
+    for (const token of htmlTokens(block)) if (isComponentOpen(token)) tags.push(block.slice(token.index, token.end))
+  return tags.join('\n')
+}
+
+/** Recheck the complete feed as Markdown. An omission can leave a tag alone on a
+ * line, pair it with a later closer, or move part of an inline span outside a quote. */
+function literalExamples(content: string, plainSource?: string) {
+  if (!/<[A-Z]/.test(content)) return content
+  const parts = content.split(CODE_SPAN)
+  let text = parts.map((part, i) => (i % 2 ? codeSpan(part) : part)).join('')
+  let scan = scanBlocks(text)
+  if (parts.length > 1) {
+    // Inline spans cannot cross paragraph boundaries. Only fold affected spans.
+    let line = 0
+    const folded = parts
+      .map((part, i) => {
+        const start = line
+        line += part.split('\n').length - 1
+        if (!(i % 2)) return part
+        for (let n = start + 1; n <= line; n++) if (!scan.continued.has(n)) return codeSpan(part.replaceAll('\n', ' '))
+        return codeSpan(part)
+      })
+      .join('')
+    if (text !== folded) {
+      text = folded
+      scan = scanBlocks(text)
+    }
+  }
+  if (plainSource && openings(scan.components) === openings(scanBlocks(plainSource).components)) return text
+  // Escaping an outer call can reveal another block in its body.
+  while (scan.components.size) {
+    const lines = text.split('\n')
+    for (const [index, block] of scan.components)
+      if (/^<[A-Z]/.test(block)) lines[index] = lines[index].replace('<', '\\<')
+    const next = lines.join('\n')
+    if (next === text) break
+    text = next
+    scan = scanBlocks(text)
+  }
+  return text
 }
 
 /** Keep the author's separators only across uninterrupted runs of visible Markdown. */
 function postMarkdown(copy: PostCopy, source: string) {
-  const tail = convertedMarkdown(copy)
+  const tail = markdown(copy.output)
   if (!copy.chunks.length) return tail
   const lines = normalizeSource(source).split('\n')
   let out = ''
@@ -544,22 +594,24 @@ export function feedMarkdown({ html, copies }: PostBody, source: string) {
   for (const copy of bodies) {
     if (!copy.visible) continue
     const content = postMarkdown(copy, source)
-    if (content) return copy.convert ? content : source
+    if (content) return copy.convert ? literalExamples(content, copy.plain ? source : undefined) : source
   }
   return ''
 }
 
 /** Conservative, deterministic rendered-HTML to Markdown for agent-readable route alternates. */
 export function htmlToMarkdown(html: string) {
-  return restore(markdown(renderAll(parse(html), FLOW)))
+  return markdown(renderAll(parse(html), FLOW))
 }
 
 function markdown(output: string) {
-  return decodeEntities(output)
-    .replace(/\u00a0/g, ' ')
-    .replace(/\r/g, '')
-    .replace(/[ \t]+\n/g, '\n')
-    .replace(/\n[ \t]+/g, '\n')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim()
+  return restore(
+    decodeEntities(output)
+      .replace(/\u00a0/g, ' ')
+      .replace(/\r/g, '')
+      .replace(/[ \t]+\n/g, '\n')
+      .replace(/\n[ \t]+/g, '\n')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim(),
+  )
 }
