@@ -1639,3 +1639,26 @@ test.each([
     },
   )
 })
+
+test.each(['<code>{{body}}</code>', '<code><span>{{body}}</span></code>', '<Snippet>{{body}}</Snippet>'])(
+  'the feed preserves significant whitespace inside template code in %s',
+  async (layout) => {
+    const story = 'content/posts/story.md'
+    await withSite(
+      {
+        ...files,
+        'src/templates/post.html': layout,
+        'src/components/Copy.html': '{{slot}}',
+        'src/components/Snippet.html': '<code>{{slot}}</code>',
+        [story]: post('<Copy>str.replaceAll("&nbsp;", " ")<span hidden>OMIT</span></Copy>'),
+      },
+      async (site) => {
+        await site.build()
+        expect(JSON.parse(await site.dist('feed.json')).items[0].content_text).toBe('str.replaceAll("\u00a0", " ")')
+        await site.write({ [story]: post('<Copy>if active:\n    print(1)<span hidden>OMIT</span></Copy>') })
+        await site.build()
+        expect(JSON.parse(await site.dist('feed.json')).items[0].content_text).toBe('if active:\n    print(1)')
+      },
+    )
+  },
+)
