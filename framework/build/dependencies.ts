@@ -26,20 +26,19 @@ function possibleImagePath(src: string) {
   return src.includes('assets/images/') || (src.includes('/assets/') && /(?:\/|%2f)(?:\.|%2e){2}(?:\/|%2f)/i.test(src))
 }
 
-// Match the checker's distPath treatment of escaped names and dot segments.
-function checkerPath(ref: string) {
+// Both requestPath and distPath decode once and keep malformed escapes literal.
+function decodePath(ref: string) {
   try {
-    ref = decodeURIComponent(ref)
+    return decodeURIComponent(ref)
   } catch {
-    // The checker keeps malformed escapes literal.
+    return ref
   }
-  return posix.normalize(ref)
 }
 
 function checkerImage(refs: string[], direct?: string) {
   for (const ref of refs) {
     for (const candidate of assetCandidates(ref)) {
-      const path = checkerPath(candidate)
+      const path = posix.normalize(decodePath(candidate))
       if (!path.startsWith('/assets/images/')) continue
       // Even a direct URL can hide a fallback to a different master.
       if (!direct || (path !== direct && path.endsWith('.webp'))) return true
@@ -67,17 +66,20 @@ function imageSource(key: string, path: string, siteUrl: string) {
   const refs = attrAssetRefs('src', source, siteUrl)
   // A space or quote can end the checker's external URL before a local asset.
   if (url.host !== base.host) return checkerImage(refs) ? null : undefined
-  if (!url.pathname.startsWith('/assets/images/')) {
+  // The browser resolves dot segments before the server decodes the request path.
+  const pathname = decodePath(url.pathname).replace(/\/$/, '')
+  if (!pathname.startsWith('/assets/images/')) {
     // The checker can find an asset below the route root or before URL dot-segment normalization.
-    if (url.pathname.includes('/assets/images/') || src.includes('/assets/images/')) return null
+    if (pathname.includes('/assets/images/') || src.includes('/assets/images/')) return null
+    if (posix.normalize(pathname).startsWith('/assets/images/')) return null
     if (src.includes('/assets/') && src.includes('%')) return null
     // Whole attributes preserve punctuation that ends a free-text match.
     if (checkerImage(refs)) return null
     return textImage(src, siteUrl) ? null : undefined
   }
-  const name = url.pathname.match(/^\/assets\/images\/([^/]+)\.webp$/)?.[1]
+  const name = pathname.match(/^\/assets\/images\/([^/]+)\.webp$/)?.[1]
   // The browser can still load this image when the checker also depends on another.
-  return name ? { key: 'image:' + name, uncertain: checkerImage(refs, url.pathname) } : null
+  return name ? { key: 'image:' + name, uncertain: checkerImage(refs, pathname) } : null
 }
 
 function imageQuery(src: string) {
