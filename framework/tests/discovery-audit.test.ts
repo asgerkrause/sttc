@@ -290,3 +290,17 @@ test('route head metadata includes template links and schemas but only counts do
       expect.objectContaining({ route: '/hidden/index.md/about/', message: 'Missing or duplicate title' }),
     )
   }))
+
+test('public Markdown and JSON files cannot contain excluded descendants', () =>
+  fixture(async (root) => {
+    const src = join(root, 'src')
+    await cp('templates/default/src', src, { recursive: true })
+    await writeFile(join(src, 'pages/a.html'), '<h1>A</h1>')
+    for (const suffix of ['md', 'json']) {
+      const folder = join(src, 'pages/a.' + suffix)
+      await mkdir(folder, { recursive: true })
+      await writeFile(join(folder, 'child.html'), '<head><SEO unlisted /></head><h1>Hidden</h1>')
+    }
+    const { audit } = await checked(root)
+    expect(audit()).toEqual([])
+  }))

@@ -21,17 +21,16 @@ function read(dist: string, file: string) {
   try {
     let path = dist
     if (!lstatSync(path).isDirectory()) return null
-    for (const part of file.split('/')) {
+    const parts = file.split('/')
+    for (const [index, part] of parts.entries()) {
       if (!part || part === '.' || part === '..' || part.includes('\\')) return
       path = join(path, part)
       const stat = lstatSync(path, { throwIfNoEntry: false })
       if (!stat) return
-      if (stat.isSymbolicLink()) return null
+      if (stat.isFile()) return index === parts.length - 1 ? readFileSync(path, 'utf8') : undefined
+      if (!stat.isDirectory()) return null
     }
-    const entry = lstatSync(path)
     // A public descendant can require a directory named index.md.
-    if (entry.isDirectory()) return
-    return entry.isFile() ? readFileSync(path, 'utf8') : null
   } catch {
     return null
   }
