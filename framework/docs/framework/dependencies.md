@@ -1,6 +1,20 @@
 # Inspect a checked build
 
-Use the internal build API from this checkout.
+Run these commands at the root of a trusted project. Each query runs project loaders, rebuilds and checks production output with `SNZ_DEV` unset, updates caches and replaces `dist/` on a successful build. Even an unknown route can rebuild the site. Keep a separate checkout for dev if you need its output.
+
+```sh
+bunx --no-install sttc inspect
+bunx --no-install sttc inspect /work/
+bunx --no-install sttc impact src/components/Badge.html --json
+```
+
+Start with the route list. Use a public path with or without the trailing slash to see the owner. For a static page or content record, the report also shows where that file is used. Generated identifiers such as `generated:tag:art` have no file to edit. Ask about the contributing record or template instead.
+
+Use a project-relative filename with forward slashes. The command rejects symlinks, directories, absolute paths and dot segments. An existing untracked file gets `new-or-unknown` and requires a full build. A missing file fails. A fresh graph cannot distinguish a deletion from a typo. Restore the file or check its spelling. After editing, run `sttc check` even if neither list contains a route.
+
+## Internal API
+
+From this checkout, use the same capture directly.
 
 ```ts
 import { buildWithDependencies } from './framework/build/index'
@@ -9,7 +23,7 @@ const { dependencies } = await buildWithDependencies({ rootDir: process.cwd() })
 const badge = dependencies.lookup('src/components/Badge.html')
 ```
 
-The promise resolves after the usual checks and publication. A failed build rejects. Discard earlier evidence on every edit or failure. Each call starts fresh and keeps only the final image planning pass. Ordinary builds, CLI output, dev snapshots and published files carry no graph.
+The promise resolves after the usual checks and publication. A failed build rejects. Discard earlier evidence on every edit or failure. Each call starts fresh and keeps only the final image planning pass. Ordinary builds, dev snapshots and published files carry no graph. Only the inspection commands report dependency evidence.
 
 ## Read the result
 

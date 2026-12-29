@@ -126,7 +126,8 @@ if (cmd === 'create') {
   process.exit(0)
 }
 
-if (command) {
+const inspection = cmd === 'inspect' || cmd === 'impact'
+if (command && !inspection) {
   for (const arg of rest) if (arg !== '--' && !command.flags.includes(arg)) invalid(arg)
 }
 if (cmd === 'audit') {
@@ -141,10 +142,10 @@ if (cmd === 'commands') {
 }
 const entry = command?.entry ?? delegated.get(cmd)
 if (!entry) usage()
-if (cmd === 'types' || cmd === 'audit') {
+if (inspection || cmd === 'types' || cmd === 'audit') {
   // Trusted collection loaders may write to stdout. Only forward the command's result.
-  const proc = spawn([process.execPath, join(frameworkRoot, entry), ...rest], {
-    stdout: rest.includes('--json') ? 'ignore' : 'inherit',
+  const proc = spawn([process.execPath, join(frameworkRoot, entry), ...(inspection ? args : rest)], {
+    stdout: inspection || rest.includes('--json') ? 'ignore' : 'inherit',
     stderr: 'inherit',
     ipc(message: unknown) {
       if (typeof message === 'string') console.log(message)

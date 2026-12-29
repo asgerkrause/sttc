@@ -1,6 +1,6 @@
 # JSON command output, version 1
 
-`sttc --help`, `sttc help check` and `bun run new --help` print the command guide and exit zero without building or writing. Help takes precedence over `--json` and `--force`. An unsupported option such as `--lauch` fails before a build starts. With `--json`, migrate, audit, types, build, check and doctor report the argument error in the same version 1 format.
+`sttc --help`, `sttc help check` and `bun run new --help` print the command guide and exit zero without building or writing. Help takes precedence over `--json` and `--force`. An unsupported option such as `--lauch` fails before a build starts. With `--json`, inspect, impact, migrate, audit, types, build, check and doctor report the argument error in the same version 1 format.
 
 ## Discover the installed CLI
 
@@ -17,6 +17,16 @@ Each entry in the `commands` array describes one invocation. Match the complete 
 Request `--json` only when `output.json` exists. Validate the returned version and command against that pair. Global `-h` and `--help` print text even with `--json`. Unknown commands and commands without JSON support retain text errors.
 
 Machine errors include a stable `code`. Use `INVALID_ARGUMENT` for rejected CLI arguments, `BUILD_ERROR` for reported build or check errors and `UNEXPECTED_ERROR` for other caught exceptions. Warnings use `WARNING`. These categories preserve existing messages and source coordinates. Older v1 producers may omit codes.
+
+## Route owners and file impact
+
+Use [inspection](./dependencies.md) only in a trusted project. Both commands run loaders and publish a fresh checked production build to `dist/`. They accept one optional `--json` flag. They never accept `--skip-build` or `--allow-broken-links`.
+
+- `sttc inspect --json` lists all owners in `routes`. Each has a public `path`, a `kind` (`static`, `content` or `generated`) and a project-relative or synthetic `source`.
+- `sttc inspect /work/ --json` limits `routes` to one owner and includes its file's `impact` unless generated.
+- `sttc impact src/shell.html --json` returns `impact` with the queried `file` and [lookup fields](./dependencies.md#read-the-result). Its `routes` lists owners of direct and potential consumers. Check `shell` and `global` separately even when `routes` is empty.
+
+Version 1 successes include `effects` for the file or the whole site, site-wide `uncertainImages` and a `next` instruction. Loader stdout is suppressed. Run `sttc build` for detailed warnings. On any failure discard previous evidence. A caught error exits 1 and omits the report. Build diagnostics may contain local paths.
 
 ## Astro migration
 

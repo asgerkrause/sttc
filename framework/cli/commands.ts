@@ -8,6 +8,7 @@ const buildFlags = ['--json', '--profile', '--launch', '--allow-broken-links']
 const checkFlags = [...buildFlags, '--skip-build']
 const buildFiles =
   'Rebuilds dist/ and updates .snz/. Caches images in node_modules/.cache/sttc/ and stages output in dist.__next-* and dist.__prev-*.'
+const inspectionFiles = buildFiles + ' Runs trusted project loaders in a fresh checked production build.'
 const checkFiles = buildFiles + ' With --skip-build only reads existing output.'
 
 type Command = {
@@ -17,7 +18,7 @@ type Command = {
   options?: string[]
   files: string
   example: string
-  json?: 'commands' | 'build' | 'check' | 'types' | 'audit' | 'migrate'
+  json?: 'commands' | 'build' | 'check' | 'types' | 'audit' | 'migrate' | 'inspect' | 'impact'
 }
 
 // The scaffold and skill parsers own their arguments. Describe each runnable form separately.
@@ -87,6 +88,24 @@ const definitions: Command[] = [
     files: 'Runs project loaders and writes .snz/template-types.d.ts and .snz/html-custom-data.json.',
     example: 'types --json',
     json: 'types',
+  },
+  {
+    name: 'inspect',
+    entry: 'cli/inspect.ts',
+    argument: '[/route/]',
+    options: ['--json'],
+    files: inspectionFiles,
+    example: 'inspect / --json',
+    json: 'inspect',
+  },
+  {
+    name: 'impact',
+    entry: 'cli/inspect.ts',
+    argument: '<project/relative/file>',
+    options: ['--json'],
+    files: inspectionFiles,
+    example: 'impact src/shell.html --json',
+    json: 'impact',
   },
   {
     name: 'audit',
@@ -169,6 +188,9 @@ export const guide = `Usage: sttc <command> [options]
   sttc migrate astro <source> [--write <new-directory>] [--json]  Dry run unless --write is given
     ${migrationGuidance}
   sttc types [--json]         Generate TypeScript declarations and HTML completions
+  sttc inspect [/route/] [--json]  List route owners or inspect one route
+  sttc impact <project/relative/file> [--json]  Show direct and possible consumers
+    ${inspectionFiles}
   sttc audit --performance [--json]  Measure local route files and check performance.json
   sttc build  [${buildFlags.join('] [')}]
   sttc check  [${checkFlags.join('] [')}]

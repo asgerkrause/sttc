@@ -53,6 +53,8 @@ test('help wins over invalid arguments, writes and JSON, even for discovery', as
     ['commands', '--json', '--launch', '-h'],
     ['help', 'commands'],
     ['help', 'types'],
+    ['help', 'inspect'],
+    ['impact', '--json', '--help'],
     ['migrate', 'astro', '.', '--write', 'site', '--json', '--help'],
     ['help', 'migrate'],
     ['audit', '--bad', '--help'],
@@ -191,6 +193,11 @@ test('packed binary lists only installed commands from an empty directory with n
   const cwd = await empty()
   const guidance = 'Run from a trusted directory outside the source'
   expect(run(cwd, bin, 'help', 'migrate').stdout).toContain(guidance)
+  for (const command of ['inspect', 'impact']) {
+    const help = run(cwd, bin, command, '--help')
+    expect(help.stdout).toContain('sttc ' + command)
+    expect(help.stdout).toContain('Runs trusted project loaders')
+  }
   const invalid = run(cwd, bin, 'migrate', 'astro')
   expect(invalid.code).toBe(1)
   expect(invalid.stderr).toContain(guidance)
@@ -218,6 +225,8 @@ test('packed binary lists only installed commands from an empty directory with n
     'skills sync': ['--check'],
     'migrate astro': ['--write', '--json'],
     types: ['--json'],
+    inspect: ['--json'],
+    impact: ['--json'],
     audit: ['--performance', '--json'],
     build,
     check,
