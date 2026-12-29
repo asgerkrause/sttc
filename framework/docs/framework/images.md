@@ -74,6 +74,14 @@ Variants are named `hero-640.webp`. When another master is itself called `hero-6
 
 SVG files under `src/images/` are copied as they are, subfolders included.
 
+## Recover from an unsafe image cache
+
+`build` and `check` require real directories from `node_modules/` through the image cache. Each sidecar must be a regular file with a single link. STTC checks paths before reading, replacing or pruning sidecars. It creates missing directories as needed and replaces each changed sidecar by renaming a new file into place.
+
+If STTC reports an unsafe entry, stop other writers and inspect the reported path and any links. Move only the unexpected entry aside. Leave link targets intact. Restore real directories if needed, then run `bun run check`. The previous site survives a refusal with the usual [build error page](./cli-output.md).
+
+Keep the cache private to one project. The build lock coordinates STTC builds. It cannot prevent another process from swapping a directory between inspection and use. Run dependency installs and cache restores separately from builds.
+
 ## Public media
 
 `Video` emits native video markup:
