@@ -1,6 +1,7 @@
 import { existsSync, lstatSync } from 'fs'
 import { basename, extname, join, relative, sep } from 'path'
 import { publicPathFromSlug } from '../runtime/lib/paths.js'
+import { extractBuiltPublicAssetRefs } from './check'
 import type { ComposeInstance } from './compose'
 import type { ContentCollectionConfig, ContentRoute } from './content'
 import type { ImageMeta, ImageSourceRoot } from './images'
@@ -29,7 +30,13 @@ function imageSource(key: string, path: string, siteUrl: string) {
   const base = new URL(path === shell ? '/' : path, siteUrl)
   const url = URL.parse(src, base)
   if (!url) return null
-  if (url.host !== base.host) return undefined
+  if (url.host !== base.host) {
+    // A space or quote can end the checker's external URL before a local asset.
+    return src.includes('/assets/') &&
+      extractBuiltPublicAssetRefs(src, siteUrl).some((ref) => ref.startsWith('/assets/images/'))
+      ? null
+      : undefined
+  }
   if (opaque) return null
   if (!url.pathname.startsWith('/assets/images/')) {
     // The checker can find an asset below the route root or before URL dot-segment normalization.
@@ -39,6 +46,16 @@ function imageSource(key: string, path: string, siteUrl: string) {
   }
   const name = url.pathname.match(/^\/assets\/images\/([^/]+)\.webp$/)?.[1]
   return name ? 'image:' + name : null
+}
+
+function imageQuery(src: string) {
+  if (!src.includes('%') || !src.includes('?')) return false
+  const query = src.match(/^[^?#]*\?([^#]+)/)?.[1]
+  if (!query) return false
+  for (const [key, value] of new URLSearchParams(query)) {
+    if (key.includes('/assets/images/') || value.includes('/assets/images/')) return true
+  }
+  return false
 }
 
 function mediaPlaceholder(tag: string, name: string, value: string) {
@@ -174,10 +191,10 @@ export class DependencyCapture {
 
   private jsonLd(edges: Edges, owner: string, body: string) {
     // JSON escapes can hide a slash or any character in an asset path.
-    if (!body.includes('assets/images/') && !body.includes('\\') && !body.includes('{{')) return
+    if (!body.includes('assets/images/') && !body.includes('%') && !body.includes('\\') && !body.includes('{{')) return
     const inspect = (text: string) => {
       if (text.includes('{{')) this.dynamic.add(owner)
-      if (text.includes('assets/images/')) add(edges, owner, 'opaque:' + text)
+      if (text.includes('assets/images/') || imageQuery(text)) add(edges, owner, 'opaque:' + text)
     }
     try {
       JSON.parse(body, (key, value: unknown) => {
@@ -210,7 +227,10 @@ export class DependencyCapture {
         (src.includes('{{') && this.schemaImages.get(token.name)?.has(name))
       ) {
         this.dynamic.add(owner)
-      } else if (img && name === 'src') {
+        continue
+      }
+      if (imageQuery(src)) add(edges, owner, 'opaque:' + src)
+      if (img && name === 'src') {
         if (src) add(edges, owner, 'url:' + src)
       } else if (src.includes('assets/images/')) {
         if (img && name === 'srcset') {

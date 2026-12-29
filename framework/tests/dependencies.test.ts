@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { symlink, unlink } from 'fs/promises'
+import { rm, symlink, unlink } from 'fs/promises'
 import { join } from 'path'
 import { buildWithDependencies } from '../build/index'
 import { withSite } from './site'
@@ -428,6 +428,70 @@ test('deep routes keep checker image references even when URLs miss the site roo
       await site.write({ 'src/pages/uses.html': '<p>Gone</p>', 'src/pages/da/work/root.html': '<p>Gone</p>' })
       await unlink(join(site.dir, hero))
       await expect(site.build()).rejects.toThrow('missing public asset /assets/images/hero.webp')
+    },
+  )
+})
+
+test('unusual URLs retain checker matches beside a direct image consumer', async () => {
+  const hero = 'src/images/hero.png'
+  const image = '/assets/images/hero.webp'
+  const quoted = "https://cdn.test/it's" + image
+  await withSite(
+    {
+      [hero]: pixel,
+      'src/components/Image.html': await Bun.file('templates/default/src/components/Image.html').text(),
+      'src/pages/uses.html': '<Image src="hero" alt="" />',
+      'src/pages/space.html': `<img src="https://cdn.test/a b${image}">`,
+      'src/pages/quote.html': `<img src="${quoted}">`,
+      'src/pages/poster.html': `<video poster="${quoted}"></video>`,
+      'src/pages/svg.html': `<img src="data:image/svg+xml,&lt;svg&gt;&lt;image href='${image}'/&gt;&lt;/svg&gt;">`,
+      'src/pages/scheme.html': `<img src="http:${image}">`,
+      'src/templates/post.html': '<article>{{body}}</article>',
+      'src/components/Section.html': '<div>{{slot}}</div>',
+      'content/posts/quote.md': `---\ntitle: Quote\ndescription: E\ndate: 2026-01-01\n---\n\n![x](${quoted})`,
+    },
+    async (site) => {
+      const paths = ['/insights/quote/', '/poster/', '/quote/', '/scheme/', '/space/', '/svg/']
+      const { dependencies } = await capture(site.dir)
+      expect(dependencies.uncertainImages).toEqual(paths)
+      expect(dependencies.lookup(hero).direct).toEqual(['/uses/'])
+      expect(dependencies.lookup(hero).effects).toContain('full-build')
+      await site.write({ 'src/pages/uses.html': '<p>Gone</p>' })
+      await unlink(join(site.dir, hero))
+      await expect(site.build()).rejects.toThrow('missing public asset ' + image)
+      await expect(capture(site.dir)).rejects.toThrow('missing public asset ' + image)
+    },
+  )
+})
+
+test('same-host image queries remain uncertain even when deletion passes checks', async () => {
+  const hero = 'src/images/hero.png'
+  const query = '/_vercel/image?url=%2Fassets%2Fimages%2Fhero.webp&w=640&q=75'
+  await withSite(
+    {
+      [hero]: pixel,
+      'src/components/Image.html': await Bun.file('templates/default/src/components/Image.html').text(),
+      'src/pages/uses.html': '<Image src="hero" alt="" />',
+      'src/pages/query.html': `<img src="${query}">`,
+      'src/pages/schema.html': `<script type="application/ld+json">{"@context":"https://schema.org","@type":"Thing","image":"${query}"}</script>`,
+      'src/pages/poster.html': `<video poster="https://fixture.test${query.replaceAll('%2F', '%2f')}"></video>`,
+      'src/pages/external.html': `<img src="https://cdn.test${query}">`,
+      'src/pages/ordinary.html': '<img src="/photo?label=a%20b">',
+    },
+    async (site) => {
+      await site.build()
+      const before = await site.dist('query/index.html')
+      const { dependencies } = await capture(site.dir)
+      expect(dependencies.uncertainImages).toEqual(['/poster/', '/query/', '/schema/'])
+      expect(dependencies.lookup(hero).direct).toEqual(['/uses/'])
+      expect(dependencies.lookup(hero).effects).toContain('full-build')
+      expect((await capture(site.dir)).dependencies.uncertainImages).toEqual(dependencies.uncertainImages)
+      expect(await site.dist('query/index.html')).toEqual(before)
+      await site.write({ 'src/pages/uses.html': '<p>Gone</p>' })
+      await unlink(join(site.dir, hero))
+      for (const dir of ['dist', '.snz']) await rm(join(site.dir, dir), { recursive: true, force: true })
+      await site.build()
+      expect(await site.dist('query/index.html')).toContain(query)
     },
   )
 })
