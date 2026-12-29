@@ -74,10 +74,26 @@ test('detects drift beyond ordinary checks without disclosing hidden responses',
       await put('dist/' + file, original.replace(from, to))
     }
     const page = 'docs/café/index.html'
+    await change(
+      'insights/story/index.html',
+      'article:published_time" content="2026',
+      'article:published_time" content="1999',
+    )
+    expect(audit()).toContainEqual(
+      expect.objectContaining({ message: 'Missing or inconsistent article:published_time' }),
+    )
+    await change(
+      'insights/story/index.html',
+      'article:published_time" content="1999',
+      'article:published_time" content="2026',
+    )
     await change(page, '</head>', '<title>Duplicate</title></head>')
     expect(audit()).toContainEqual(expect.objectContaining({ message: 'Missing or duplicate title' }))
     await change(page, '<title>Duplicate</title>', '')
     await put('dist/routes/hidden.md', 'Secret response')
+    expect(audit()).toContainEqual(expect.objectContaining({ file: 'dist/routes/hidden.md', route: '/hidden/' }))
+    await rm(join(root, 'dist/routes/hidden.md'))
+    await symlink(join(root, 'missing'), join(root, 'dist/routes/hidden.md'))
     expect(audit()).toContainEqual(expect.objectContaining({ file: 'dist/routes/hidden.md', route: '/hidden/' }))
     await rm(join(root, 'dist/routes/hidden.md'))
     await change('routes/docs/café.json', '{', '{"text":"Private dialog",')
@@ -137,4 +153,98 @@ test('detects drift beyond ordinary checks without disclosing hidden responses',
     await rm(join(root, 'dist/routes'), { recursive: true })
     await symlink(root, join(root, 'dist/routes'), 'dir')
     expect(audit().some((f) => f.file === 'dist/routes/index.md')).toBe(true)
+  }))
+
+test('wrapped metadata, shell sprites and additional Open Graph images stay public', () =>
+  fixture(async (root) => {
+    await cp('templates/default/src', join(root, 'src'), { recursive: true })
+    const put = (file: string, value: string) => writeFile(join(root, 'src', file), value)
+    await put(
+      'site.json',
+      JSON.stringify({
+        name: 'Site',
+        url: 'https://example.com',
+        description: 'Site\n  description',
+        topics: ['News'],
+        contact: { email: 'hi@example.com' },
+        discovery: { featured: ['story'], notes: 'First.\n\nSecond.' },
+      }),
+    )
+    await put(
+      'pages/story.html',
+      '<head><SEO title="A\n  story" description="Read\n more [here](/index.md): now" image="/a.png" /><meta property="og:image" content="https://example.com/b.png"></head><h1>Story</h1>',
+    )
+    const sprite = '<svg><title>Sprite</title></svg>'
+    for (const head of [sprite, '<noscript>' + sprite + '</noscript>']) {
+      await put('shell.html', '<html><head>' + head + '</head><body><main></main></body></html>')
+      const { audit } = await checked(root)
+      expect(audit()).toEqual([])
+    }
+    const { audit } = await checked(root)
+    const seed = async (file: string, change: (source: string) => string, message: string, route = '/') => {
+      const path = join(root, 'dist', file)
+      const before = await readFile(path, 'utf8')
+      const after = change(before)
+      expect(after).not.toBe(before)
+      await writeFile(path, after)
+      const findings = audit()
+      expect(findings).toContainEqual(expect.objectContaining({ file: 'dist/' + file, route, message }))
+      expect(JSON.stringify(findings)).not.toContain('PRIVATE')
+      await writeFile(path, before)
+    }
+    await seed(
+      'sitemap.xml',
+      (s) => s.replace('</urlset>', '<url><loc>https://example.com/old/</loc></url></urlset>'),
+      'Extra public routes',
+    )
+    await seed('llms.txt', (s) => s.replace('First.', 'Stale.'), 'Unexpected discovery index content')
+    await seed(
+      'llms.txt',
+      (s) => s.replace('## Optional', '## Optional\n\n- [PRIVATE](https://example.com/hidden/): old'),
+      'Unexpected discovery index content',
+    )
+    await seed('llms.txt', (s) => s.replace('hi@example.com', 'PRIVATE'), 'Unexpected discovery index content')
+    await seed(
+      'llms.txt',
+      (s) => s.replace('## Optional', '').replace('## Pages', '## Optional\n\n## Pages'),
+      'Incorrect route listing',
+      '/story/',
+    )
+    await seed('llms-full.txt', (s) => s.replace('First.', 'Stale.'), 'Aggregate index differs from llms.txt')
+    await seed('llms-full.txt', (s) => s + 'PRIVATE', 'Unexpected aggregate text')
+    await seed('site.manifest.json', (s) => s.replace('{', '{"text":"PRIVATE",'), 'Invalid site manifest')
+    await seed('site.manifest.json', (s) => s.replace('Site\\n  description', 'PRIVATE'), 'Invalid site manifest')
+    await seed('site.jsonld', (s) => s.replace('{', '{"text":"PRIVATE",'), 'Invalid site graph')
+    await seed(
+      'site.jsonld',
+      (s) => s.replace('"@graph": [', '"@graph": [{"@type":"Answer","text":"PRIVATE"},'),
+      'Unexpected site graph nodes',
+    )
+    await seed(
+      'story/index.html',
+      (s) => s.replaceAll('https://example.com/a.png', '/a.png'),
+      'Missing or inconsistent og:image',
+      '/story/',
+    )
+    await seed(
+      'story/index.html',
+      (s) =>
+        s.replace(
+          '</head>',
+          '<script type="application/ld+json">{"@id":"https://example.com/story/#webpage","name":"PRIVATE"}</script></head>',
+        ),
+      'Inconsistent page JSON-LD',
+      '/story/',
+    )
+    await seed(
+      'story/index.html',
+      (s) =>
+        s.replace(
+          'name="twitter:image" content="https://example.com/a.png"',
+          'name="twitter:image" content="https://example.com/b.png"',
+        ),
+      'Missing or inconsistent twitter:image',
+      '/story/',
+    )
+    expect(audit()).toEqual([])
   }))

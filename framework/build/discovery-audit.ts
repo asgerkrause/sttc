@@ -16,18 +16,21 @@ import { documentTokens, htmlTokens, readAttr } from './tags'
 import { GENERATOR_NAME, GENERATOR_VERSION } from './version'
 
 // Only build slugs and fixed names select files. Never resolve a published URL or follow a symlink.
+// Missing files are undefined. Unsafe or unreadable entries still exist for exclusion checks.
 function read(dist: string, file: string) {
   try {
     let path = dist
-    if (!lstatSync(path).isDirectory()) return
+    if (!lstatSync(path).isDirectory()) return null
     for (const part of file.split('/')) {
       if (!part || part === '.' || part === '..' || part.includes('\\')) return
       path = join(path, part)
-      if (lstatSync(path).isSymbolicLink()) return
+      const stat = lstatSync(path, { throwIfNoEntry: false })
+      if (!stat) return
+      if (stat.isSymbolicLink()) return null
     }
-    if (lstatSync(path).isFile()) return readFileSync(path, 'utf8')
+    return lstatSync(path).isFile() ? readFileSync(path, 'utf8') : null
   } catch {
-    // Missing and unreadable outputs receive the same content-free finding.
+    return null
   }
 }
 
@@ -43,6 +46,15 @@ function object(text: string | undefined) {
 
 function objects(value: Json | undefined): JsonObject[] {
   return Array.isArray(value) ? value.filter(isJsonObject) : []
+}
+
+function normalized(text: string) {
+  return text.replace(/\s+/g, ' ').trim()
+}
+
+// The shell indents multiline head values after the renderer records their original spelling.
+function original(text: string, recorded: Json | undefined) {
+  return typeof recorded === 'string' && normalized(text) === normalized(recorded) ? recorded : text
 }
 
 function pageFacts(html: string) {
@@ -80,15 +92,21 @@ function pageFacts(html: string) {
     fields.set(key, [...(fields.get(key) ?? []), value])
   }
   const { title, description } = extractHtmlMetadata(head)
-  const titles = [...htmlTokens(head)].filter((token) => token.kind === 'open' && token.name.toLowerCase() === 'title')
-  return { title, description, fields, graphs, unlisted, body, titleCount: titles.length }
+  let titleCount = 0
+  let svgDepth = 0
+  for (const token of htmlTokens(head)) {
+    const name = token.name.toLowerCase()
+    if (name === 'svg' && !token.selfClosing) svgDepth = Math.max(0, svgDepth + (token.kind === 'open' ? 1 : -1))
+    if (name === 'title' && token.kind === 'open' && !svgDepth) titleCount++
+  }
+  return { title, description, fields, graphs, unlisted, body, titleCount }
 }
 
 function expectedFields(
   site: SiteConfig,
   { title, description, canonical }: { title: string; description: string; canonical: string },
   fields: Map<string, string[]>,
-  article: boolean,
+  article: JsonObject | undefined,
 ) {
   const image = fields.get('og:image')?.[0] ?? ''
   const required = new Map(
@@ -110,10 +128,36 @@ function expectedFields(
     required.set('og:image', image)
     required.set('twitter:image', image)
   }
+  if (typeof article?.datePublished === 'string' && article.datePublished)
+    required.set('article:published_time', article.datePublished)
+  if (typeof article?.dateModified === 'string' && article.dateModified)
+    required.set('article:modified_time', article.dateModified)
   const handle = site.twitter?.trim()
   if (handle && !/^https?:\/\//i.test(handle))
     required.set('twitter:site', handle.startsWith('@') ? handle : '@' + handle)
   return required
+}
+
+function indexPrefix(site: SiteConfig) {
+  const { name, description, organization, sameAs, contact, topics, url } = site
+  const notes = site.discovery?.notes
+    ?.trim()
+    .split(/\n\s*\n/)
+    .map((note) => note.trim())
+    .join('\n\n')
+  const accounts = organization?.sameAs ?? sameAs
+  const details = organization?.contact ?? contact
+  const lines = ['# ' + name, '', '> ' + description, '']
+  if (notes) lines.push(notes, '')
+  if (accounts?.length || details || topics?.length) {
+    lines.push('## Site facts', '')
+    if (topics?.length) lines.push('- Topics: ' + topics.join(', '))
+    if (accounts?.length) lines.push('- Same-as: ' + accounts.join(', '))
+    if (details?.email) lines.push('- Contact: ' + details.email)
+    if (details?.url) lines.push('- Contact URL: ' + absoluteUrl(url, details.url))
+    lines.push('')
+  }
+  return lines.join('\n') + '\n'
 }
 
 function representations(slug: string) {
@@ -129,8 +173,43 @@ export function auditDiscovery(dist: string, slugs: string[], site: SiteConfig) 
     const error = new BuildError(message, { file: 'dist/' + file, hint })
     findings.push({ ...error.toJSON(), severity: 'error', route })
   }
-  const load = (file: string) => read(dist, file)
-  const manifest = objects(object(load('site.manifest.json'))?.routes)
+  const load = (file: string) => read(dist, file) ?? undefined
+  const inventory = object(load('site.manifest.json'))
+  const manifest = objects(inventory?.routes)
+  const { name, url, description, locale, organization, brand, product, sameAs, contact, address, topics } = site
+  const publicSite = object(
+    JSON.stringify({
+      name,
+      url,
+      description,
+      locale,
+      organization,
+      brand,
+      product,
+      sameAs,
+      contact,
+      address,
+      topics,
+      image: site.image ?? site.ogImage,
+    }),
+  )
+  const generator = { name: GENERATOR_NAME, version: GENERATOR_VERSION }
+  if (
+    !Bun.deepEquals(inventory, {
+      schemaVersion: MANIFEST_SCHEMA_VERSION,
+      generator,
+      site: publicSite,
+      graph: '/site.jsonld',
+      routes: manifest,
+      components: objects(inventory?.components),
+    })
+  )
+    report(
+      '/',
+      'site.manifest.json',
+      'Invalid site manifest',
+      'Regenerate the public site facts and inventory from src/site.json.',
+    )
   const entries = Map.groupBy(manifest, (entry) => entry.slug)
   const sitemap = [...(load('sitemap.xml') ?? '').matchAll(/<loc\b[^>]*>([\s\S]*?)<\/loc>/g)].map((m) =>
     decodeEntities(m[1].trim()),
@@ -138,18 +217,14 @@ export function auditDiscovery(dist: string, slugs: string[], site: SiteConfig) 
   const locations = Map.groupBy(sitemap, (url) => url)
   const graph = object(load('site.jsonld'))
   const nodes = objects(graph?.['@graph'])
-  if (graph?.['@context'] !== 'https://schema.org' || !Bun.deepEquals(graph['@graph'], nodes))
+  if (!Bun.deepEquals(graph, { '@context': 'https://schema.org', '@graph': nodes }))
     report('/', 'site.jsonld', 'Invalid site graph', 'Rebuild the Schema.org graph from public routes.')
   const byId = Map.groupBy(nodes, (node) => node['@id'])
+  const expectedNodes = new Set<string>()
   const anonymous = new Set(nodes.filter((node) => !node['@id']).map((node) => JSON.stringify(node)))
   const index = load('llms.txt') ?? ''
   const full = load('llms-full.txt') ?? ''
-  const notes = site.discovery?.notes
-    ?.trim()
-    .split(/\n\s*\n/)
-    .map((note) => note.trim())
-    .join('\n\n')
-  const prefix = '# ' + site.name + '\n\n> ' + site.description + '\n\n' + (notes ? notes + '\n\n' : '')
+  const prefix = indexPrefix(site)
   const listing = index.slice(prefix.length)
   const optional = listing.lastIndexOf('## Optional\n')
   const featured = new Set(site.discovery?.featured)
@@ -159,6 +234,9 @@ export function auditDiscovery(dist: string, slugs: string[], site: SiteConfig) 
     const html = load(file)
     if (!html) report(route, file, 'Missing or unreadable HTML', 'Rebuild the route as a regular file.')
     const facts = pageFacts(html ?? '')
+    const record = entries.get(slug)?.[0]
+    facts.title = original(facts.title, record?.title)
+    facts.description = original(facts.description, record?.description)
     const canonical = absoluteUrl(site.url, route)
     const listed = slug !== '404' && !facts.unlisted
     const count = listed ? 1 : 0
@@ -176,14 +254,7 @@ export function auditDiscovery(dist: string, slugs: string[], site: SiteConfig) 
         )
     return listed ? [{ ...facts, slug, route, file, canonical }] : []
   })
-  const listedLinks = listing.match(/\/index\.md\): /g) ?? []
-  if (!index.startsWith(prefix) || listedLinks.length !== pages.length || optional < 0)
-    report(
-      '/',
-      'llms.txt',
-      'Unexpected discovery index content',
-      'Rebuild the index with the configured notes and only public pages.',
-    )
+  const links: { at: number; end: number }[] = []
   for (const [file, count] of Object.entries({
     'site.manifest.json': manifest.length,
     'sitemap.xml': sitemap.length,
@@ -197,7 +268,7 @@ export function auditDiscovery(dist: string, slugs: string[], site: SiteConfig) 
   for (const slug of slugs) {
     if (Object.hasOwn(titlesBySlug, slug)) continue
     for (const path of representations(slug)) {
-      if (!published.has(path) && load(path.slice(1)) !== undefined)
+      if (!published.has(path) && read(dist, path.slice(1)) !== undefined)
         report(
           publicPathFromSlug(slug),
           path.slice(1),
@@ -219,20 +290,27 @@ export function auditDiscovery(dist: string, slugs: string[], site: SiteConfig) 
     const facts = { slug, title, description, canonical, titlesBySlug }
     const expected = object(JSON.stringify(buildSchemaGraph(site, { ...facts, dateModified }, extras)))
     const schemaHint = 'Regenerate the WebPage and its connected nodes from SEO and declared schemas.'
-    if (!graphs.some((graph) => Bun.deepEquals(graph, expected)))
-      report(route, file, 'Inconsistent page JSON-LD', schemaHint)
+    const pageGraphs = graphs.filter((graph) =>
+      [graph, ...objects(graph['@graph'])].some((node) => node['@id'] === canonical + '#webpage'),
+    )
+    if (!Bun.deepEquals(pageGraphs, [expected])) report(route, file, 'Inconsistent page JSON-LD', schemaHint)
     // The site graph omits WebPage.dateModified and deduplicates nodes across pages.
     const siteGraph = dateModified ? object(JSON.stringify(buildSchemaGraph(site, facts, extras))) : expected
+    let inconsistent = false
     for (const node of objects(siteGraph?.['@graph'])) {
       const id = node['@id']
+      expectedNodes.add(typeof id === 'string' ? id : JSON.stringify(node))
       if (typeof id === 'string' ? Bun.deepEquals(byId.get(id), [node]) : anonymous.has(JSON.stringify(node))) continue
-      report(route, 'site.jsonld', 'Inconsistent site JSON-LD', schemaHint)
-      break
+      inconsistent = true
     }
+    if (inconsistent) report(route, 'site.jsonld', 'Inconsistent site JSON-LD', schemaHint)
     if (!title || titleCount !== 1)
       report(route, file, 'Missing or duplicate title', 'Keep one nonempty SEO title in the route head.')
-    for (const [key, value] of expectedFields(site, facts, fields, !!article)) {
-      if (!value.trim() || !Bun.deepEquals(fields.get(key), [value]))
+    for (const [key, value] of expectedFields(site, facts, fields, article)) {
+      const values = fields.get(key) ?? []
+      const actual = key === 'og:image' ? values.slice(0, 1) : values
+      const invalidImage = key === 'og:image' && !/^https?:$/i.test(URL.parse(value)?.protocol ?? '')
+      if (invalidImage || !value.trim() || !Bun.deepEquals(actual.map(normalized), [normalized(value)]))
         report(
           route,
           file,
@@ -259,7 +337,7 @@ export function auditDiscovery(dist: string, slugs: string[], site: SiteConfig) 
       ...routeFacts,
       extraJsonLd: extras,
       schemaVersion: MANIFEST_SCHEMA_VERSION,
-      generator: { name: GENERATOR_NAME, version: GENERATOR_VERSION },
+      generator,
     }
     for (const [name, valid] of Object.entries({
       [metadata]: Bun.deepEquals(data, json),
@@ -280,6 +358,7 @@ export function auditDiscovery(dist: string, slugs: string[], site: SiteConfig) 
     const line =
       '- [' + title + '](' + absoluteUrl(site.url, publicMarkdownPathFromSlug(slug)) + '): ' + description + '\n'
     const at = listing.indexOf(line)
+    if (at >= 0) links.push({ at, end: at + line.length })
     const primary = !featured.size || featured.has(slug)
     const inPrimary = at < optional
     if (at < 0 || at !== listing.lastIndexOf(line) || optional < 0 || inPrimary !== primary)
@@ -293,7 +372,34 @@ export function auditDiscovery(dist: string, slugs: string[], site: SiteConfig) 
       llmsHeading(site, { slug, title, description, components: [], internalLinks, schemas }) + '\n' + markdown
     blocks.set(slug, { route, block })
   }
+  if (nodes.length > expectedNodes.size)
+    report('/', 'site.jsonld', 'Unexpected site graph nodes', 'Remove undeclared nodes and rebuild the public graph.')
   const footer = '- [Entity graph](' + absoluteUrl(site.url, '/site.jsonld') + '): Connected Schema.org site graph.\n'
+  // Remove only complete expected links. Titles and descriptions can themselves contain Markdown.
+  let rest = ''
+  let cursor = 0
+  for (const { at, end } of links.sort((a, b) => a.at - b.at)) {
+    rest += listing.slice(cursor, at)
+    cursor = end
+  }
+  rest += listing.slice(cursor)
+  const tail =
+    '## Optional\n\n- [Site manifest](' +
+    absoluteUrl(site.url, '/site.manifest.json') +
+    '): Machine-readable public route inventory.\n' +
+    footer
+  if (
+    !index.startsWith(prefix) ||
+    links.length !== pages.length ||
+    !rest.endsWith(tail) ||
+    !/^(?:## Pages\n\n\n)?(?:## Posts\n\n\n)?$/.test(rest.slice(0, -tail.length))
+  )
+    report(
+      '/',
+      'llms.txt',
+      'Unexpected discovery index content',
+      'Rebuild the index with the configured notes, site facts and public pages.',
+    )
   let offset = full.startsWith(index) ? index.length : full.indexOf(footer, prefix.length) + footer.length
   if (full.slice(0, offset) !== index) report('/', 'llms-full.txt', 'Aggregate index differs from llms.txt', rebuild)
   for (const entry of manifest) {
