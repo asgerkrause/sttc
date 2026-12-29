@@ -25,13 +25,16 @@ import {
 } from './tags'
 import { dropLines, lineMark, LINE_MARK_END_RE, readLine, signLines, SLOT_MARK_RE, slotMark } from './marks'
 import { decodeEntities, escapeHtml } from './html'
-import { html as safeHtml, renderPlaceholders, renderTemplate, type TemplateContext } from './template-directives'
+import {
+  html as safeHtml,
+  renderPlaceholders,
+  renderTemplate,
+  type TemplateBinding,
+  type TemplateContext,
+} from './template-directives'
 import { ensureHeadingIds } from './heading-ids'
 
 const SLOT_NAMED_RE = /\{\{slot:([\w-]+)\}\}/g
-const FIELD_RE = /\{\{\s*([\w$-]+)(?:\s*\|\s*(lower|slug))?\s*\}\}/g
-// Only this temporary pair surrounds a single interpolation. Remove it before expanding any slots.
-const PRINTED_FIELD_RE = new RegExp(`(${lineMark(0)}${SLOT_MARK_RE.source})([\\s\\S]*?)\\1`, 'g')
 const SLOT_NAME_ATTR_RE = /^\s+name=["']([\w-]+)["']\s*$/i
 const MAX_DEPTH = 100
 // Characters of one component call. A cycle that doubles its slot or an attribute gets here long before MAX_DEPTH.
@@ -215,10 +218,29 @@ export type RouteComposeInput = {
 /** Each copy of {{body}} that survived template and slot expansion, in the unmarked page body. */
 export type PostBody = { html: string; boundary: string; copies: { start: number; end: number; convert: boolean }[] }
 
-/**
- * An attribute or filtered slot prints escaped text without the original line marks. Follow those
- * interpolations through the chosen branches, leaving conditions and filters their plain values.
- */
+/** A filtered slot or an escaped attribute prints plain text. Reattach only its own body boundaries. */
+function postBinding(raw: string, boundary: string, convert: string, slot: boolean): TemplateBinding {
+  const parts = raw.split(boundary).map((part) => (slot ? dropLines(part) : decodeEntities(dropLines(part))))
+  return {
+    insert(text, print, filtered) {
+      // An unfiltered slot already carries the marks in its inserted HTML.
+      if (slot && !filtered) return text
+      if (parts.length === 3 && !parts[0] && !parts[2]) return boundary + convert + text + boundary
+      let out = ''
+      let from = 0
+      for (const [i, part] of parts.entries()) {
+        // Slugification can put a hyphen between two parts of the same interpolation.
+        const printed = print(part)
+        const start = text.indexOf(printed, from)
+        if (start < 0) return text
+        out += text.slice(from, start) + (i % 2 ? boundary + convert + printed + boundary : printed)
+        from = start + printed.length
+      }
+      return out + text.slice(from)
+    },
+  }
+}
+
 export function renderPostTemplate(
   template: string,
   context: TemplateContext,
@@ -229,48 +251,29 @@ export function renderPostTemplate(
 ) {
   if (!post) return renderTemplate(template, context, options)
   const { boundary } = post
-  const opening = call ? call.full.slice(0, call.childrenIndex - call.index) : ''
-  const conditional = call && template.includes('{#if')
-  const carriesBody = opening.includes(boundary)
-  if (!conditional && !carriesBody && !template.includes('|')) return renderTemplate(template, context, options)
-  // The parsed attributes on the call have already lost their marks.
-  const attrs = call && carriesBody ? parseAttrs(opening.slice(call.name.length + 1)) : call?.attrs
-  // An unsigned line zero requests conversion. Before route lines are signed, reserve a slot for it.
-  const convert = call ? lineMark(0) : slotMark(0)
-  const pending = new Set<string>()
-  const fields: ((text: string) => string)[] = []
-  const tracked = template.replace(FIELD_RE, (field, key: string, filter?: string) => {
-    const isSlot = key === (call ? 'slot' : 'body')
-    const raw = isSlot ? filter && slot : attrs && Object.hasOwn(attrs, key) && attrs[key]
-    if (!raw || (!raw.includes(boundary) && (isSlot || !conditional))) return field
-    // An attribute referenced only in a skipped branch must not return in the original Markdown.
-    if (!isSlot) pending.add(key)
-    const mark = lineMark(0) + slotMark(fields.length)
-    fields.push((text) => {
-      const parts = raw.split(boundary).map((part) => (isSlot ? dropLines(part) : decodeEntities(dropLines(part))))
-      const print = (value: string) => renderPlaceholders(field, { [key]: value }, { placeholders: true })
-      // An each alias may shadow the component input.
-      if (print(parts.join('')) !== text) return text
-      pending.delete(key)
-      if (parts.length === 1) return text
-      // Walk the printed parts in order. A slug may join adjacent parts with a new hyphen.
-      let out = ''
-      let from = 0
-      for (const [i, part] of parts.entries()) {
-        const printed = print(part)
-        const start = text.indexOf(printed, from)
-        if (start < 0) return text
-        out += text.slice(from, start) + (i % 2 ? boundary + convert + printed + boundary : printed)
-        from = start + printed.length
-      }
-      return out + text.slice(from)
-    })
-    return mark + field + mark
-  })
-  const rendered = renderTemplate(tracked, context, options)
-  if (!fields.length) return rendered
-  const result = rendered.replace(PRINTED_FIELD_RE, (_, _mark, index, text) => fields[Number(index)](text))
-  return pending.size ? result + lineMark(0) : result
+  const bindings = new Map<string, TemplateBinding>()
+  if (slot.includes(boundary) && template.includes('|')) {
+    // An unsigned line zero requests conversion. Before route lines are signed, reserve a slot for it.
+    bindings.set(call ? 'slot' : 'body', postBinding(slot, boundary, call ? lineMark(0) : slotMark(0), true))
+  }
+  if (call) {
+    // The parsed attributes on the call have already lost their marks.
+    const opening = call.full.slice(0, call.childrenIndex - call.index)
+    const attrs = opening.includes(boundary) ? parseAttrs(opening.slice(call.name.length + 1)) : call.attrs
+    const conditional = template.includes('{#if') || template.includes('{#each')
+    for (const [key, raw] of Object.entries(attrs)) {
+      if (!raw || key === 'slot') continue
+      if (raw.includes(boundary)) bindings.set(key, postBinding(raw, boundary, lineMark(0), false))
+      else if (conditional) bindings.set(key, {})
+    }
+  }
+  if (!bindings.size) return renderTemplate(template, context, options)
+  const rendered = renderTemplate(template, context, { ...options, bindings })
+  // An attribute used only in skipped branches must not return in the original Markdown.
+  for (const [key, field] of bindings) {
+    if (call && key !== 'slot' && field.skipped && !field.printed) return rendered + lineMark(0)
+  }
+  return rendered
 }
 
 /** Where a component tag was written. */

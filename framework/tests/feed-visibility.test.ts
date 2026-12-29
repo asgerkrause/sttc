@@ -387,3 +387,134 @@ test('filters never receive internal link marks and each aliases are template te
     },
   )
 })
+
+const offer = {
+  ...files,
+  'src/components/Offer.html': '<p>Annual plan</p><div hidden>OMIT</div>',
+  'content/posts/story.md': post('<Offer />').replace('[Craft]', '[Offer]'),
+}
+
+test.each(['', ' hidden'])('an identical tag slug cannot replace the post in <article%s>', async (hidden) => {
+  const layout = (alias: string) =>
+    `{#each tags as ${alias}}<p>{{${alias} | slug}}</p>{/each}<article${hidden}>{{body}}</article>`
+  await withSite({ ...offer, 'src/templates/post.html': layout('tag') }, async (site) => {
+    await site.build()
+    const html = await site.dist('insights/story/index.html')
+    const markdown = await site.dist('insights/story/index.md')
+    const feed = await site.dist('feed.json')
+    expect(JSON.parse(feed)).toMatchObject({ items: [{ content_text: hidden ? '' : 'Annual plan' }] })
+    await site.write({ 'src/templates/post.html': layout('body') })
+    await site.build()
+    expect(await site.dist('insights/story/index.html')).toBe(html)
+    expect(await site.dist('insights/story/index.md')).toBe(markdown)
+    expect(await site.dist('feed.json')).toBe(feed)
+  })
+})
+
+test.each([
+  '{#each tags as body}{#each tags as tag}{{body | slug}}{/each}{/each}',
+  '{#each tags as tag}{#each tags as body}{#if body}{{body | slug}}{/if}{/each}{/each}',
+  '{#each tags as body}{#each tags as body}{{body | slug}}{/each}{{body | slug}}{/each}',
+])('nested aliases stay local to %s', async (loop) => {
+  await withSite(
+    { ...offer, 'src/templates/post.html': `<p>${loop}</p>{#each tags as tag}{{body}}{/each}` },
+    async (site) => {
+      await site.build()
+      expect(JSON.parse(await site.dist('feed.json'))).toMatchObject({ items: [{ content_text: 'Annual plan' }] })
+    },
+  )
+})
+
+test.each([
+  ['<Wrapper>{{body}}</Wrapper>', 'slot'],
+  ['<Wrapper text="{{body}}" />', 'text'],
+])('component aliases cannot claim the escaped %s binding', async (layout, key) => {
+  await withSite(
+    {
+      ...offer,
+      'src/components/Wrapper.html':
+        '<script type="application/json" data-snz>{"items":["Offer"]}</script>' +
+        `<p>{#each items as ${key}}{#each items as child}{{${key} | slug}}{/each}{/each}</p>` +
+        `<aside hidden>{{${key} | slug}}</aside>`,
+      'src/templates/post.html': layout,
+    },
+    async (site) => {
+      await site.build()
+      expect(await site.dist('insights/story/index.md')).toBe('offer\n')
+      expect(JSON.parse(await site.dist('feed.json'))).toMatchObject({ items: [{ content_text: '' }] })
+    },
+  )
+})
+
+test.each([
+  '{#each items as item, label}{#each items as child}{{label | slug}}{/each}{/each}',
+  '{#each items as item}{#each items as child, label}{{label}}{/each}{/each}',
+  '{#each items as label}{{label | lower}}{/each}',
+])('an alias cannot count as printing a skipped attribute in %s', async (loop) => {
+  await withSite(
+    {
+      ...files,
+      'src/components/Flag.html':
+        '<script type="application/json" data-snz>{"items":["0"]}</script>' +
+        `<p>Public{#if yes} {{label}}{/if} ${loop}</p>`,
+      'content/posts/story.md': post('<Flag label="0" />'),
+    },
+    async (site) => {
+      await site.build()
+      expect(JSON.parse(await site.dist('feed.json'))).toMatchObject({ items: [{ content_text: 'Public 0' }] })
+    },
+  )
+})
+
+test('a filtered body can print again after nested loops shadow its name', async () => {
+  await withSite(
+    {
+      ...offer,
+      'src/templates/post.html':
+        '{#each tags as tag, body}{#each tags as body}{{body | slug}}{/each}{{body}}{/each}' +
+        '<aside hidden>{{body}}</aside>{#each tags as tag}<pre>{{body | lower}}</pre>{/each}',
+    },
+    async (site) => {
+      await site.build()
+      expect(JSON.parse(await site.dist('feed.json'))).toMatchObject({ items: [{ content_text: '<offer />' }] })
+    },
+  )
+})
+
+test('an empty loop skips the outer attribute without evaluating it or its components', async () => {
+  await withSite(
+    {
+      ...files,
+      'src/components/Empty.html':
+        '<script type="application/json" data-snz>{"items":[]}</script>' +
+        '<p>Public{#each items as item}{#if item}<Missing />{{label | unknown}}{/if}{/each}</p>',
+      'content/posts/story.md': post('Before\n\n<Empty label="OMIT" />\n\nAfter'),
+    },
+    async (site) => {
+      await site.build()
+      expect(JSON.parse(await site.dist('feed.json'))).toMatchObject({
+        items: [{ content_text: 'Before\n\nPublic\n\nAfter' }],
+      })
+    },
+  )
+})
+
+test('a skipped loop shadows only its own placeholders', async () => {
+  const visible = '<Flag visible>Keep  this</Flag>'
+  await withSite(
+    {
+      ...files,
+      'src/components/Flag.html':
+        '<script type="application/json" data-snz>{"items":["sample"]}</script>' +
+        '<p>{#if visible}{{slot}}{:else}{#each items as visible, label}{{visible}} {{label}}{/each}{{label}}{/if}</p>',
+      'content/posts/story.md': post(visible),
+      'content/posts/label.md': post('<Flag visible label="OMIT">Shown</Flag>', '', '2026-02-01'),
+    },
+    async (site) => {
+      await site.build()
+      expect(JSON.parse(await site.dist('feed.json'))).toMatchObject({
+        items: [{ content_text: visible + '\n' }, { content_text: 'Shown' }],
+      })
+    },
+  )
+})
