@@ -111,6 +111,9 @@ function snapshot(file: string) {
 
 function componentFiles() {
   const names = new Set<string>()
+  const dir = lstatSync('src/components', { throwIfNoEntry: false })
+  if (!dir) return names
+  if (!dir.isDirectory()) throw new UnsafeInput()
   for (const name of readdirSync('src/components')) {
     if (!name.endsWith('.html')) continue
     const stat = lstatSync('src/components/' + name)
@@ -192,10 +195,11 @@ function repair(error: unknown, before: ReturnType<typeof inputs>, dryRun: boole
 }
 
 export async function runCheckFix(json: boolean, dryRun: boolean) {
-  const { build } = await import('./index')
+  const { buildForRepair } = await import('./index')
   const context = createBuildContext()
   const warnings: string[] = []
   const logger = { log: () => {}, warn: () => warnings.push('Build warning. Run sttc check for details.') }
+  const build = () => buildForRepair({ context, logger }, inputs)
   let fixes: QuoteFix[] = []
   let preview: string | undefined
   let failure: BuildError | undefined
@@ -208,12 +212,12 @@ export async function runCheckFix(json: boolean, dryRun: boolean) {
     }
     let result
     try {
-      result = await build({ context, logger })
+      result = await build()
     } catch (error) {
       fixes = repair(error, before, dryRun)
       if (dryRun) throw error
       warnings.length = 0
-      result = await build({ context, logger })
+      result = await build()
     }
     if (process.argv.includes('--profile')) profile = { timings: result.timings, totalMs: result.totalMs }
   } catch (error) {

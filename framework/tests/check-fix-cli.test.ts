@@ -142,26 +142,64 @@ test('an applied repair stays visible on launch failure and the next check recov
   expect(report(cwd, 0, 'check', '--fix')).toMatchObject({ fixes: [] })
 })
 
-test('packed preview refuses stale evidence while waiting for the build lock', async () => {
-  const { cwd, page } = await starter()
-  await Bun.write(page, call)
+async function lockedPreview(cwd: string, change: () => Promise<void>) {
   const lock = join(cwd, '.snz/build.lock')
   await Bun.write(join(lock, 'pid'), String(process.pid))
   const proc = Bun.spawn([bin, 'check', '--fix', '--dry-run', '--json'], { cwd, stdout: 'pipe', timeout: 10000 })
-  const changed = call + '\n<p>New work</p>'
   try {
     const deadline = Date.now() + 3000
     while (!(await readdir(cwd)).some((name) => name.startsWith('.sttc-preview-'))) {
       if (Date.now() > deadline) throw new Error('Preview did not start')
       await Bun.sleep(10)
     }
-    await Bun.write(page, changed)
+    await change()
   } finally {
     await rm(lock, { recursive: true, force: true })
   }
   expect(await proc.exited).toBe(1)
   const value: unknown = JSON.parse(await new Response(proc.stdout).text())
   expect(value).toMatchObject({ outcome: 'failure', dryRun: true, fixes: [] })
+  expect(await readdir(join(cwd, '.snz'))).not.toContain('build.lock')
+}
+
+for (const target of [file, 'dist/index.html']) {
+  test('packed preview refuses a catalog link to ' + target + ' created during the lock wait', async () => {
+    const { cwd } = await starter()
+    const path = join(cwd, target)
+    if (target !== file) await Bun.write(path, 'published')
+    const before = await readFile(path)
+    await lockedPreview(cwd, () => link(path, join(cwd, '.snz/components-catalog.md')))
+    expect(await readFile(path)).toEqual(before)
+  })
+}
+
+test('packed repair accepts HTML without components but rejects a linked component directory', async () => {
+  const { cwd, page } = await starter()
+  const components = join(cwd, 'src/components')
+  await rename(components, components + '-real')
+  const shell = join(cwd, 'src/shell.html')
+  await Bun.write(shell, (await readFile(shell, 'utf8')).replace(/<(Header|Footer) \/>/g, ''))
+  const html = "<p title='PRIVATE'>Plain HTML</p>"
+  await Bun.write(page, html)
+  await Bun.write(join(cwd, 'src/pages/404.html'), html)
+  report(cwd, 0, 'check')
+  for (const flags of [['--dry-run'], []])
+    expect(report(cwd, 0, 'check', '--fix', ...flags)).toMatchObject({ fixes: [] })
+  expect(await readFile(page, 'utf8')).toBe(html)
+  await Bun.write(page, call)
+  expect(report(cwd, 1, 'check', '--fix')).toMatchObject({ fixes: [] })
+  await symlink(components + '-real', components)
+  expect(report(cwd, 1, 'check', '--fix')).toMatchObject({ fixes: [] })
+  expect(await readFile(page, 'utf8')).toBe(call)
+})
+
+test('packed preview refuses stale evidence while waiting for the build lock', async () => {
+  const { cwd, page } = await starter()
+  await Bun.write(page, call)
+  const changed = call + '\n<p>New work</p>'
+  await lockedPreview(cwd, async () => {
+    await Bun.write(page, changed)
+  })
   expect(await readFile(page, 'utf8')).toBe(changed)
   expect(run(cwd, 'check', '--fix').stdout).toContain('Applied ' + file + ':1:13')
   expect(await readFile(page, 'utf8')).toBe(changed.replaceAll("'", '"'))

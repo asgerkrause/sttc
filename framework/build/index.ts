@@ -408,6 +408,11 @@ export async function build(options: BuildOptions = {}): Promise<BuildResult> {
   return checkedBuild(options)
 }
 
+/** Internal repair only. Revalidate after any lock wait, before staging or cache writes. */
+export function buildForRepair(options: BuildOptions, validate: () => void) {
+  return checkedBuild(options, undefined, undefined, undefined, validate)
+}
+
 /** Internal inspection only. A failed check never returns dependency evidence. */
 export async function buildWithDependencies(options: BuildOptions = {}) {
   const context = options.context ?? createBuildContext(options)
@@ -424,6 +429,7 @@ async function checkedBuild(
   current?: () => Promise<boolean>,
   edit?: Edit,
   inspection?: { current: DependencyCapture; siteUrl: string },
+  validateRepairPaths?: () => void,
 ): Promise<BuildResult> {
   const context = options.context ?? createBuildContext(options)
   const logger = options.logger ?? console
@@ -437,6 +443,7 @@ async function checkedBuild(
   let result: BuildResult
 
   try {
+    validateRepairPaths?.()
     await rm(stageDir, { recursive: true, force: true })
     const capture =
       process.send &&
