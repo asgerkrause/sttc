@@ -242,3 +242,102 @@ test('picture candidates inherit lazy loading from the fallback image', async ()
     },
   })
 })
+
+test('flags inline frame and embed descendants without fetching the overridden iframe src', async () => {
+  const dir = await fixture()
+  await Bun.write(join(dir, 'src/files/embed.html'), '<img src="/assets/files/b.png">')
+  await Bun.write(
+    join(dir, 'src/pages/index.html'),
+    '<iframe src="/ignored" srcdoc="&lt;img src=/assets/files/c.png&gt;"></iframe><embed src="/assets/files/embed.html"><iframe src="data:text/html,test"></iframe>',
+  )
+  const result: unknown = JSON.parse(audit(dir))
+  expect(result).toMatchObject({
+    performance: {
+      routes: expect.arrayContaining([
+        expect.objectContaining({
+          path: '/',
+          unknown: [
+            'embedded dependencies: /assets/files/embed.html',
+            'embedded dependencies: data URL',
+            'embedded dependencies: iframe srcdoc',
+          ],
+        }),
+      ]),
+    },
+  })
+})
+test('directory embeds share a single index file across aliases and self references', async () => {
+  const dir = await fixture()
+  await Bun.write(
+    join(dir, 'src/pages/index.html'),
+    '<iframe src="/work/example"></iframe><object data="/work/example/"></object><embed src="/work/example/index.html"><iframe src="/"></iframe>',
+  )
+  const result: unknown = JSON.parse(audit(dir))
+  const length = Bun.file(join(dir, 'dist/work/example/index.html')).size
+  expect(result).toMatchObject({
+    performance: {
+      routes: expect.arrayContaining([
+        expect.objectContaining({
+          path: '/',
+          bytes: expect.objectContaining({ media: length + 3 }),
+          unknown: ['embedded dependencies: /index.html', 'embedded dependencies: /work/example/index.html'],
+        }),
+      ]),
+    },
+  })
+})
+test('counts prefetched text once with gzip even without an as hint', async () => {
+  const dir = await fixture()
+  const shell = join(dir, 'src/shell.html')
+  await Bun.write(
+    shell,
+    (await Bun.file(shell).text()).replace(
+      '<head>',
+      '<head><link rel="prefetch" href="/assets/files/a.js"><link rel="prefetch" href="/assets/files/other.js?v=1">',
+    ),
+  )
+  await Bun.write(join(dir, 'src/files/other.js'), 'void 1')
+  const result: unknown = JSON.parse(audit(dir))
+  expect(result).toMatchObject({
+    performance: {
+      routes: expect.arrayContaining([
+        expect.objectContaining({
+          path: '/',
+          files: expect.arrayContaining([
+            expect.objectContaining({
+              path: '/assets/files/other.js',
+              kind: 'js',
+              raw: 6,
+              gzip: Bun.gzipSync('void 1').length,
+            }),
+          ]),
+        }),
+      ]),
+    },
+  })
+})
+test('counts CSS image-set strings and URLs but skips type strings and ordinary content', async () => {
+  const dir = await fixture()
+  await Bun.write(join(dir, 'src/files/d.png'), '12345')
+  await Bun.write(
+    join(dir, 'src/files/a.css'),
+    `a{background:image-set("b.png" type("image/png") 1x, url('c.png') 2x);content:"ignored"}b{background:-webkit-image-set('d.png' 1x, "b.png" 2x)}`,
+  )
+  const result: unknown = JSON.parse(audit(dir))
+  expect(result).toMatchObject({
+    performance: {
+      routes: expect.arrayContaining([
+        expect.objectContaining({
+          path: '/',
+          bytes: expect.objectContaining({ media: 12 }),
+          unknown: [],
+          files: expect.arrayContaining(
+            ['b', 'c', 'd'].map((name) =>
+              expect.objectContaining({ path: '/assets/files/' + name + '.png', responsive: true }),
+            ),
+          ),
+        }),
+      ]),
+    },
+  })
+})

@@ -44,13 +44,20 @@ export function checkBuildPaths() {
 function cssReferences(css: string) {
   const refs: Reference[] = []
   let imported = false
+  let previous = ''
+  const functions: string[] = []
   for (const { kind, text } of cssTokens(css)) {
     if (kind === 'space' || kind === 'comment') continue
-    if (kind === 'url' || (imported && kind === 'string')) {
+    if (text === '(') functions.push(previous)
+    if (text === ')') functions.pop()
+    // Only direct strings are candidates. A nested type("image/png") is a descriptor.
+    const responsive = /^(?:-webkit-)?image-set$/i.test(functions.at(-1) ?? '')
+    if (kind === 'url' || ((imported || responsive) && kind === 'string')) {
       const value = kind === 'url' ? text.slice(4, -1).trim() : text
       const url = /^['"]/.test(value) ? value.slice(1, -1) : value
-      refs.push({ url, kind: imported ? 'css' : 'media' })
+      refs.push({ url, kind: imported ? 'css' : 'media', responsive })
     }
+    previous = text
     imported = kind === 'at' && text.toLowerCase() === '@import'
   }
   return refs
@@ -81,6 +88,7 @@ function hasImports(script: string) {
 function htmlReferences(html: string) {
   let picture: Reference[] | undefined
   let modules = false
+  let srcdoc = false
   const refs: Reference[] = []
   let base: string | undefined
   for (const token of htmlTokens(html)) {
@@ -102,7 +110,8 @@ function htmlReferences(html: string) {
     if (name === 'use' || name === 'image' || name === 'feimage')
       refs.push({ url: attr('href') || attr('xlink:href'), kind: 'media' })
     if (name === 'object') refs.push({ url: attr('data'), kind: 'media', embedded: true })
-    if (name === 'iframe' && readAttr(token.attrs, 'srcdoc') === undefined)
+    if (name === 'iframe' && readAttr(token.attrs, 'srcdoc') !== undefined) srcdoc = true
+    else if (name === 'iframe' || name === 'embed' || name === 'frame')
       refs.push({ url: attr('src'), kind: 'media', deferred: lazy, embedded: true })
     if (name === 'script' && attr('src'))
       refs.push({
@@ -116,19 +125,23 @@ function htmlReferences(html: string) {
       if (
         rel.includes('stylesheet') ||
         rel.includes('preload') ||
+        rel.includes('prefetch') ||
         rel.includes('modulepreload') ||
         rel.includes('icon')
       ) {
+        const url = attr('href')
+        const infer = !as && (rel.includes('prefetch') || rel.includes('preload'))
+        const pathname = url.split(/[?#]/)[0]
         const kind =
-          rel.includes('stylesheet') || as === 'style'
+          rel.includes('stylesheet') || as === 'style' || (infer && /\.css$/i.test(pathname))
             ? 'css'
-            : rel.includes('modulepreload') || as === 'script'
+            : rel.includes('modulepreload') || as === 'script' || (infer && /\.[cm]?js$/i.test(pathname))
               ? 'js'
               : 'media'
-        refs.push({ url: attr('href'), kind })
+        refs.push({ url, kind })
       }
     }
-    if (['video', 'audio', 'source', 'img', 'track', 'embed', 'input'].includes(name) && attr('src'))
+    if (['video', 'audio', 'source', 'img', 'track', 'input'].includes(name) && attr('src'))
       refs.push({ url: attr('src'), kind: 'media', deferred: lazy })
     if (name === 'video' && attr('poster')) refs.push({ url: attr('poster'), kind: 'media' })
     if (['link', 'img', 'source'].includes(name)) {
@@ -141,7 +154,7 @@ function htmlReferences(html: string) {
       }
     }
   }
-  return { refs, base, modules }
+  return { refs, base, modules, srcdoc }
 }
 
 function totals(files: Contribution[]) {
@@ -153,10 +166,32 @@ function totals(files: Contribution[]) {
   return bytes
 }
 
+// Check each ancestor before looking through it, including directory route aliases.
+function outputFile(local: string, parts: string[]) {
+  let file = 'dist'
+  safeStat(file)
+  for (const part of parts.slice(0, -1)) {
+    file += '/' + part
+    safeStat(file)
+  }
+  file += '/' + parts.at(-1)
+  let stat = safeStat(file)
+  if (stat?.isDirectory() && !local.endsWith('/index.html')) {
+    local += '/index.html'
+    file += '/index.html'
+    stat = safeStat(file)
+  }
+  return { local, file, stat }
+}
+
 export function measure(slugs: string[], site: string) {
   const origin = new URL(site).origin
-  const cache = new Map<string, { raw: number; gzip?: number; refs: Reference[]; base?: string; modules?: boolean }>()
+  const cache = new Map<
+    string,
+    { raw: number; gzip?: number; refs: Reference[]; base?: string; modules?: boolean; srcdoc?: boolean }
+  >()
   const first = new Map<string, Contribution>()
+  const outputs = new Map<string, ReturnType<typeof outputFile>>()
   return slugs
     .map(publicPathFromSlug)
     .sort()
@@ -164,6 +199,7 @@ export function measure(slugs: string[], site: string) {
       const files = new Map<string, Contribution>()
       const unknown = new Set<string>()
       function visit(ref: Reference, base: URL) {
+        if (ref.embedded && /^data:/i.test(ref.url)) unknown.add('embedded dependencies: data URL')
         if (!ref.url || ref.url.startsWith('#') || /^data:/i.test(ref.url)) return
         const url = URL.parse(ref.url, base)
         if (!url || url.origin !== origin || !/^https?:$/.test(url.protocol)) {
@@ -189,6 +225,12 @@ export function measure(slugs: string[], site: string) {
           )
         )
           throw new BuildError('Unsafe asset path.', { file: path, hint: 'Use a local file URL: ' + url.pathname })
+        let output = outputs.get(local)
+        if (!output) {
+          output = outputFile(local, parts)
+          outputs.set(local, output)
+        }
+        local = output.local
         if (ref.embedded) unknown.add('embedded dependencies: ' + local)
         const prior = files.get(local)
         if (prior) {
@@ -206,14 +248,7 @@ export function measure(slugs: string[], site: string) {
         const key = kind + ':' + local
         let asset = cache.get(key)
         if (!asset) {
-          let file = 'dist'
-          safeStat(file)
-          for (const part of parts.slice(0, -1)) {
-            file += '/' + part
-            safeStat(file)
-          }
-          file += '/' + parts.at(-1)
-          const stat = safeStat(file)
+          const { file, stat } = output
           if (!stat && kind !== 'html' && !local.startsWith('/assets/')) {
             unknown.add('host path: ' + url.pathname)
             return
@@ -236,6 +271,7 @@ export function measure(slugs: string[], site: string) {
           }
           cache.set(key, asset)
         }
+        if (asset.srcdoc) unknown.add('embedded dependencies: iframe srcdoc')
         if (asset.modules) unknown.add('module dependencies: ' + local)
         const shared = first.get(local)
         const item = {
