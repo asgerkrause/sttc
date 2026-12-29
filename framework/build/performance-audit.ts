@@ -91,7 +91,6 @@ const svgUrlAttributes = [
   'clip-path',
   'fill',
   'stroke',
-  'marker',
   'marker-start',
   'marker-mid',
   'marker-end',
@@ -103,25 +102,32 @@ function htmlReferences(html: string) {
   let modules = false
   let srcdoc = false
   let speculation = false
-  let svgDepth = 0
+  const contexts: string[] = []
   const refs: Reference[] = []
   let base: string | undefined
   for (const token of htmlTokens(html)) {
     const name = token.name.toLowerCase()
-    if (name === 'svg' && !token.selfClosing) svgDepth = Math.max(0, svgDepth + (token.kind === 'open' ? 1 : -1))
+    const svg = name === 'svg' || contexts.at(-1) === 'svg'
+    if ((name === 'svg' || name === 'foreignobject') && !token.selfClosing) {
+      if (token.kind === 'open') contexts.push(name)
+      else if (token.kind === 'close' && contexts.at(-1) === name) contexts.pop()
+    }
     if (name === 'picture') picture = token.kind === 'open' ? [] : undefined
     if (token.kind !== 'open' && token.kind !== 'raw') continue
     const attr = (key: string) => decodeEntities(readAttr(token.attrs, key) ?? '').trim()
     if (name === 'base' && readAttr(token.attrs, 'href') !== undefined) base ??= attr('href')
     if (name === 'style') refs.push(...cssReferences(token.body))
     if (attr('style')) refs.push(...cssReferences(attr('style')))
-    if ((svgDepth || name === 'svg') && token.attrs) {
+    if (svg && token.attrs) {
       for (const key of svgUrlAttributes) {
         const value = attr(key)
         if (value) refs.push(...cssReferences(value))
       }
     }
-    if (['body', 'table', 'thead', 'tbody', 'tfoot', 'tr', 'th', 'td'].includes(name) && attr('background'))
+    if (
+      ['body', 'table', 'col', 'colgroup', 'thead', 'tbody', 'tfoot', 'tr', 'th', 'td'].includes(name) &&
+      attr('background')
+    )
       refs.push({ url: attr('background'), kind: 'media' })
     if (name === 'script' && attr('type').toLowerCase() === 'speculationrules') speculation = true
     const lazy = attr('loading').toLowerCase() === 'lazy'

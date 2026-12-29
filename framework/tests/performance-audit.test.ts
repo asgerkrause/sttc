@@ -396,3 +396,38 @@ test('flags speculative navigation without charging the linked document or inter
     })
   }
 })
+
+test('charges column and column group backgrounds once each', async () => {
+  const dir = await fixture()
+  await Bun.write(join(dir, 'src/files/group.png'), '12345')
+  await Bun.write(
+    join(dir, 'src/pages/index.html'),
+    `<table><colgroup background="/assets/files/group.png"><col background="/assets/files/c.png">
+      <col background="/assets/files/c.png"></colgroup><tr><td>A</td><td>B</td></tr></table>`,
+  )
+  await Bun.write(join(dir, 'performance.json'), '{"routes":{"/":{"media":11}}}')
+  expect(audit(dir, 1)).toContain('/ media: 12 bytes exceeds limit 11')
+})
+
+test('tracks SVG context through foreignObject and counts marker shorthand only in CSS', async () => {
+  const dir = await fixture()
+  for (const name of ['outer', 'inner', 'css', 'after']) await Bun.write(join(dir, 'src/files', name + '.svg'), '12345')
+  await Bun.write(
+    join(dir, 'src/pages/index.html'),
+    `<svg><foreignObject mask="url(/assets/files/outer.svg#m)">
+      <div mask="url(/assets/ignored)">
+        <svg><path marker-start="url(/assets/files/inner.svg#m)" marker="url(/assets/ignored)"/></svg>
+        <p fill="url(/assets/ignored)">HTML</p>
+      </div>
+    </foreignObject>
+    <path marker-mid="url(/assets/files/after.svg#m)" style="marker:url(/assets/files/css.svg#m)"/></svg>`,
+  )
+  const result: unknown = JSON.parse(audit(dir))
+  expect(result).toMatchObject({
+    performance: {
+      routes: expect.arrayContaining([
+        expect.objectContaining({ path: '/', bytes: expect.objectContaining({ media: 23 }), unknown: [] }),
+      ]),
+    },
+  })
+})
