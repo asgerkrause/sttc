@@ -75,12 +75,49 @@ function pageFacts(html: string) {
           ? attr('property') || attr('name')
           : ''
     if (!key) continue
-    const value = attr(name === 'link' ? 'href' : 'content')
+    const value = attr(name === 'link' ? 'href' : 'content').trim()
     if (key === 'robots' && /(?:^|[\s,])noindex(?:[\s,]|$)/i.test(value)) unlisted = true
     fields.set(key, [...(fields.get(key) ?? []), value])
   }
   const { title, description } = extractHtmlMetadata(head)
-  return { title, description, fields, graphs, unlisted, body }
+  const titles = [...htmlTokens(head)].filter((token) => token.kind === 'open' && token.name.toLowerCase() === 'title')
+  return { title, description, fields, graphs, unlisted, body, titleCount: titles.length }
+}
+
+function expectedFields(
+  site: SiteConfig,
+  { title, description, canonical }: { title: string; description: string; canonical: string },
+  fields: Map<string, string[]>,
+  article: boolean,
+) {
+  const image = fields.get('og:image')?.[0] ?? ''
+  const required = new Map(
+    Object.entries({
+      description,
+      canonical,
+      'og:title': title,
+      'og:description': description,
+      'og:url': canonical,
+      'og:site_name': site.name,
+      'og:locale': site.locale ?? 'en',
+      'og:type': article ? 'article' : 'website',
+      'twitter:title': title,
+      'twitter:description': description,
+      'twitter:card': 'summary_large_image',
+    }),
+  )
+  if (image || fields.get('twitter:image')?.[0] || site.image || site.ogImage) {
+    required.set('og:image', image)
+    required.set('twitter:image', image)
+  }
+  const handle = site.twitter?.trim()
+  if (handle && !/^https?:\/\//i.test(handle))
+    required.set('twitter:site', handle.startsWith('@') ? handle : '@' + handle)
+  return required
+}
+
+function representations(slug: string) {
+  return [publicMarkdownPathFromSlug(slug), routeMarkdownPathFromSlug(slug), routeJsonPathFromSlug(slug)]
 }
 
 type Finding = ReturnType<BuildError['toJSON']> & { severity: 'error'; route: string }
@@ -155,10 +192,24 @@ export function auditDiscovery(dist: string, slugs: string[], site: SiteConfig) 
     if (count > pages.length)
       report('/', file, 'Extra public routes', 'Remove stale and excluded routes from the public inventory.')
   const titlesBySlug = Object.fromEntries(pages.map((page) => [page.slug, page.title]))
+  // An excluded route can share a Markdown path with a public route.
+  const published = new Set(pages.flatMap(({ slug }) => representations(slug)))
+  for (const slug of slugs) {
+    if (Object.hasOwn(titlesBySlug, slug)) continue
+    for (const path of representations(slug)) {
+      if (!published.has(path) && load(path.slice(1)) !== undefined)
+        report(
+          publicPathFromSlug(slug),
+          path.slice(1),
+          'Published representation of an excluded route',
+          'Remove the stale file and rebuild from public routes.',
+        )
+    }
+  }
   const blocks = new Map<string, { route: string; block: string }>()
   const rebuild =
     'Rebuild discovery from this route’s public main content. Exclude inactive responses with hidden or data-snz-no-markdown.'
-  for (const { slug, route, file, canonical, title, description, body, fields, graphs } of pages) {
+  for (const { slug, route, file, canonical, title, description, body, fields, graphs, titleCount } of pages) {
     const metadata = routeJsonPathFromSlug(slug).slice(1)
     const data = object(load(metadata))
     const entry = entries.get(slug)?.[0]
@@ -171,38 +222,16 @@ export function auditDiscovery(dist: string, slugs: string[], site: SiteConfig) 
     if (!graphs.some((graph) => Bun.deepEquals(graph, expected)))
       report(route, file, 'Inconsistent page JSON-LD', schemaHint)
     // The site graph omits WebPage.dateModified and deduplicates nodes across pages.
-    const siteGraph = object(JSON.stringify(buildSchemaGraph(site, facts, extras)))
+    const siteGraph = dateModified ? object(JSON.stringify(buildSchemaGraph(site, facts, extras))) : expected
     for (const node of objects(siteGraph?.['@graph'])) {
       const id = node['@id']
       if (typeof id === 'string' ? Bun.deepEquals(byId.get(id), [node]) : anonymous.has(JSON.stringify(node))) continue
       report(route, 'site.jsonld', 'Inconsistent site JSON-LD', schemaHint)
       break
     }
-    const image = fields.get('og:image')?.[0] ?? ''
-    const required = new Map(
-      Object.entries({
-        description,
-        canonical,
-        'og:title': title,
-        'og:description': description,
-        'og:url': canonical,
-        'og:site_name': site.name,
-        'og:locale': site.locale ?? 'en',
-        'og:type': article ? 'article' : 'website',
-        'twitter:title': title,
-        'twitter:description': description,
-        'twitter:card': 'summary_large_image',
-      }),
-    )
-    if (image || fields.get('twitter:image')?.[0] || site.image || site.ogImage) {
-      required.set('og:image', image)
-      required.set('twitter:image', image)
-    }
-    const handle = site.twitter?.trim()
-    if (handle && !/^https?:\/\//i.test(handle))
-      required.set('twitter:site', handle.startsWith('@') ? handle : '@' + handle)
-    if (!title) report(route, file, 'Missing title', 'Set a nonempty SEO title in the route head.')
-    for (const [key, value] of required) {
+    if (!title || titleCount !== 1)
+      report(route, file, 'Missing or duplicate title', 'Keep one nonempty SEO title in the route head.')
+    for (const [key, value] of expectedFields(site, facts, fields, !!article)) {
       if (!value.trim() || !Bun.deepEquals(fields.get(key), [value]))
         report(
           route,
@@ -252,7 +281,8 @@ export function auditDiscovery(dist: string, slugs: string[], site: SiteConfig) 
       '- [' + title + '](' + absoluteUrl(site.url, publicMarkdownPathFromSlug(slug)) + '): ' + description + '\n'
     const at = listing.indexOf(line)
     const primary = !featured.size || featured.has(slug)
-    if (at < 0 || at !== listing.lastIndexOf(line) || optional < 0 || at < optional !== primary)
+    const inPrimary = at < optional
+    if (at < 0 || at !== listing.lastIndexOf(line) || optional < 0 || inPrimary !== primary)
       report(
         route,
         'llms.txt',

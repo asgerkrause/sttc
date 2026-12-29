@@ -74,6 +74,16 @@ test('detects drift beyond ordinary checks without disclosing hidden responses',
       await put('dist/' + file, original.replace(from, to))
     }
     const page = 'docs/café/index.html'
+    await change(page, '</head>', '<title>Duplicate</title></head>')
+    expect(audit()).toContainEqual(expect.objectContaining({ message: 'Missing or duplicate title' }))
+    await change(page, '<title>Duplicate</title>', '')
+    await put('dist/routes/hidden.md', 'Secret response')
+    expect(audit()).toContainEqual(expect.objectContaining({ file: 'dist/routes/hidden.md', route: '/hidden/' }))
+    await rm(join(root, 'dist/routes/hidden.md'))
+    await change('routes/docs/café.json', '{', '{"text":"Private dialog",')
+    expect(audit()).toContainEqual(expect.objectContaining({ file: 'dist/routes/docs/café.json' }))
+    await change('routes/docs/café.json', '{"text":"Private dialog",', '{')
+    expect(audit()).toEqual([])
     await change(page, 'property="og:title"', 'property="og:wrong"')
     await change(page, 'name="twitter:image"', 'name="twitter:other"')
     await change(page, '"@type":"WebPage"', '"@type":"Wrong"')
@@ -122,6 +132,8 @@ test('detects drift beyond ordinary checks without disclosing hidden responses',
       'routes/docs/café.json',
     ])
       expect(faults.some((f) => f.message.includes(field) || f.file?.endsWith(field))).toBe(true)
+    const original = await readFile(join(root, 'dist/routes/index.md'), 'utf8')
+    await put('index.md', original)
     await rm(join(root, 'dist/routes'), { recursive: true })
     await symlink(root, join(root, 'dist/routes'), 'dir')
     expect(audit().some((f) => f.file === 'dist/routes/index.md')).toBe(true)
