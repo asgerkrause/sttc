@@ -608,6 +608,7 @@ describe.concurrent('dev server smoke', () => {
       for (const file of ['docs/index.md', 'llms-full.txt']) {
         expect(await Bun.file(join(dir, 'dist', file)).text()).toContain('Recovered')
       }
+      await waitFor(async () => dev.count('built 3 routes') >= 2)
       expect(dev.count('built 3 routes')).toBe(2)
       await events.close()
     },
@@ -647,6 +648,7 @@ describe.concurrent('dev server smoke', () => {
     await writeFile(page, '<p>Second</p>')
     expect(await events.next()).toContain('"slug":"docs"')
     expect((await text(base + '/docs/')).body).toContain('<p>Second</p>')
+    await waitFor(async () => dev.count('built 1 route in') >= 2)
     expect(dev.count('built 1 route in')).toBe(2)
     await events.close()
   }, 40_000)
@@ -779,7 +781,7 @@ describe.concurrent('dev server smoke', () => {
     await writeFile(page, '<h1>Save 1</h1>')
     await waitFor(async () => (await text(docs)).body.includes('>Save 6</h1>'))
     // In addition to the initial and final builds, at least one intermediate save shipped.
-    expect(dev.count('built ')).toBeGreaterThan(2)
+    await waitFor(async () => dev.count('built ') > 2)
   }, 40_000)
 
   test('page saves pick up package entry changes and new public environment values', async () => {
