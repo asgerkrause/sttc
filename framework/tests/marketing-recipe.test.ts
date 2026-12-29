@@ -65,7 +65,11 @@ test('the local rehearsal rejects malformed submissions and acknowledges only ma
       ['booking-request', 'email=' + email + '&session=noon'],
       ['booking-request', 'email=' + email + '&session=morning&extra=1'],
     ]) {
-      const response = await fetch(new URL(path, server.url), { method: 'POST', body: new URLSearchParams(body) })
+      const response = await fetch(new URL(path, server.url), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams(body),
+      })
       expect(response.status).toBe(422)
       expect(await response.text()).toBe('')
     }
