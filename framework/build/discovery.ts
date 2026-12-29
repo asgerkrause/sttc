@@ -289,11 +289,18 @@ export async function writeDiscovery(distDir: string, input: DiscoveryInput) {
     )
   })
 
-  await Promise.all([
+  const writes = [
     writeLlmsTxt(distDir, site, publicRoutes, contentByslug, markdownBySlug, featured),
     writeManifest(distDir, { ...input, routes: publicRoutes }),
     writeSiteGraph(distDir, site, publicRoutes),
-  ])
+  ]
+  try {
+    await Promise.all(writes)
+  } catch (error) {
+    // The caller can remove the stage as soon as we reject.
+    await Promise.allSettled(writes)
+    throw error
+  }
 }
 
 function siteFactLines(site: SiteConfig): string[] {

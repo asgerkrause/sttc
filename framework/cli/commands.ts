@@ -1,10 +1,14 @@
 import { version } from '../../package.json'
-import { jsonVersion } from '../build/errors'
+import { jsonVersion, repairSafety } from '../build/errors'
+
+export const migrationGuidance =
+  'Run from a trusted directory outside the source. Bun can load preloads before STTC starts.'
 
 const buildFlags = ['--json', '--profile', '--launch', '--allow-broken-links']
 const checkFlags = [...buildFlags, '--skip-build']
 const buildFiles =
   'Rebuilds dist/ and updates .snz/. Caches images in node_modules/.cache/sttc/ and stages output in dist.__next-* and dist.__prev-*.'
+const inspectionFiles = buildFiles + ' Runs trusted project loaders in a fresh checked production build.'
 const checkFiles = buildFiles + ' With --skip-build only reads existing output.'
 
 type Command = {
@@ -14,7 +18,7 @@ type Command = {
   options?: string[]
   files: string
   example: string
-  json?: 'commands' | 'build' | 'check' | 'types' | 'audit'
+  json?: 'commands' | 'build' | 'check' | 'types' | 'audit' | 'migrate' | 'inspect' | 'impact'
 }
 
 // The scaffold and skill parsers own their arguments. Describe each runnable form separately.
@@ -70,12 +74,38 @@ const definitions: Command[] = [
     example: 'skills sync --check',
   },
   {
+    name: 'migrate astro',
+    argument: '<source>',
+    options: ['--write <new-directory>', '--json'],
+    files: migrationGuidance + ' Dry run by default. --write creates a separate starter with supported pages only.',
+    example: 'migrate astro ./old-site --json',
+    json: 'migrate',
+  },
+  {
     name: 'types',
     entry: 'build/editor-types.ts',
     options: ['--json'],
     files: 'Runs project loaders and writes .snz/template-types.d.ts and .snz/html-custom-data.json.',
     example: 'types --json',
     json: 'types',
+  },
+  {
+    name: 'inspect',
+    entry: 'cli/inspect.ts',
+    argument: '[/route/]',
+    options: ['--json'],
+    files: inspectionFiles,
+    example: 'inspect / --json',
+    json: 'inspect',
+  },
+  {
+    name: 'impact',
+    entry: 'cli/inspect.ts',
+    argument: '<project/relative/file>',
+    options: ['--json'],
+    files: inspectionFiles,
+    example: 'impact src/shell.html --json',
+    json: 'impact',
   },
   {
     name: 'audit',
@@ -97,8 +127,11 @@ const definitions: Command[] = [
   {
     name: 'check',
     entry: 'build/check.ts',
-    options: checkFlags,
-    files: checkFiles,
+    options: [...checkFlags, '--fix', '--dry-run'],
+    files:
+      checkFiles +
+      ' check --fix repairs one component call and rechecks. check --fix --dry-run preserves source and dist. Both run trusted loaders. ' +
+      repairSafety,
     example: 'check --json --launch',
     json: 'check',
   },
@@ -123,7 +156,9 @@ const descriptions = definitions.map(({ name, argument, options = [], files, exa
 }))
 
 export const commands = new Map(
-  descriptions.filter((item) => item.name !== 'help' && !item.name.includes(' ')).map((item) => [item.name, item]),
+  descriptions
+    .filter((item) => item.name !== 'help' && (!item.name.includes(' ') || item.name === 'migrate astro'))
+    .map((item) => [item.name.split(' ')[0], item]),
 )
 
 export function printCommands() {
@@ -153,11 +188,19 @@ export const guide = `Usage: sttc <command> [options]
   sttc new collection projects [--route work/{slug}] [--template project] [--label Projects]
   sttc skills sync [--check]  Install or check project skills
 
+  sttc migrate astro <source> [--write <new-directory>] [--json]  Dry run unless --write is given
+    ${migrationGuidance}
   sttc types [--json]         Generate TypeScript declarations and HTML completions
+  sttc inspect [/route/] [--json]  List route owners or inspect one route
+  sttc impact <project/relative/file> [--json]  Show direct and possible consumers
+    ${inspectionFiles}
   sttc audit --performance [--json]  Measure local route files and check performance.json
   sttc build  [${buildFlags.join('] [')}]
   sttc check  [${checkFlags.join('] [')}]
-  sttc doctor                 Same options as check
+  sttc check --fix [--dry-run]  Repair one component call and recheck. Preview preserves source and dist.
+    Runs trusted project loaders. Cannot combine with --skip-build.
+    ${repairSafety}
+  sttc doctor [${checkFlags.join('] [')}]
 
 Pass --force to new only to replace existing source files.
 Check rebuilds by default. --skip-build inspects existing output, which can be stale.

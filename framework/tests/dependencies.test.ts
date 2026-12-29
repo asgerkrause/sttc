@@ -1,8 +1,11 @@
 import { expect, test } from 'bun:test'
 import { rm, symlink, unlink } from 'fs/promises'
 import { join } from 'path'
+import { findDistFile, requestPath } from '../build/dist-file'
+import { diagnostic } from '../build/errors'
+import { decodeEntities } from '../build/html'
 import { buildWithDependencies } from '../build/index'
-import { withSite } from './site'
+import { withSite, type SiteFiles } from './site'
 
 const pixel = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=',
@@ -552,6 +555,222 @@ test('checker paths can reach an image through another asset directory', async (
       await site.write({ 'src/pages/uses.html': '<p>Gone</p>' })
       await unlink(join(site.dir, hero))
       await expect(site.build()).rejects.toThrow('missing public asset ' + path)
+    },
+  )
+})
+
+const emptySegment = '/assets/files/..//images/hero.webp'
+const shortened = '/assets/files/a(/../..//images/hero.webp)/../../files/absent.svg'
+for (const [variant, path] of Object.entries({
+  local: emptySegment,
+  'same-host': emptySegment,
+  markdown: emptySegment,
+  'before-parent': '/assets/files//../images/hero.webp',
+  apostrophe: "/assets/files/it's/../..//images/hero.webp",
+  parenthesis: '/assets/files/a)/../..//images/hero.webp',
+  shortened,
+  'without-empty-segment': shortened.replace('//', '/'),
+  'same-host-shortened': shortened,
+  'after-quote': shortened,
+  'punctuation-before-parenthesis': shortened.replace('webp)', 'webp.,;)'),
+  'different-image': '/assets/files/a(/../../images/hero.webp)/..//../other.webp',
+})) {
+  test('checker image paths: ' + variant, async () => {
+    const hero = 'src/images/hero.png'
+    const origin = variant.startsWith('same-host') ? 'https://fixture.test' : ''
+    const src = variant === 'after-quote' ? "https://cdn.test/it's" + path : origin + path
+    const markdown = variant === 'markdown'
+    await withSite(
+      {
+        [hero]: pixel,
+        'src/images/other.png': pixel,
+        'src/pages/uses.html': '<img src="/assets/images/hero.webp">',
+        'src/pages/external.html': `<img src="https://cdn.test${path}">`,
+        'src/pages/file.html': '<img src="/assets/files/..//files/icon.svg">',
+        'src/files/icon.svg': '<svg></svg>',
+        ...(markdown
+          ? {
+              'src/templates/post.html': '<article>{{body}}</article>',
+              'src/components/Section.html': '<div>{{slot}}</div>',
+              'content/posts/test.md': `---\ntitle: Test\ndescription: E\ndate: 2026-01-01\n---\n\n![x](${src})`,
+            }
+          : { 'src/pages/test.html': `<img src="${src}">` }),
+      },
+      async (site) => {
+        const { dependencies } = await capture(site.dir)
+        const use = dependencies.lookup(hero)
+        expect(use.direct).toEqual(['/uses/'])
+        await unlink(join(site.dir, 'src/pages/uses.html'))
+        await site.build()
+        await unlink(join(site.dir, hero))
+        for (const dir of ['dist', '.snz']) await rm(join(site.dir, dir), { recursive: true, force: true })
+        await expect(site.build()).rejects.toThrow('missing public asset ' + path)
+        await expect(capture(site.dir)).rejects.toThrow('missing public asset ' + path)
+        expect(dependencies.uncertainImages).toEqual([markdown ? '/insights/test/' : '/test/'])
+        expect(use.effects).toContain('uncertain-images')
+        expect(use.effects).toContain('full-build')
+      },
+    )
+  })
+}
+
+const primary = '/assets/images/other.webp'
+const embedded = primary + "?x='" + shortened
+for (const [variant, src] of Object.entries({
+  leading: '&#32;' + embedded,
+  trailing: embedded + '&#32;',
+  'same-host': '&#32;https://fixture.test' + primary + "#'" + shortened,
+  'second-image': '&#32;' + primary + "?x='/assets/images/hero.webp",
+  'encoded-primary': "&#32;/assets/images/oth%65r.webp?x='" + shortened,
+  mixed: ' &Tab;' + primary + '?x=&#39;' + shortened + '&#x20; ',
+})) {
+  test('encoded whitespace keeps the browser image and checked references: ' + variant, async () => {
+    const hero = 'src/images/hero.png'
+    const other = 'src/images/other.png'
+    await withSite(
+      {
+        [hero]: pixel,
+        [other]: pixel,
+        'src/pages/uses.html': '<img src="/assets/images/hero.webp">',
+        'src/pages/test.html': `<img src="${src}">`,
+      },
+      async (site) => {
+        await site.build()
+        const before = await site.dist('test/index.html')
+        const { dependencies } = await capture(site.dir)
+        const use = dependencies.lookup(hero)
+        expect(await site.dist('test/index.html')).toEqual(before)
+        expect(dependencies.lookup(other).direct).toEqual(['/test/'])
+        await unlink(join(site.dir, 'src/pages/uses.html'))
+        await site.build()
+        await unlink(join(site.dir, hero))
+        for (const dir of ['dist', '.snz']) await rm(join(site.dir, dir), { recursive: true, force: true })
+        const error = await site.build().catch(diagnostic)
+        if (!error) throw new Error('Deleting hero.png should fail the build')
+        const path = variant === 'second-image' ? '/assets/images/hero.webp' : shortened
+        expect(error.message).toContain('missing public asset ' + path)
+        expect(await capture(site.dir).catch(diagnostic)).toEqual(error)
+        expect(use.direct).toEqual(['/uses/'])
+        expect(dependencies.uncertainImages).toEqual(['/test/'])
+        expect(use.effects).toContain('full-build')
+      },
+    )
+  })
+}
+
+function servedImage(dir: string, src: string) {
+  const url = new URL(decodeEntities(src), 'https://fixture.test')
+  return findDistFile(join(dir, 'dist'), requestPath(new Request(url)))
+}
+
+for (const segment of ['', '(/../']) {
+  const src = `&#32;/assets/images/${segment}h%65ro.webp`
+  test('image deletion follows the served file for ' + src, async () => {
+    const hero = 'src/images/hero.png'
+    const alias = 'src/images/h%65ro.png'
+    const served = '/assets/images/hero.webp'
+    await withSite(
+      {
+        [hero]: pixel,
+        [alias]: pixel,
+        'src/pages/uses.html': `<img src="${served}">`,
+        'src/pages/test.html': `<img src="${src}">`,
+      },
+      async (site) => {
+        const { dependencies } = await capture(site.dir)
+        const use = dependencies.lookup(hero)
+        expect((await servedImage(site.dir, src))?.path).toBe(served)
+        await unlink(join(site.dir, 'src/pages/uses.html'))
+        await unlink(join(site.dir, alias))
+        await site.build()
+        await capture(site.dir)
+        expect((await servedImage(site.dir, src))?.path).toBe(served)
+        await site.write({ [alias]: pixel })
+        await unlink(join(site.dir, hero))
+        for (const dir of ['dist', '.snz']) await rm(join(site.dir, dir), { recursive: true, force: true })
+        if (segment) {
+          // The checker stops at the unmatched parenthesis. The browser still requests the image.
+          await site.build()
+          await capture(site.dir)
+        } else {
+          const error = await site.build().catch(diagnostic)
+          if (!error) throw new Error('Deleting hero.png should fail the build')
+          expect(error.message).toContain('missing public asset /assets/images/h%65ro.webp')
+          expect(await capture(site.dir).catch(diagnostic)).toEqual(error)
+        }
+        expect(await servedImage(site.dir, src)).toBeNull()
+        expect(use.direct).toEqual(['/test/', '/uses/'])
+        expect(dependencies.lookup(alias).direct).toEqual([])
+        expect(dependencies.uncertainImages).toEqual([])
+      },
+    )
+  })
+}
+
+test('image paths resolve URL segments before a single server decode', async () => {
+  const paths = {
+    directory: ['/%61ssets/%69mages/hero.webp', 'hero'],
+    separator: ['/assets%2Fimages%2Fhero.webp', 'hero'],
+    dots: ['/assets/images/temp/%2e%2E/hero%2Ewebp', 'hero'],
+    trailing: ['/%61ssets/images/hero.webp%2F', 'hero'],
+    percent: ['/assets/images/h%2565ro.webp', 'h%65ro'],
+    space: ['/assets/images/hero%20one.webp', 'hero one'],
+    unicode: ['/assets/images/café.webp', 'café'],
+    escaped: ['/assets/images/caf%C3%A9.webp', 'café'],
+    malformed: ['/assets/images/h%65ro%zz.webp', 'h%65ro%zz'],
+    ordinary: ['/assets/images/hero.webp?v=2#top', 'hero'],
+  }
+  const files: SiteFiles = {}
+  for (const [slug, [src, name]] of Object.entries(paths)) {
+    files['src/images/' + name + '.png'] = pixel
+    files[`src/pages/${slug}.html`] = `<img src="${src}">`
+  }
+  await withSite(files, async (site) => {
+    const { dependencies } = await capture(site.dir)
+    for (const [slug, [src, name]] of Object.entries(paths)) {
+      expect((await servedImage(site.dir, src))?.path).toBe('/assets/images/' + name + '.webp')
+      expect(dependencies.lookup('src/images/' + name + '.png').direct).toContain('/' + slug + '/')
+    }
+    expect(dependencies.uncertainImages).toEqual([])
+    const ambiguous = '/%61ssets//images/hero.webp'
+    await site.write({ 'src/pages/ambiguous.html': `<img src="${ambiguous}">` })
+    const next = (await capture(site.dir)).dependencies
+    expect(await servedImage(site.dir, ambiguous)).not.toBeNull()
+    expect(next.uncertainImages).toEqual(['/ambiguous/'])
+    expect(next.lookup('src/images/hero.png').effects).toContain('full-build')
+  })
+})
+
+test('ordinary image URLs stay precise beside unrelated punctuation fallbacks', async () => {
+  const hero = 'src/images/hero.png'
+  await withSite(
+    {
+      [hero]: pixel,
+      'src/images/other.png': pixel,
+      'src/pages/plain.html': `<img src=" ${embedded} ">`,
+      'src/pages/encoded.html': `<img src="&#32;${primary}?v=2#top&#32;">`,
+      'src/pages/once.html': `<img src="${embedded}&amp;#32;">`,
+      'src/images/hero(1).png': pixel,
+      'src/pages/copy.html': '<img src="/assets/images/hero(1).webp">',
+      'src/pages/uses.html': '<img src="https://fixture.test/assets/images/hero.webp?v=2#top">',
+      'src/pages/external.html': `<img src="https://cdn.test${shortened}">`,
+      'src/pages/file.html': `<img src="/assets/files/icon.svg's"><img src="/assets/files/icon.svg).">`,
+      'src/files/icon.svg': '<svg></svg>',
+    },
+    async (site) => {
+      const shell = 'src/shell.html'
+      await site.write({
+        [shell]: (await Bun.file(join(site.dir, shell)).text()).replace('<main>', `<img src="&#32;${primary}"><main>`),
+      })
+      const { dependencies } = await capture(site.dir)
+      expect(dependencies.uncertainImages).toEqual([])
+      expect(dependencies.lookup('src/images/other.png')).toMatchObject({
+        direct: ['/encoded/', '/once/', '/plain/'],
+        shell: 'direct',
+      })
+      expect(dependencies.lookup('src/images/hero(1).png').direct).toEqual(['/copy/'])
+      expect(dependencies.lookup(hero).direct).toEqual(['/uses/'])
+      expect(dependencies.lookup(hero).effects).not.toContain('full-build')
     },
   )
 })

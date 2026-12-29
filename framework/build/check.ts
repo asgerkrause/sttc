@@ -356,9 +356,7 @@ async function checkBuiltFiles(
   }
 
   const assetErrors = await mapConcurrent([...assetOwners], IO_CONCURRENCY, async ([ref, file]) => {
-    // A value that starts with a path may go on after it, as `a.pdf.` and `a.pdf's` do.
-    const shorter = [/(?:[.,;:)']|'s)+$/, /(?<!\/)[.,;:]*[)'].*$/].map((rest) => ref.replace(rest, ''))
-    for (const path of new Set([ref, ...shorter])) if (await builtAssetExists(distDir, path)) return null
+    for (const path of assetCandidates(ref)) if (await builtAssetExists(distDir, path)) return null
     return `${file}: missing public asset ${ref}\n  hint: ${missingPublicAssetHint(ref)}`
   })
   for (const error of assetErrors.filter((value): value is string => !!value).sort()) fail(error)
@@ -383,6 +381,12 @@ async function checkBuiltFiles(
   return frames
 }
 
+/** Try the literal name first, then paths ending before punctuation or trailing prose. */
+export function assetCandidates(ref: string) {
+  const shorter = [/(?:[.,;:)']|'s)+$/, /(?<!\/)[.,;:]*[)'].*$/].map((rest) => ref.replace(rest, ''))
+  return new Set([ref, ...shorter])
+}
+
 /** Public asset paths in CSS, JavaScript, or other text. An absolute URL counts only on the site's own origin. */
 export function extractBuiltPublicAssetRefs(text: string, siteUrl?: string) {
   const refs = new Set<string>()
@@ -397,7 +401,7 @@ export function extractBuiltPublicAssetRefs(text: string, siteUrl?: string) {
 }
 
 /** Like extractBuiltPublicAssetRefs, but a value that is one path keeps the characters that would end it in text. */
-function valueAssetRefs(value: string, siteUrl?: string) {
+export function valueAssetRefs(value: string, siteUrl?: string) {
   if (!value.includes('/assets/')) return []
   const ref = siteRelative(value, siteUrl)
   return ASSET_VALUE_RE.test(ref) ? [ref.replace(/[?#].*$/, '')] : extractBuiltPublicAssetRefs(value, siteUrl)
@@ -433,8 +437,8 @@ function srcsetUrls(value: string) {
   })
 }
 
-/** References in one attribute. */
-function attrAssetRefs(name: string, source: string, siteUrl?: string) {
+/** References in one raw attribute. Only literal boundary whitespace is trimmed. */
+export function attrAssetRefs(name: string, source: string, siteUrl?: string) {
   const value = decodeEntities(source.trim())
   if (!value.includes('/assets/')) return []
   if (name === 'style') return cssAssetRefs(value, siteUrl)
@@ -1354,7 +1358,10 @@ if (import.meta.main) {
   const allowBrokenLinks = process.argv.includes('--allow-broken-links')
   const launch = process.argv.includes('--launch')
   const json = process.argv.includes('--json')
-  if (json) {
+  if (process.argv.includes('--fix')) {
+    const { runCheckFix } = await import('./check-fix')
+    await runCheckFix(json, process.argv.includes('--dry-run'))
+  } else if (json) {
     if (!skipBuild) {
       const { runBuildCli } = await import('./index')
       await runBuildCli('check')

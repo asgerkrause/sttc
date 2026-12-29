@@ -1,7 +1,7 @@
 import { existsSync, lstatSync } from 'fs'
 import { basename, extname, join, posix, relative, sep } from 'path'
 import { publicPathFromSlug } from '../runtime/lib/paths.js'
-import { extractBuiltPublicAssetRefs } from './check'
+import { assetCandidates, attrAssetRefs, extractBuiltPublicAssetRefs } from './check'
 import type { ComposeInstance } from './compose'
 import type { ContentCollectionConfig, ContentRoute } from './content'
 import type { ImageMeta, ImageSourceRoot } from './images'
@@ -26,44 +26,60 @@ function possibleImagePath(src: string) {
   return src.includes('assets/images/') || (src.includes('/assets/') && /(?:\/|%2f)(?:\.|%2e){2}(?:\/|%2f)/i.test(src))
 }
 
-// Match the checker's distPath treatment of escaped names and dot segments.
-function checkerImage(src: string, siteUrl: string) {
-  return (
-    src.includes('/assets/') &&
-    extractBuiltPublicAssetRefs(src, siteUrl).some((ref) => {
-      try {
-        ref = decodeURIComponent(ref)
-      } catch {
-        // The checker keeps malformed escapes literal.
-      }
-      return posix.normalize(ref).startsWith('/assets/images/')
-    })
-  )
+// Both requestPath and distPath decode once and keep malformed escapes literal.
+function decodePath(ref: string) {
+  try {
+    return decodeURIComponent(ref)
+  } catch {
+    return ref
+  }
+}
+
+function checkerImage(refs: string[], direct?: string) {
+  for (const ref of refs) {
+    for (const candidate of assetCandidates(ref)) {
+      const path = posix.normalize(decodePath(candidate))
+      if (!path.startsWith('/assets/images/')) continue
+      // Even a direct URL can hide a fallback to a different master.
+      if (!direct || (path !== direct && path.endsWith('.webp'))) return true
+    }
+  }
+  return false
+}
+
+function textImage(src: string, siteUrl: string) {
+  return src.includes('/assets/') && checkerImage(extractBuiltPublicAssetRefs(src, siteUrl))
 }
 
 // Resolve shared markup at its consumer. Shell-relative URLs have no single base.
 // undefined means unrelated, null means the master cannot be identified safely.
 function imageSource(key: string, path: string, siteUrl: string) {
-  const src = key.slice(key.indexOf(':') + 1)
+  const source = key.slice(key.indexOf(':') + 1)
   const opaque = key.startsWith('opaque:')
+  const src = opaque ? source : decodeEntities(source)
   if (opaque && !/^(?:https?:)?\/\/\S+$/i.test(src.trim())) return null
-  if (path === shell && !src.startsWith('/') && !URL.canParse(src)) return null
+  if (path === shell && !/^[\t\n\f\r ]*\//.test(src) && !URL.canParse(src)) return null
   const base = new URL(path === shell ? '/' : path, siteUrl)
   const url = URL.parse(src, base)
   if (!url) return null
-  if (url.host !== base.host) {
-    // A space or quote can end the checker's external URL before a local asset.
-    return checkerImage(src, siteUrl) ? null : undefined
-  }
-  if (opaque) return null
-  if (!url.pathname.startsWith('/assets/images/')) {
+  if (opaque) return url.host === base.host || textImage(src, siteUrl) ? null : undefined
+  const refs = attrAssetRefs('src', source, siteUrl)
+  // A space or quote can end the checker's external URL before a local asset.
+  if (url.host !== base.host) return checkerImage(refs) ? null : undefined
+  // The browser resolves dot segments before the server decodes the request path.
+  const pathname = decodePath(url.pathname).replace(/\/$/, '')
+  if (!pathname.startsWith('/assets/images/')) {
     // The checker can find an asset below the route root or before URL dot-segment normalization.
-    if (url.pathname.includes('/assets/images/') || src.includes('/assets/images/')) return null
+    if (pathname.includes('/assets/images/') || src.includes('/assets/images/')) return null
+    if (posix.normalize(pathname).startsWith('/assets/images/')) return null
     if (src.includes('/assets/') && src.includes('%')) return null
-    return undefined
+    // Whole attributes preserve punctuation that ends a free-text match.
+    if (checkerImage(refs)) return null
+    return textImage(src, siteUrl) ? null : undefined
   }
-  const name = url.pathname.match(/^\/assets\/images\/([^/]+)\.webp$/)?.[1]
-  return name ? 'image:' + name : null
+  const name = pathname.match(/^\/assets\/images\/([^/]+)\.webp$/)?.[1]
+  // The browser can still load this image when the checker also depends on another.
+  return name ? { key: 'image:' + name, uncertain: checkerImage(refs, pathname) } : null
 }
 
 function imageQuery(src: string) {
@@ -101,7 +117,13 @@ function mediaPlaceholder(tag: string, name: string, value: string) {
 }
 
 function status(root: string, file: string, known: boolean) {
-  if (/[\\:\0]/.test(file) || file.split('/').some((part) => !part || part === '.' || part === '..')) return 'unsafe'
+  if (
+    /[\\\0]/.test(file) ||
+    /^[a-z]:/i.test(file) ||
+    (process.platform === 'win32' && file.includes(':')) ||
+    file.split('/').some((part) => !part || part === '.' || part === '..')
+  )
+    return 'unsafe'
   const target = join(root, file)
   let path = root
   try {
@@ -249,7 +271,7 @@ export class DependencyCapture {
         continue
       }
       const source = img && name === 'src'
-      if (source && src) add(edges, owner, 'url:' + src)
+      if (source && src) add(edges, owner, 'url:' + value)
       if (imageQuery(src) || (!source && possibleImagePath(src))) {
         if (img && name === 'srcset') {
           const variants = this.variants.get(readAttr(token.attrs, 'src') ?? '')
@@ -318,7 +340,8 @@ export class DependencyCapture {
             uncertain.add(path)
             return
           }
-          key = image
+          if (image.uncertain) uncertain.add(path)
+          key = image.key
         }
         const file = key.startsWith('image:') ? this.masters.get(key.slice(6)) : key
         if (!file) {
