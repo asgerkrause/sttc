@@ -2,6 +2,7 @@ import { BuildError, lineOf } from './errors'
 import {
   INERT_TAG_RE,
   readAttrs,
+  closingToken,
   documentTokens,
   htmlTokens,
   matchesMalformedCall,
@@ -9,10 +10,10 @@ import {
   type HtmlToken,
 } from './tags'
 
-// Require a unique opening on the reported line, including copies in inert text.
+// Preprocessing can shift lines and slot expansion can move a call into an attribute.
 // A token stream can also contain components inside an enclosing HTML attribute.
 function authoredCall(error: BuildError, source: string) {
-  if (/\{[#{:/]|<!\[CDATA\[|<plaintext\b/i.test(source)) return
+  if (error.frames.length || /\{[#{:/]|<!\[CDATA\[|<plaintext\b/i.test(source)) return
   const tokens = [...htmlTokens(source)]
   let end = 0
   for (const token of tokens) {
@@ -24,24 +25,28 @@ function authoredCall(error: BuildError, source: string) {
       return
     end = token.end
   }
+  if (source.slice(end).includes('<')) return
   let call: HtmlToken | undefined
-  const stack: string[] = []
+  const stack: HtmlToken[] = []
   for (const token of documentTokens(tokens)) {
     if (!/^[A-Z]/.test(token.name)) continue
     if (token.kind === 'close') {
-      if (stack.pop() !== token.name || token.attrs.trim()) return
+      const open = stack.pop()
+      if (open?.name !== token.name || token.attrs.trim()) return
+      // The renderer counts same-name tags even inside text that documentTokens skips.
+      if (open === call) {
+        if (closingToken(htmlTokens(source, open.end), open.name)?.index !== token.index) return
+      }
       continue
     }
     if (token.kind !== 'open') continue
-    if (!token.selfClosing) stack.push(token.name)
     const opening = source.slice(token.index, token.end)
-    if (!matchesMalformedCall(error, opening) || lineOf(source, token.index) !== error.line) continue
-    if (call || !/^[A-Z][A-Za-z0-9]*$/.test(token.name) || token.name === 'SEO') return
-    const start = source.lastIndexOf('\n', token.index - 1) + 1
-    const next = source.indexOf('\n', token.index)
-    const duplicate = source.indexOf(opening, token.index + 1)
-    if (source.indexOf(opening, start) !== token.index || (duplicate >= 0 && (next < 0 || duplicate < next))) return
-    call = token
+    if (matchesMalformedCall(error, opening)) {
+      if (stack.length || !/^[A-Z][A-Za-z0-9]*$/.test(token.name) || token.name === 'SEO') return
+      if (source.indexOf(opening) !== source.lastIndexOf(opening) || lineOf(source, token.index) !== error.line) return
+      call = token
+    }
+    if (!token.selfClosing) stack.push(token)
   }
   if (!stack.length) return call
 }

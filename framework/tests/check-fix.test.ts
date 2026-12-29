@@ -33,6 +33,9 @@ test('refuses unsafe repairs even when the component parser rejects the call', a
       "<Section id='{{site.name}}' />",
       "<Section id='a\"b' />",
       call + call,
+      call + '\n' + call,
+      call + '</Section',
+      `<Section id='{{site.name}}' /><Section id='Fixture' />`,
       `<!-- ${call} -->${call}`,
       `<textarea />${call}`,
       `<script>${call}`,
@@ -137,5 +140,46 @@ test('only changes single delimiters on the diagnosed self-closing call', async 
     expect(plan?.edits).toEqual(
       [start, start + 5].map((offset) => ({ offset, line: 1, column: offset + 1, replacement: '"' })),
     )
+  })
+})
+
+test('refuses repeated openings even when preprocessing shifts the diagnostic onto a discarded copy', async () => {
+  await withSite({ 'src/components/Discard.html': '<p>Text</p>' }, async (site) => {
+    for (const prefix of ['', '<script>void 0</script>']) {
+      const source = `${prefix}\n<Discard>${call}</Discard>\n${call}`
+      const error = await failure(site, source)
+      expect(error.line).toBe(2)
+      expect(planComponentQuotes(error, source)).toBeUndefined()
+    }
+  })
+})
+
+test('refuses slots whose expanded context is controlled by another component', async () => {
+  await withSite(
+    {
+      'src/components/InAttr.html': '<p title="{{slot}}">Text</p>',
+      'src/components/InText.html': '<textarea>{{slot}}</textarea>',
+    },
+    async (site) => {
+      for (const tag of ['InAttr', 'InText']) {
+        const source = `<${tag}>${call}</${tag}>`
+        const error = await failure(site, source)
+        expect(error.frames).toHaveLength(1)
+        expect(planComponentQuotes(error, source)).toBeUndefined()
+      }
+    },
+  )
+})
+
+test('requires the renderer and document to agree on the closing tag', async () => {
+  await withSite({}, async (site) => {
+    for (const tag of ['template', 'textarea', 'noscript', 'iframe', 'title']) {
+      for (const inner of ['<Section>', '</Section>']) {
+        const source = `<Section id='hero'><${tag}>${inner}</${tag}></Section>`
+        const error = await failure(site, source)
+        expect(error.message).toContain('malformed attributes')
+        expect(planComponentQuotes(error, source), source).toBeUndefined()
+      }
+    }
   })
 })
