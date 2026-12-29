@@ -366,6 +366,12 @@ test('dormant media placeholders are uncertain without penalizing navigation or 
       'src/images/hero.png': pixel,
       'src/components/Image.html': await Bun.file('templates/default/src/components/Image.html').text(),
       'src/pages/uses.html': '<Image src="hero" alt="" />',
+      'src/pages/custom.html': hidden('<div style="--bg: {{p}}"></div>'),
+      'src/pages/fragment.html': hidden('<div style="color:red;{{p}}"></div>'),
+      'src/pages/shape.html': hidden('<div style="shape-outside:{{p}}"></div>'),
+      'src/components/Offer.html':
+        '<!--\n @desc Offer\n @attr pic Image\n @schema Product image=pic\n-->\n<div>Offer</div>',
+      'src/pages/schema.html': hidden('<Offer pic="{{p}}" />'),
       'src/pages/style.html': hidden('<div style="background:url({{p}})"></div>'),
       'src/pages/link.html': hidden('<link href="{{p}}">'),
       'src/pages/input.html': hidden('<input type="image" src="{{p}}">'),
@@ -374,8 +380,54 @@ test('dormant media placeholders are uncertain without penalizing navigation or 
     },
     async (site) => {
       const { dependencies } = await capture(site.dir)
-      expect(dependencies.uncertainImages).toEqual(['/input/', '/link/', '/style/', '/svg/'])
+      expect(dependencies.uncertainImages).toEqual([
+        '/custom/',
+        '/fragment/',
+        '/input/',
+        '/link/',
+        '/schema/',
+        '/shape/',
+        '/style/',
+        '/svg/',
+      ])
       expect(dependencies.lookup('src/images/hero.png').effects).toContain('full-build')
+    },
+  )
+})
+
+test('deep routes keep checker image references even when URLs miss the site root', async () => {
+  const hero = 'src/images/hero.png'
+  await withSite(
+    {
+      [hero]: pixel,
+      'src/components/Image.html': await Bun.file('templates/default/src/components/Image.html').text(),
+      'src/pages/uses.html': '<Image src="hero" alt="" />',
+      'content/collections.json': JSON.stringify([
+        { name: 'work', path: 'content/work', route: 'da/work/{slug}', template: 'work.html' },
+      ]),
+      'src/templates/work.html': '<article>{{body}}</article>',
+      'content/work/a.md': '---\ntitle: A\n---\n![x](../../src/images/hero.png)',
+      'src/pages/da/work/x.html': '<img src="../assets/images/hero.webp">',
+      'src/pages/da/work/root.html': '<img src="../../../assets/images/hero.webp">',
+      'src/pages/da/work/nested.html': '<img src="/da/assets/images/hero.webp?v=1">',
+      'src/pages/da/work/normalized.html': '<img src="../assets/images/../files/manual.txt">',
+      'src/files/manual.txt': 'Manual',
+      'src/pages/da/work/external.html': '<img src="https://cdn.test/da/assets/images/hero.webp">',
+    },
+    async (site) => {
+      const { dependencies } = await capture(site.dir)
+      expect(await site.dist('da/work/a/index.html')).toContain('src="../../assets/images/hero.webp"')
+      expect(dependencies.lookup(hero).direct).toEqual(['/da/work/root/', '/uses/'])
+      expect(dependencies.uncertainImages).toEqual([
+        '/da/work/a/',
+        '/da/work/nested/',
+        '/da/work/normalized/',
+        '/da/work/x/',
+      ])
+      expect(dependencies.lookup(hero).effects).toContain('full-build')
+      await site.write({ 'src/pages/uses.html': '<p>Gone</p>', 'src/pages/da/work/root.html': '<p>Gone</p>' })
+      await unlink(join(site.dir, hero))
+      await expect(site.build()).rejects.toThrow('missing public asset /assets/images/hero.webp')
     },
   )
 })

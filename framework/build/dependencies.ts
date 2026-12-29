@@ -31,14 +31,26 @@ function imageSource(key: string, path: string, siteUrl: string) {
   if (!url) return null
   if (url.host !== base.host) return undefined
   if (opaque) return null
-  if (!url.pathname.startsWith('/assets/images/')) return undefined
+  if (!url.pathname.startsWith('/assets/images/')) {
+    // The checker can find an asset below the route root or before URL dot-segment normalization.
+    if (url.pathname.includes('/assets/images/') || src.includes('/assets/images/')) return null
+    if (src.includes('/assets/') && src.includes('%')) return null
+    return undefined
+  }
   const name = url.pathname.match(/^\/assets\/images\/([^/]+)\.webp$/)?.[1]
   return name ? 'image:' + name : null
 }
 
 function mediaPlaceholder(tag: string, name: string, value: string) {
   if (!value.includes('{{')) return false
-  if (name === 'style') return /url\s*\(|background|image|mask|cursor|list-style|content|filter|^\s*\{\{/i.test(value)
+  if (name === 'style') {
+    // Only ignore placeholders confined to numeric layout values, including the Image wrapper.
+    return value.split(';').some((part) => {
+      if (!part.includes('{{')) return false
+      const sample = part.replace(/\{\{[\w.-]+\}\}/g, '1')
+      return !/^\s*(?:(?:width|height)\s*:\s*1(?:px|em|rem|%)?|aspect-ratio\s*:\s*1\s*\/\s*1)\s*$/i.test(sample)
+    })
+  }
   if (name === 'src') return /^(?:img|input|source|video|embed|iframe)$/i.test(tag)
   if (name === 'href' || name === 'xlink:href') return /^(?:link|image|use|feimage)$/i.test(tag)
   if (name === 'srcdoc') return tag.toLowerCase() === 'iframe'
@@ -75,6 +87,7 @@ function status(root: string, file: string, known: boolean) {
 export class DependencyCapture {
   known = new Set(['src/site.json'])
   routeStyles = new Set<string>()
+  private schemaImages: Edges = new Map()
   private styles = new Set<string>()
   private variants: Edges = new Map()
   private masters = new Map<string, string>()
@@ -124,6 +137,13 @@ export class DependencyCapture {
         this.known.add(file)
         this.masters.set(basename(path, extname(path)), file)
       }
+    }
+  }
+
+  schema(name: string, fields: Record<string, string>) {
+    for (const [field, attr] of Object.entries(fields)) {
+      if (/^(?:image|logo|thumbnailUrl|contentUrl|primaryImageOfPage)$/i.test(field))
+        add(this.schemaImages, name, attr.toLowerCase())
     }
   }
 
@@ -185,7 +205,10 @@ export class DependencyCapture {
     const img = token.name.toLowerCase() === 'img'
     for (const [name, value] of readAttrs(token.attrs)) {
       const src = decodeEntities(value)
-      if (mediaPlaceholder(token.name, name, src)) {
+      if (
+        mediaPlaceholder(token.name, name, src) ||
+        (src.includes('{{') && this.schemaImages.get(token.name)?.has(name))
+      ) {
         this.dynamic.add(owner)
       } else if (img && name === 'src') {
         if (src) add(edges, owner, 'url:' + src)

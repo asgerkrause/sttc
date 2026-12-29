@@ -541,6 +541,7 @@ async function buildInto(
     scripts: componentScripts,
     data: componentData,
   } = await prepareComponents(context.componentsDir, context.rootDir, dependencies?.data)
+  if (dependencies) for (const [name, { schema }] of schemas) if (schema?.map) dependencies.schema(name, schema.map)
   tick('components', t)
   let imageMeta: Record<string, ImageMeta> = {}
   const instancesByRoute = new Map<string, ComposeInstance[]>()
