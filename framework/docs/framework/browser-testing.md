@@ -30,6 +30,10 @@ Checks cover:
 
 `--seeds` temporarily damages only generated fixture assets, requires the corresponding behavioral assertion to fail, and restores each file in `finally`. Seeds cover duplicate mounts, a caught lifecycle exception, duplicate page events, disabled Escape, removed Escape focus, bypassed reduced-motion guard, and a directory-relative broken script URL. Seed matching requires exactly one target; changed bundler output fails visibly instead of silently skipping a seed.
 
-Browser modules deliberately lack `.test`/`.spec` names and have no top-level browser side effects. Ordinary `bun test framework/tests` and existing `framework:verify` keep their checks without requiring browser installation. CI runs the additional dedicated gate with seeds. For release/integration acceptance, run **both** `bun run framework:verify` and `bun run test:browser --seeds`, plus the separate typecheck.
+With `--seeds`, the runner also creates a separate site from the packed STTC package and builds the [signup and booking example](./marketing-recipe.md). To run only these two checks after installing Chromium, run `bun framework/tests/browser/marketing-recipe.ts` from the repository root.
+
+The loopback server checks the synthetic address and requires a session for booking. It sends no email and reserves no seats. Chromium checks keyboard validation and retry after HTTP 422, a simulated network failure, HTTP 202 and a mismatched receipt. Only a matching HTTP 201 receipt moves focus to the confirmation and triggers one `signup_confirmed` or `booking_confirmed` event. Repeat submissions while pending or confirmed produce no extra requests or conversions.
+
+Ordinary `bun test framework/tests` and `bun run framework:verify` require no browser installation. CI runs `bun run test:browser --seeds` on Bun 1.4.4 and 1.5.0. Release verification runs it on Bun 1.4.4 before publication. For release/integration acceptance, run **both** `bun run framework:verify` and `bun run test:browser --seeds`, plus the separate typecheck.
 
 Local disk cost measured approximately 12 MB for `playwright-core` and 203 MB for the selected Chromium headless shell, excluding shared browser cache support files. Downloads and Linux system library sizes vary. This gate does not certify accessibility, Safari/Firefox, mobile hardware, deployment headers, or every browser lifecycle.
