@@ -37,6 +37,15 @@ export async function checkDevStyles(browser: Browser, repo: string) {
       const build = () => page.locator('script[data-build]').getAttribute('data-build')
       const color = (selector: string) => page.locator(selector).evaluate((el) => getComputedStyle(el).color)
       const project = 'link[href^="/assets/css/styles."]'
+      // The event stream can open before HMR fetches the initial HTML. Error pages skip that fetch.
+      const waitForInitialHtml = () =>
+        page.waitForFunction(
+          () =>
+            !document.documentElement.dataset.snzRoute ||
+            performance
+              .getEntriesByName(location.href, 'resource')
+              .some((entry) => entry instanceof PerformanceResourceTiming && entry.initiatorType === 'fetch'),
+        )
       async function change<T>(save: () => Promise<T>, patch: boolean) {
         const previous = await origin()
         const from = await build()
@@ -50,8 +59,10 @@ export async function checkDevStyles(browser: Browser, repo: string) {
         assert.equal(new URL(stream.url()).searchParams.get('build'), current)
         assert.equal((await origin()) === previous, patch, patch ? 'expected a patch' : 'expected a reload')
         assert.equal(page.url(), url)
+        if (!patch) await waitForInitialHtml()
       }
       await page.goto(url)
+      await waitForInitialHtml()
       await page.getByLabel('Draft').fill('Still writing')
       await page.evaluate(() => {
         document.querySelector('input')?.setSelectionRange(2, 6, 'backward')
@@ -118,12 +129,6 @@ export async function checkDevStyles(browser: Browser, repo: string) {
       await change(() => writeFile(css, original), true)
       // Hold only the new sheet. A reload must be free to request the same URL again.
       for (const scenario of ['load', 'error', 'import', 'drift', 'attribute', 'overlap', 'timeout']) {
-        // After a reload, the event stream can open while HMR is still fetching the initial HTML.
-        await page.waitForFunction(() =>
-          performance
-            .getEntriesByName(location.href, 'resource')
-            .some((entry) => entry instanceof PerformanceResourceTiming && entry.initiatorType === 'fetch'),
-        )
         const old = await page.locator(project).getAttribute('href')
         const previous = await color('p')
         const from = await build()
