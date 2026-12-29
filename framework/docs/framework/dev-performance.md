@@ -30,7 +30,18 @@ Edits confined to existing `src/styles.css` and `src/styles/**/*.css` files keep
 
 Each eligible tab checks both build IDs and the entire served document with only the project link and build ID substituted. The old sheet stays active while the new link loads beside it with `media="not all"`. After the load event, dev checks the URL, generation, live DOM, link positions and Lenis state again. It activates the link in place and removes the old one before reconnecting. This preserves cascade order and leaves focus, selection, input values and scrolling under browser control. CSS that changes layout can still move content. A failed load, five-second timeout, overlapping build or unexpected mutation discards the pending link and reloads.
 
-On Linux x64 and Bun 1.5.0, 30 consecutive edits to a freshly created starter read eight companion assets (27,141 bytes) twice per save. Timing both asset checks together, including output stamps, gave 18.1 ms on the first save, 3.2 ms median and 5.7 ms p95 across all 30. Save to reload event took 197.4 ms median and 232.1 ms p95. These are local timings. Larger sites pay for more output stamps and larger media files on each CSS candidate. Other edits skip these asset reads.
+Dev reloads if either project sheet declares a font face, even inside a layer, or retains an import. A stylesheet load can finish before its fonts load. In Chromium, swapping an unchanged face on a color edit briefly shortened a long page and moved the reader from 5,207 px to 4,486 px. Reloading kept the bottom offset at 5,207 px across four edits.
+
+With no connected event stream, dev skips the extra checks. Above 1,024 output entries (including directories) or 8 MiB of companion files per tree, dev falls back to reload. Below these limits it still walks the output and reads companion files twice per save.
+
+Before adding the limits, on Linux x64 and Bun 1.5.0, 30 consecutive edits to a freshly created starter read eight companion assets (27,141 bytes) twice per save. Timing both asset checks together, including output stamps, gave 18.1 ms on the first save, 3.2 ms median and 5.7 ms p95 across all 30. Save to reload event took 197.4 ms median and 232.1 ms p95. Other edits skip these asset reads.
+
+Small local samples on Bun 1.5.0 showed a slowdown on larger sites. The table gives save-to-event ranges in milliseconds. The first two columns come from independent review. The last repeats the probes after adding the limits. Both large fixtures now reload. These runs were unpaired and cannot establish a 5% performance margin.
+
+| Starter addition | Saves per version | Before CSS updates | Unbounded checks | With limits |
+| --- | ---: | ---: | ---: | ---: |
+| 200 MiB of video | 4 | 279–354 | 706–755 | 279–361 |
+| 1,000 pages | 6 | 908–981 | 1,000–1,160 | 877–977 |
 
 ### 1,000-page comparison
 

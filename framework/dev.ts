@@ -59,13 +59,19 @@ function styleEdit(files: Map<string, string>) {
 // A full publish replaces every inode. Verify each tree against its own snapshot,
 // then compare companion assets by name and content, including unhashed scripts.
 async function styleAssets(state: string) {
-  if (!state) return
+  if (!state || !sseClients.size) return
   try {
+    // Bound the extra tree walks and asset reads. Larger sites keep normal reloads.
+    let entries = 0
+    for (const _path of new Bun.Glob('**/*').scanSync({ cwd: dist, dot: true, onlyFiles: false })) {
+      if (++entries > 1024) return
+    }
     const { outputStamp } = await import('./build/incremental')
     const { output } = JSON.parse(state)
     if (outputStamp(dist)() !== output) return
     const assets = join(dist, 'assets')
     const companions = new Map<string, string>()
+    let remaining = 8 * 1024 * 1024
     let href = ''
     for (const path of new Bun.Glob('**/*').scanSync({ cwd: assets, dot: true })) {
       const file = Bun.file(join(assets, path))
@@ -75,6 +81,8 @@ async function styleAssets(state: string) {
         href = name
         continue
       }
+      remaining -= file.size
+      if (remaining < 0) return
       const hash = new Bun.CryptoHasher('sha256')
       for await (const chunk of file.stream()) hash.update(chunk)
       companions.set(name, hash.digest('hex'))
@@ -386,9 +394,19 @@ const HMR_CLIENT = String.raw`
         link.outerHTML === '<link rel="stylesheet" href="' + href + '">') return link
   }
 
+  // Recreating a font face can briefly shrink the page and clamp scrollY.
+  // A stylesheet load does not wait for fonts. Treat unresolved imports as unsafe too.
+  function fontFree(rules) {
+    for (const rule of rules) {
+      if (rule.type === CSSRule.FONT_FACE_RULE || rule.type === CSSRule.IMPORT_RULE) return false
+      if (rule.cssRules && !fontFree(rule.cssRules)) return false
+    }
+    return true
+  }
+
   async function replaceStyle(before, after, from, build, styles) {
     const old = projectLink(document, styles.before)
-    const active = () => old && old.sheet && !old.disabled && !old.sheet.disabled
+    const active = () => old && old.sheet && !old.disabled && !old.sheet.disabled && fontFree(old.sheet.cssRules)
     if (!active() || styles.before === styles.after || !projectLink(after, styles.after)) return false
     const copy = before.cloneNode(true)
     const prior = projectLink(copy, styles.before)
@@ -419,7 +437,7 @@ const HMR_CLIENT = String.raw`
       old.after(link)
     })
     if (!loaded || reloading || client.dataset.build !== from || location.href !== url ||
-        !active() || !link.sheet || link.disabled || link.sheet.disabled ||
+        !active() || !link.sheet || link.disabled || link.sheet.disabled || !fontFree(link.sheet.cssRules) ||
         old.parentNode !== document.head || old.nextSibling !== link || !link.isEqualNode(expected) ||
         !matchesLive(before, expected)) return false
     link.removeAttribute('media')

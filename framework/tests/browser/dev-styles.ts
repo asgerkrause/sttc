@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { appendFile, copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Browser, Route } from 'playwright-core'
@@ -203,6 +203,49 @@ export async function checkDevStyles(browser: Browser, repo: string) {
       await change(() => writeFile(css, original + '\np {color:purple}'), false)
       assert.equal(await color('p'), 'rgb(128, 0, 128)')
       await change(() => edit(39), true)
+      // Exercise either side independently without changing the font preload links.
+      await change(
+        () => appendFile(css, '\n@layer probe { @font-face { font-family: Local; src: local("Arial") } }'),
+        false,
+      )
+      await change(() => writeFile(css, original), false)
+
+      // Swapping even an unchanged face can clamp the bottom offset during font fallback.
+      const copy = 'Edit the page and keep the reader in the same place while styles change. '.repeat(14)
+      const long = '<section id="intro"><h1>Long</h1>' + ('<p>' + copy + '</p>').repeat(14) + '</section>'
+      const face =
+        '\n@font-face{font-family:Probe;src:url("./styles/probe.woff") format("woff");font-display:swap}\np{font-family:Probe,sans-serif!important}'
+      await change(
+        () =>
+          Promise.all([
+            copyFile(join(repo, 'src/styles/mono.woff'), join(src, 'styles/probe.woff')),
+            writeFile(file, long),
+            writeFile(css, original + face),
+          ]),
+        false,
+      )
+      const bottom = () =>
+        page.evaluate(async () => {
+          const faces = await document.fonts.load('20px Probe')
+          await document.fonts.ready
+          return { faces: faces.length, y: scrollY, max: document.documentElement.scrollHeight - innerHeight }
+        })
+      await page.evaluate(() => scrollTo(0, document.documentElement.scrollHeight))
+      const position = await bottom()
+      assert.equal(position.faces, 1)
+      assert.ok(position.y > 0)
+      assert.equal(position.y, position.max)
+      await change(() => edit(52), false)
+      assert.deepEqual(await bottom(), position)
+      await change(() => Promise.all([writeFile(file, markup), writeFile(css, original)]), false)
+      await change(() => edit(53), true)
+      await writeFile(raw, new Uint8Array(9 * 1024 * 1024))
+      await change(() => edit(54), false)
+      await change(() => edit(55), false)
+      await writeFile(raw, 'small')
+      await change(() => edit(56), false)
+      await change(() => edit(57), true)
+      console.log('PASS project font reload preserves bottom scroll and large assets skip CSS updates')
       await change(
         () => Promise.all([edit(40), appendFile(join(src, 'app/scroll.js'), '\nwindow.customScroll = true')]),
         false,
