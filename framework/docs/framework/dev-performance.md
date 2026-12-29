@@ -4,6 +4,10 @@ On an HTML watch event, dev schedules a scan after 1 ms. If only existing pages 
 
 After each successful build, including startup, dev starts one child with the server’s Bun executable. The server prints the URL without waiting for the renderer import to finish. An immediate save can still pay part of that cost. The child waits on stdin for its first and only build and exits on EOF when dev stops. This reserves memory even before the first edit. An idle child used 28.3 MiB resident memory in one Linux measurement. Other tracked changes, including root environment files, discard that child. Environment values inherited when dev starts still require a restart to change. Each build owns its lock under a separate PID. Production builds use the same checks and publication path as before.
 
+When a checked snapshot is available and the last scan found at least 256 HTML files under `src/pages/`, the waiting child also renders one disposable page in memory. This exercises component expansion, SEO, page checks and Markdown conversion with a fixed site and year. It opens no project files and never uses the result. A failed preparation still leaves the real build and its diagnostics intact. A replacement child started on demand skips preparation.
+
+The file count estimates output scan work. A public page normally adds HTML, JSON and two Markdown files. At 256 pages that is about 1,024 files. Smaller edits often finish staging within the 50 ms editor window already. Preparing the renderer costs CPU and resident memory even if no edit follows. A save during preparation waits for it to finish.
+
 ## Warm body edits
 
 After a checked dev build, the server keeps the shell, titles, script inputs, image metadata and route fingerprints in memory. A fresh child can reuse them for one existing public page when its head, tags, component inputs and discovery metadata agree. It composes that page again, including heading IDs, and compares its check results with the last validated HTML. It also checks output file stamps and rebuilds the project CSS and app in staging to catch changed imports, package resolution and public environment values.
