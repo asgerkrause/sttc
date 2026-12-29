@@ -49,7 +49,11 @@ A link to a manual page makes its callers manual too.
 ## Write a rehearsal
 
 After reviewing the inventory, opt in with a new sibling path under an existing,
-trusted directory. Keep both trees stable while the operation runs.
+trusted directory. Keep both trees and their mounts stable while the operation runs.
+STTC checks destination ancestors against the device and inode of every directory
+it scans. It stops if it encounters a source directory twice, including a mount cycle.
+It cannot detect separate mounts of directories inside excluded trees. Keep the
+destination outside those trees and their aliases.
 
 ```sh
 sttc migrate astro ./old-site --write ./rehearsal

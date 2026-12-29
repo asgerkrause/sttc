@@ -192,3 +192,39 @@ for (const link of ['src/pages/about.md', 'public/about.html', 'src/pages/about'
     expect(files.filter((f) => !f.reason).map((f) => f.route)).toEqual(link === 'public' ? [] : ['/about-us/'])
   })
 }
+
+test('refuse aliases of the source and nested directories without requiring mount privileges', async () => {
+  const { root, source, target } = fixture()
+  await Bun.write(join(source, 'src/pages/index.astro'), page())
+  mkdirSync(join(root, 'alias/child'), { recursive: true })
+  // Isolate the fs mock from other tests. Only directory identity changes.
+  const script = `
+    import fs from 'node:fs'
+    import { mock } from 'bun:test'
+    import assert from 'node:assert/strict'
+    import { resolve } from 'node:path'
+    const source = resolve('source')
+    const alias = resolve('alias')
+    const { lstatSync } = fs
+    let original = source
+    let mounted = alias
+    mock.module('node:fs', () => ({
+      ...fs,
+      lstatSync: (path, options) => lstatSync(path === mounted ? original : path, options),
+    }))
+    const { migrateAstro } = await import(process.argv[1])
+    const write = () => migrateAstro(source, { target: 'alias/child/new', write: true })
+    await assert.rejects(write(), /overlap/)
+    original = resolve('source/src/pages')
+    await assert.rejects(write(), /overlap/)
+    await migrateAstro(source, { target: 'target', write: true })
+    mounted = resolve('source/src/pages')
+    original = source
+    await assert.rejects(migrateAstro(source), /Repeated source directory/)
+  `
+  const engine = join(import.meta.dir, '../build/astro-migration.ts')
+  const proc = Bun.spawnSync([process.execPath, '-e', script, engine], { cwd: root })
+  expect(proc.exitCode, proc.stderr.toString()).toBe(0)
+  expect(readdirSync(join(root, 'alias/child'))).toEqual([])
+  expect(existsSync(join(target, 'src/pages/index.html'))).toBe(true)
+})

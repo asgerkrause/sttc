@@ -1,4 +1,4 @@
-import { type BigIntStats, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs'
+import { lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs'
 import { dirname, join, parse, relative, resolve, sep } from 'node:path'
 import { BuildError } from './errors'
 import { ensureHeadingIds } from './heading-ids'
@@ -61,13 +61,24 @@ function readPage(path: string) {
   }
 }
 
+function directoryId(path: string) {
+  const entry = lstatSync(path, { bigint: true })
+  if (entry.isSymbolicLink()) throw new Error('Symlink in path: ' + path)
+  return `${entry.dev}:${entry.ino}`
+}
+
 function inspect(root: string) {
+  const directories = new Set<string>()
   const files: Entry[] = []
   const pages = new Map<string, Page>()
   const owners = new Map<string, Entry>()
   const linkedDirectories: string[] = []
   function visit(dir: string) {
-    const items = readdirSync(join(root, dir), { withFileTypes: true })
+    const directory = join(root, dir)
+    const id = directoryId(directory)
+    if (directories.has(id)) throw new Error('Repeated source directory: ' + directory)
+    directories.add(id)
+    const items = readdirSync(directory, { withFileTypes: true })
     for (const item of items.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
       if (['.git', 'node_modules', '.astro', '.snz', 'dist'].includes(item.name) && !dir) continue
       const path = dir ? dir + '/' + item.name : item.name
@@ -138,7 +149,7 @@ function inspect(root: string) {
     }
   } while (pages.size !== count)
   files.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
-  return { files, pages }
+  return { files, pages, directories }
 }
 
 function contains(root: string, path: string) {
@@ -147,28 +158,25 @@ function contains(root: string, path: string) {
 }
 
 // Check components in order so even a link before a parent step is refused.
-function checkPath(path: string, source?: BigIntStats) {
+function checkPath(path: string, source?: ReadonlySet<string>) {
   const { root: prefix } = parse(path)
   let dir = prefix || process.cwd()
   for (const part of path.slice(prefix.length).split(sep)) {
     dir = join(dir, part)
-    const entry = lstatSync(dir, { bigint: true })
-    if (entry.isSymbolicLink()) throw new Error('Symlink in path: ' + dir)
-    // Different spellings can name the same directory on case-insensitive volumes.
-    if (source && entry.dev === source.dev && entry.ino === source.ino)
-      throw new Error('Source and destination overlap')
+    const id = directoryId(dir)
+    if (source?.has(id)) throw new Error('Source and destination overlap')
   }
 }
 
 export async function migrateAstro(source: string, options: Options = {}) {
   checkPath(source)
   const root = realpathSync(source)
-  const { files, pages } = inspect(root)
+  const { files, pages, directories } = inspect(root)
   if (options.write !== true) return files
   if (!options.target || options.target.split(/[\\/]/).includes('..'))
     throw new Error('Provide a fresh destination without traversal')
   const target = resolve(options.target)
-  checkPath(dirname(target), lstatSync(root, { bigint: true }))
+  checkPath(dirname(target), directories)
   if (contains(root, target) || contains(target, root)) throw new Error('Source and destination overlap')
   if (!pages.size) throw new Error('No supported pages')
   mkdirSync(target, { mode: 0o700 })
