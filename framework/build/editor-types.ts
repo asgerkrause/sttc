@@ -1,9 +1,10 @@
 import { basename } from 'path'
 import { parseInlineSchema } from './component-meta'
+import { editorData } from './editor-data'
 import { buildErrorAt, BuildError } from './errors'
 import { extractInlineScripts } from './extract-js'
 import { loadSiteConfig } from './site-config'
-import { htmlTokens } from './tags'
+import { htmlTokens, readAttr } from './tags'
 import { extractTemplateData } from './template-data'
 
 // Keep all observations at a path. A missing property in one row makes it optional.
@@ -32,7 +33,10 @@ function typeOf(values: unknown[]): string {
   if (arrays.length) types.add(`Array<${typeOf(arrays.flat())}>`)
   for (const value of values) {
     if (value === null) types.add('null')
-    else if (typeof value !== 'object') types.add(typeof value)
+    else if (typeof value !== 'object') {
+      const kind = typeof value
+      types.add(kind === 'function' || kind === 'symbol' || kind === 'bigint' ? 'string' : kind)
+    }
   }
   return [...types].join(' | ') || 'unknown'
 }
@@ -54,12 +58,24 @@ function withinEdits(a: string, b: string, budget: number): boolean {
   )
 }
 
-function checkPaths(source: string, file: string, context: Map<string, unknown[]>) {
+function checkPaths(
+  source: string,
+  file: string,
+  context: Map<string, unknown[]>,
+  warn: (warning: BuildError) => void,
+) {
+  const template = file.startsWith('src/templates/')
   const scopes = [context]
   function resolve(path: string, index: number) {
     const [root, ...parts] = path.split('.')
     const scope = scopes[scopes.length - 1]
     if (scope.has(path)) return scope.get(path) ?? []
+    if (template && root === 'site' && parts.length && !scope.has(root)) {
+      throw buildErrorAt(`No site configuration for "${path}" in content templates`, source, index, {
+        file,
+        hint: 'No record declares "site". If it is optional, use a distinct field name. For global site data, move the lookup into a component.',
+      })
+    }
     let values = scope.get(root) ?? []
     for (const [i, part] of parts.entries()) {
       const members = fields(values.filter(record))
@@ -81,7 +97,7 @@ function checkPaths(source: string, file: string, context: Map<string, unknown[]
             [...part].filter((letter, j) => letter !== oneEdit.key[j]).length === 2
           )
             throw diagnostic
-          console.warn(diagnostic.toPretty().replace(/^BuildError:/, 'Warning:'))
+          warn(diagnostic)
         }
         return []
       }
@@ -95,6 +111,18 @@ function checkPaths(source: string, file: string, context: Map<string, unknown[]
   let markup = ''
   for (const token of htmlTokens(source)) {
     if (token.kind !== 'raw' && token.kind !== 'comment') continue
+    if (
+      template &&
+      token.kind === 'raw' &&
+      token.name.toLowerCase() === 'script' &&
+      readAttr(token.attrs, 'data-snz') !== undefined &&
+      readAttr(token.attrs, 'type')?.toLowerCase() === 'application/json'
+    ) {
+      throw buildErrorAt('Content templates do not load data-snz scripts', source, token.index, {
+        file,
+        hint: 'Supply data in the record or move the script into a component.',
+      })
+    }
     markup += source.slice(cursor, token.index) + ' '.repeat(token.end - token.index)
     cursor = token.end
   }
@@ -131,43 +159,68 @@ function contractSource(source: string, html: string) {
   return markup
 }
 
-async function generate() {
+export async function generateEditorTypes(onWarning?: (warning: BuildError) => void) {
   const projectRoot = process.cwd()
   const site = await loadSiteConfig('src/site.json')
   // Both are valid site fields even when the project only supplies one.
   const siteFields = { author: site.author, authors: site.authors, ...site }
+  const { templates: content, draftSiteTemplates } = await editorData(projectRoot)
+  const warnings: BuildError[] = []
+  const tags = []
   const attrs = []
   const templates = []
-  const files = ['src/components/*.html', 'src/pages/**/*.html', 'src/shell.html'].flatMap((pattern) => [
-    ...new Bun.Glob(pattern).scanSync(projectRoot),
-  ])
+  const files = ['src/components/*.html', 'src/pages/**/*.html', 'src/templates/**/*.html', 'src/shell.html'].flatMap(
+    (pattern) => [...new Bun.Glob(pattern).scanSync(projectRoot)],
+  )
   for (const file of files.sort()) {
     const source = await Bun.file(file).text()
-    const { data, html } = await extractTemplateData(source, { file, projectRoot })
-    const context = new Map<string, unknown[]>(
-      Object.entries({ site: siteFields, ...data }).map(([key, value]) => [key, [value]]),
-    )
+    const template = file.startsWith('src/templates/')
+    const { data, html } = template
+      ? { data: {}, html: source }
+      : await extractTemplateData(source, { file, projectRoot })
+    const rows = content.get(file) ?? [data]
+    const context = new Map<string, unknown[]>()
+    if (!template) context.set('site', [siteFields])
+    // No observations to check. A published field below takes precedence over this empty scope.
+    else if (!content.has(file) || draftSiteTemplates.has(file)) context.set('site', [])
+    for (const { key, values } of fields(rows)) context.set(key, values)
     if (file.startsWith('src/components/')) {
       const { schema } = parseInlineSchema(contractSource(source, html), file)
-      const inputs = Object.entries(schema.attrs ?? {}).map(([key, attr]) => {
+      const name = basename(file, '.html')
+      const entries = Object.entries(schema.attrs ?? {})
+      tags.push({
+        name,
+        description: schema.description,
+        attributes: entries.map(([name, attr]) => ({
+          name,
+          description: attr.required ? ('Required. ' + (attr.description ?? '')).trim() : attr.description,
+          values: attr.enum?.map((name) => ({ name })),
+        })),
+      })
+      const inputs = entries.map(([key, attr]) => {
         context.delete(key)
         const type = attr.enum?.map((value) => JSON.stringify(value)).join(' | ') || 'string'
         return `${JSON.stringify(key)}${attr.required ? '' : '?'}: ${type}`
       })
-      attrs.push(`  ${JSON.stringify(basename(file, '.html'))}: { ${inputs.join('; ')} }`)
+      attrs.push(`  ${JSON.stringify(name)}: { ${inputs.join('; ')} }`)
     }
-    checkPaths(source, file, context)
-    templates.push(`  ${JSON.stringify(file)}: ${typeOf([data])}`)
+    checkPaths(source, file, context, (warning) => {
+      warnings.push(warning)
+      onWarning?.(warning)
+    })
+    templates.push(`  ${JSON.stringify(file)}: ${typeOf(rows)}`)
   }
   await Bun.write(
     '.snz/template-types.d.ts',
     `export type ComponentAttrs = {\n${attrs.join('\n')}\n}\nexport type Site = ${typeOf([site])}\nexport type TemplateData = {\n${templates.join('\n')}\n}\n`,
   )
+  await Bun.write('.snz/html-custom-data.json', JSON.stringify({ version: 1.1, tags }, null, 2) + '\n')
+  return { warnings }
 }
 
 if (import.meta.main) {
   try {
-    await generate()
+    await generateEditorTypes((warning) => console.warn(warning.toPretty().replace(/^BuildError:/, 'Warning:')))
   } catch (error) {
     if (!(error instanceof BuildError)) throw error
     console.error(error.toPretty())
