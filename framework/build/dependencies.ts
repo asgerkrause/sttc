@@ -60,7 +60,8 @@ function imageSource(key: string, path: string, siteUrl: string) {
     // The checker can find an asset below the route root or before URL dot-segment normalization.
     if (url.pathname.includes('/assets/images/') || src.includes('/assets/images/')) return null
     if (src.includes('/assets/') && src.includes('%')) return null
-    return undefined
+    // The checker collapses empty segments before resolving parents.
+    return checkerImage(src, siteUrl) ? null : undefined
   }
   const name = url.pathname.match(/^\/assets\/images\/([^/]+)\.webp$/)?.[1]
   return name ? 'image:' + name : null
