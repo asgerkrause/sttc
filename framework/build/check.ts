@@ -437,8 +437,8 @@ function srcsetUrls(value: string) {
   })
 }
 
-/** References in one attribute. */
-function attrAssetRefs(name: string, source: string, siteUrl?: string) {
+/** References in one raw attribute. Only literal boundary whitespace is trimmed. */
+export function attrAssetRefs(name: string, source: string, siteUrl?: string) {
   const value = decodeEntities(source.trim())
   if (!value.includes('/assets/')) return []
   if (name === 'style') return cssAssetRefs(value, siteUrl)

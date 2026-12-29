@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test'
 import { rm, symlink, unlink } from 'fs/promises'
 import { join } from 'path'
+import { diagnostic } from '../build/errors'
 import { buildWithDependencies } from '../build/index'
 import { withSite } from './site'
 
@@ -611,11 +612,58 @@ for (const [variant, path] of Object.entries({
   })
 }
 
+const primary = '/assets/images/other.webp'
+const embedded = primary + "?x='" + shortened
+for (const [variant, src] of Object.entries({
+  leading: '&#32;' + embedded,
+  trailing: embedded + '&#32;',
+  'same-host': '&#32;https://fixture.test' + primary + "#'" + shortened,
+  'second-image': '&#32;' + primary + "?x='/assets/images/hero.webp",
+  mixed: ' &Tab;' + primary + '?x=&#39;' + shortened + '&#x20; ',
+})) {
+  test('encoded whitespace keeps the browser image and checked references: ' + variant, async () => {
+    const hero = 'src/images/hero.png'
+    const other = 'src/images/other.png'
+    await withSite(
+      {
+        [hero]: pixel,
+        [other]: pixel,
+        'src/pages/uses.html': '<img src="/assets/images/hero.webp">',
+        'src/pages/test.html': `<img src="${src}">`,
+      },
+      async (site) => {
+        await site.build()
+        const before = await site.dist('test/index.html')
+        const { dependencies } = await capture(site.dir)
+        const use = dependencies.lookup(hero)
+        expect(await site.dist('test/index.html')).toEqual(before)
+        expect(dependencies.lookup(other).direct).toEqual(['/test/'])
+        await unlink(join(site.dir, 'src/pages/uses.html'))
+        await site.build()
+        await unlink(join(site.dir, hero))
+        for (const dir of ['dist', '.snz']) await rm(join(site.dir, dir), { recursive: true, force: true })
+        const error = await site.build().catch(diagnostic)
+        if (!error) throw new Error('Deleting hero.png should fail the build')
+        const path = variant === 'second-image' ? '/assets/images/hero.webp' : shortened
+        expect(error.message).toContain('missing public asset ' + path)
+        expect(await capture(site.dir).catch(diagnostic)).toEqual(error)
+        expect(use.direct).toEqual(['/uses/'])
+        expect(dependencies.uncertainImages).toEqual(['/test/'])
+        expect(use.effects).toContain('full-build')
+      },
+    )
+  })
+}
+
 test('ordinary image URLs stay precise beside unrelated punctuation fallbacks', async () => {
   const hero = 'src/images/hero.png'
   await withSite(
     {
       [hero]: pixel,
+      'src/images/other.png': pixel,
+      'src/pages/plain.html': `<img src=" ${embedded} ">`,
+      'src/pages/encoded.html': `<img src="&#32;${primary}?v=2#top&#32;">`,
+      'src/pages/once.html': `<img src="${embedded}&amp;#32;">`,
       'src/images/hero(1).png': pixel,
       'src/pages/copy.html': '<img src="/assets/images/hero(1).webp">',
       'src/pages/uses.html': '<img src="https://fixture.test/assets/images/hero.webp?v=2#top">',
@@ -624,8 +672,16 @@ test('ordinary image URLs stay precise beside unrelated punctuation fallbacks', 
       'src/files/icon.svg': '<svg></svg>',
     },
     async (site) => {
+      const shell = 'src/shell.html'
+      await site.write({
+        [shell]: (await Bun.file(join(site.dir, shell)).text()).replace('<main>', `<img src="&#32;${primary}"><main>`),
+      })
       const { dependencies } = await capture(site.dir)
       expect(dependencies.uncertainImages).toEqual([])
+      expect(dependencies.lookup('src/images/other.png')).toMatchObject({
+        direct: ['/encoded/', '/once/', '/plain/'],
+        shell: 'direct',
+      })
       expect(dependencies.lookup('src/images/hero(1).png').direct).toEqual(['/copy/'])
       expect(dependencies.lookup(hero).direct).toEqual(['/uses/'])
       expect(dependencies.lookup(hero).effects).not.toContain('full-build')
