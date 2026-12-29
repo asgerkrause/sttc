@@ -78,6 +78,8 @@ The build writes these for public routes. A 404 route is also written to `dist/4
 
 `rel="alternate" type="text/markdown"` points at the same-path markdown. `rel="describedby"` points at the route JSON and at `/llms.txt`.
 
+JSON Feed keeps the post’s source Markdown with normalized image paths. When a post component renders content that discovery omits, STTC converts the composed post body to Markdown using the same rules as route Markdown. Formatting can change in that post. The feed excludes the surrounding post template. Escaped markup and code samples remain visible. Hidden HTML is still public in the page source. Never put secrets there.
+
 Both Markdown copies and `llms-full.txt` omit elements with `hidden` and dialogs without `open`, including their descendants. Use `hidden` for a booking confirmation that appears only after submission. Closed `<details>` answers and `hidden="until-found"` text stay searchable. STTC keeps text marked only with `inert` or `aria-hidden` because readers may still see it. The build does not evaluate CSS or run page scripts.
 
 If CSS hides a step that must stay in the HTML, add `data-snz-no-markdown` to its wrapper. The attribute excludes the entire subtree from both Markdown copies and `llms-full.txt`. Without it, the following inert step still contributes “Confirmed” to all three files.

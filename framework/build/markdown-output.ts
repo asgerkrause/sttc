@@ -292,6 +292,14 @@ function renderAll(element: Element, limit: number, inList = false) {
   return out
 }
 
+/** Keep source formatting unless discovery would omit part of the composed post. */
+export function feedMarkdown(html: string, source: string) {
+  for (const token of htmlTokens(html)) {
+    if (token.kind === 'open' && omitted(token.name.toLowerCase(), token.attrs)) return htmlToMarkdown(html)
+  }
+  return source
+}
+
 /** Conservative, deterministic rendered-HTML to Markdown for agent-readable route alternates. */
 export function htmlToMarkdown(html: string) {
   return restore(

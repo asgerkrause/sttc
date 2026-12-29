@@ -47,7 +47,11 @@ ${items}
 `
   await writeFile(join(distDir, 'feed.xml'), rss)
 
-  // JSON Feed 1.1
+  await writeFile(join(distDir, 'feed.json'), serializeJsonFeed(site, sorted))
+}
+
+// JSON Feed 1.1, from public posts in publication order with their feed bodies already resolved.
+export function serializeJsonFeed(site: SiteConfig, sorted: ContentRoute[]) {
   const jf = {
     version: 'https://jsonfeed.org/version/1.1',
     title: site.name,
@@ -65,5 +69,5 @@ ${items}
       tags: p.tags,
     })),
   }
-  await writeFile(join(distDir, 'feed.json'), JSON.stringify(jf, null, 2))
+  return JSON.stringify(jf, null, 2)
 }

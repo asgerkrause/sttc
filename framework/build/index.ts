@@ -62,6 +62,7 @@ import {
   type ContentRoute,
 } from './content'
 import { writeFeeds } from './feeds'
+import { feedMarkdown } from './markdown-output'
 import { diagnostic, printJsonResult, BuildError, type BuildErrorFrame } from './errors'
 import { copyAssetsTo, copyTree } from './assets'
 import { autoGenerateIndexes } from './generated-routes'
@@ -670,7 +671,9 @@ async function buildInto(
   })
   scriptBlocks.push(...routeScripts.flat())
 
+  const feedBodies = new Map<string, string>()
   const contentRoutes = await compileContentFrom({
+    feedBodies,
     rootDir: context.rootDir,
     srcDir: context.srcDir,
     siteUrl: site.url,
@@ -755,7 +758,25 @@ async function buildInto(
     }
   await writeSitemap(context.distDir, site.url, routeRecords.filter(isPublicRoute))
   await writeRobots(context.distDir, site.url, site.robots?.groups)
-  await writeFeeds(context.distDir, site, posts)
+  // Compose only the post itself. Recording instances again would duplicate schema and link evidence.
+  const feedComposer = createComposer(
+    templates,
+    schemas,
+    () => imageMeta,
+    undefined,
+    scriptComponentNames,
+    componentData,
+    {
+      siteFile: context.siteFile,
+    },
+  )
+  const feedPosts = await mapConcurrent(posts, IO_CONCURRENCY, async (post) => {
+    const body = feedBodies.get(post.slug)
+    if (!body) return post
+    const { html, renderedBody } = await feedComposer.prepareRoute(body, { slug: post.slug, fileHint: post.source })
+    return { ...post, markdown: feedMarkdown(renderedBody ?? splitRouteHtml(html).body, post.markdown) }
+  })
+  await writeFeeds(context.distDir, site, feedPosts)
 
   await writeComponentsReadme(context.rootDir, templates, schemas)
 
