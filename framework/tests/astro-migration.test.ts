@@ -36,6 +36,7 @@ test('reject whole near misses, including content outside main and active markup
     page('<h1>A</h1><b>Lost</b>'),
     page('<p>{{slot}}</p>'),
     page().replace('<main>', '<aside>Lost</aside><main>'),
+    page().replace('<title>', '<meta charset="utf-8"><title>'),
     page().replace('</head>', '<meta name="author" content="A"></head>'),
     page() + '<p>Lost</p>',
   ]
@@ -142,6 +143,7 @@ test('do not follow source symlinks or convert broken inputs and their dependent
 for (const body of [
   '<h2>Price</h2><h2>Price</h2>',
   '<h1>C</h1><h2>C++</h2>',
+  '<h1>Tabbed\t heading</h1>',
   '<h1>Wrapped\n heading</h1>',
   '<a href="/">A</a>\n<a href="/">B</a>',
 ]) {

@@ -1,14 +1,12 @@
 # Rehearse a static Astro migration
 
-Use the internal function from a trusted checkout. There is no installed command yet.
-Run Bun from the checkout, outside the Astro project.
+Run the installed CLI from a trusted directory outside the Astro project.
+Bun can load configuration and preloads from its working directory before STTC starts.
+Use a source path without symlinks. The default dry run writes no project files.
 
-```ts
-import { migrateAstro } from './framework/build/astro-migration'
-
-const source = '/work/old-site'
-const inventory = await migrateAstro(source)
-console.table(inventory)
+```sh
+sttc migrate astro ./old-site
+sttc migrate astro ./old-site --json
 ```
 
 The sorted inventory lists each relative file path, a candidate route where known,
@@ -43,8 +41,8 @@ Only plain text in headings, paragraphs and standalone links is supported.
 Links need a double-quoted root-relative directory path to another supported
 route or the page itself. Frontmatter, expressions, entities, nested markup,
 additional attributes, styles, scripts, conflicts and ambiguous paths leave
-the entire page manual. So do duplicate generated heading IDs, multiline block
-text and line breaks between adjacent links. Symlinks can hide conflicting pages,
+the entire page manual. So do duplicate generated heading IDs, tabs or line breaks
+in block text and line breaks between adjacent links. Symlinks can hide conflicting pages,
 so matching routes and descendants stay manual without reading the targets.
 A link to a manual page makes its callers manual too.
 
@@ -53,17 +51,22 @@ A link to a manual page makes its callers manual too.
 After reviewing the inventory, opt in with a new sibling path under an existing,
 trusted directory. Keep both trees stable while the operation runs.
 
-```ts
-await migrateAstro(source, { target: '/work/rehearsal', write: true })
+```sh
+sttc migrate astro ./old-site --write ./rehearsal
 ```
 
-The function rescans, refuses overlapping roots, traversal, symlink parents and
+The command rescans, refuses overlapping roots, traversal, symlink parents and
 existing destinations (including empty ones), then runs STTC's own starter creation.
 It removes starter header and footer references, maps titles to SEO and copies main
 contents into page files. The starter home remains when no home converts. The
 starter 404, site metadata, styling and runtime remain. Replace defaults and port
 manual work before launch. A failed write can leave a partial new directory.
 Inspect it and use a new path for the next run.
+
+In the new directory, run `bun install` and `bun run build`. Compare the converted
+paths, titles, headings, links and visible text with your existing site. Run
+`bun run typecheck` and `bun run check --json --launch` after replacing the starter
+metadata and social image. The starter fails launch checks until you do.
 
 ## Reproduce the comparison
 

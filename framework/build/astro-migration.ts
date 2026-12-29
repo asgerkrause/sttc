@@ -1,5 +1,5 @@
 import { lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs'
-import { dirname, join, relative, resolve, sep } from 'node:path'
+import { dirname, join, parse, relative, resolve, sep } from 'node:path'
 import { BuildError } from './errors'
 import { ensureHeadingIds } from './heading-ids'
 
@@ -41,7 +41,7 @@ function convert(text: string): Page | string {
     block.lastIndex = offset
     const match = block.exec(body)
     if (!match || !(match[2] ?? match[4]).trim()) return 'Expected plain headings, paragraphs or local links'
-    if (/[\r\n]/.test(match[2] ?? match[4])) return 'Review multiline text for whitespace changes'
+    if (/[\t\r\n]/.test(match[2] ?? match[4])) return 'Review tabs or multiline text for whitespace changes'
     if (match[3]) links.push(match[3])
     offset = block.lastIndex
   }
@@ -146,16 +146,25 @@ function contains(root: string, path: string) {
   return rel !== '..' && !rel.startsWith('..' + sep)
 }
 
+// Check components in order so even a link before a parent step is refused.
+function rejectSymlinks(path: string) {
+  const { root: prefix } = parse(path)
+  let dir = prefix || process.cwd()
+  for (const part of path.slice(prefix.length).split(sep)) {
+    dir = join(dir, part)
+    if (lstatSync(dir).isSymbolicLink()) throw new Error('Symlink in path: ' + dir)
+  }
+}
+
 export async function migrateAstro(source: string, options: Options = {}) {
+  rejectSymlinks(source)
   const root = realpathSync(source)
   const { files, pages } = inspect(root)
   if (options.write !== true) return files
   if (!options.target || options.target.split(/[\\/]/).includes('..'))
     throw new Error('Provide a fresh destination without traversal')
   const target = resolve(options.target)
-  for (let dir = dirname(target); dir !== dirname(dir); dir = dirname(dir)) {
-    if (lstatSync(dir).isSymbolicLink()) throw new Error('Symlink in destination: ' + dir)
-  }
+  rejectSymlinks(dirname(target))
   if (contains(root, target) || contains(target, root)) throw new Error('Source and destination overlap')
   if (!pages.size) throw new Error('No supported pages')
   mkdirSync(target, { mode: 0o700 })

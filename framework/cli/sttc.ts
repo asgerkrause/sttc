@@ -114,6 +114,12 @@ if (cmd === 'help' || args.includes('--help') || args.includes('-h')) {
   process.exit(0)
 }
 
+if (cmd === 'migrate') {
+  const { runMigration } = await import('./migrate')
+  await runMigration(rest)
+  process.exit(0)
+}
+
 if (cmd === 'create') {
   if (rest.length > 1) invalid(rest[1])
   await createProject(rest[0])

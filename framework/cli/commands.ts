@@ -14,7 +14,7 @@ type Command = {
   options?: string[]
   files: string
   example: string
-  json?: 'commands' | 'build' | 'check' | 'types' | 'audit'
+  json?: 'commands' | 'build' | 'check' | 'types' | 'audit' | 'migrate'
 }
 
 // The scaffold and skill parsers own their arguments. Describe each runnable form separately.
@@ -70,6 +70,14 @@ const definitions: Command[] = [
     example: 'skills sync --check',
   },
   {
+    name: 'migrate astro',
+    argument: '<source>',
+    options: ['--write <new-directory>', '--json'],
+    files: 'Dry run by default. --write creates a separate starter with supported pages only.',
+    example: 'migrate astro ./old-site --json',
+    json: 'migrate',
+  },
+  {
     name: 'types',
     entry: 'build/editor-types.ts',
     options: ['--json'],
@@ -123,7 +131,9 @@ const descriptions = definitions.map(({ name, argument, options = [], files, exa
 }))
 
 export const commands = new Map(
-  descriptions.filter((item) => item.name !== 'help' && !item.name.includes(' ')).map((item) => [item.name, item]),
+  descriptions
+    .filter((item) => item.name !== 'help' && (!item.name.includes(' ') || item.name === 'migrate astro'))
+    .map((item) => [item.name.split(' ')[0], item]),
 )
 
 export function printCommands() {
@@ -153,6 +163,7 @@ export const guide = `Usage: sttc <command> [options]
   sttc new collection projects [--route work/{slug}] [--template project] [--label Projects]
   sttc skills sync [--check]  Install or check project skills
 
+  sttc migrate astro <source> [--write <new-directory>] [--json]  Dry run unless --write is given
   sttc types [--json]         Generate TypeScript declarations and HTML completions
   sttc audit --performance [--json]  Measure local route files and check performance.json
   sttc build  [${buildFlags.join('] [')}]

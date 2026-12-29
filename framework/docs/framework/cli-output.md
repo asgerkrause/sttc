@@ -1,6 +1,6 @@
 # JSON command output, version 1
 
-`sttc --help`, `sttc help check` and `bun run new --help` print the command guide and exit zero without building or writing. Help takes precedence over `--json` and `--force`. An unsupported option such as `--lauch` fails before a build starts. With `--json`, audit, types, build, check and doctor report the argument error in the same version 1 format.
+`sttc --help`, `sttc help check` and `bun run new --help` print the command guide and exit zero without building or writing. Help takes precedence over `--json` and `--force`. An unsupported option such as `--lauch` fails before a build starts. With `--json`, migrate, audit, types, build, check and doctor report the argument error in the same version 1 format.
 
 ## Discover the installed CLI
 
@@ -17,6 +17,17 @@ Each entry in the `commands` array describes one invocation. Match the complete 
 Request `--json` only when `output.json` exists. Validate the returned version and command against that pair. Global `-h` and `--help` print text even with `--json`. Unknown commands and commands without JSON support retain text errors.
 
 Machine errors include a stable `code`. Use `INVALID_ARGUMENT` for rejected CLI arguments, `BUILD_ERROR` for reported build or check errors and `UNEXPECTED_ERROR` for other caught exceptions. Warnings use `WARNING`. These categories preserve existing messages and source coordinates. Older v1 producers may omit codes.
+
+## Astro migration
+
+From a trusted directory outside the source, run `sttc migrate astro ./old-site --json`.
+A v1 `migrate` success has `dryRun: true`, a sorted `files` array and a `next` instruction.
+Each file has a source-relative `path`, an optional candidate `route` and a `reason` when
+it needs manual work. An inventory can succeed with zero supported pages.
+
+Add `--write ./rehearsal` to create a [separate starter](./astro-migration.md).
+Success then has `dryRun: false` and the supplied `target` path. Manual files stay in the
+report. A write with no supported pages fails. A failed operation exits 1 and omits the inventory.
 
 ## Editor data
 
