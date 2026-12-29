@@ -922,6 +922,7 @@ test.each([
   [`<pre><code>${replacement}</code></pre>`, '```\n' + literal + '\n```'],
   ['<code>&Tab;&amp;#32;&#x20;&#32;</code>', '`\t&#32;  `'],
   ['<code>&#32;&#32;</code>', '`  `'],
+  ['<code>A&NewLine;&NewLine;B</code>', '`A\n\nB`'],
   ['<code>&#96;<span hidden>OMIT</span>&grave;plan&#96;</code>', '``` ``plan` ```'],
   ['<code>a`b&#32;</code>', '``a`b ``'],
   ['<pre><code>&#96;`<span hidden>OMIT</span>`\n&amp;#96;</code></pre>', '````\n```\n&#96;\n````'],
@@ -1140,6 +1141,50 @@ const mixedSource = publicQuote + '\n\n' + secret
 const literalNote = '&lt;Note&gt;Example&lt;/Note&gt;'
 const quotedNote = '\\<Note>Example</Note>'
 
+for (const [encoded, literal] of [
+  [literalNote, '<Note>Example</Note>'],
+  ['&lt;Missing /&gt;', '<Missing />'],
+]) {
+  const escapedTag = '\\' + literal
+  test.each([
+    ['-&emsp;' + encoded, '-\u2003' + escapedTag],
+    ['1.&thinsp;' + encoded, '1.\u2009' + escapedTag],
+    ['&gt;&emsp;' + encoded, '>\u2003' + escapedTag],
+    ['&gt;&thinsp;&gt;&emsp;+&ensp;' + encoded, '>\u2009>\u2003+\u2002' + escapedTag],
+    ['<ul><li>Outer<ul><li>&gt;&emsp;' + encoded + '</li></ul></li></ul>', '- Outer\n  - >\u2003' + literal],
+    ['<code>Preview\n' + encoded + '\nAfter</code>', '`Preview ' + literal + ' After`'],
+    ['<code>Preview&#10;&#10;' + encoded + '&#10;&#10;After</code>', '`Preview  ' + literal + '  After`'],
+    ['<code>Preview&#10;' + encoded + '&#10;&#96;After</code>', '``Preview ' + literal + ' `After``'],
+    ['<code>Preview&#13;' + encoded + '&#13;&#96;&#96;After</code>', '```Preview ' + literal + ' ``After```'],
+    ['<code>Preview\n-&thinsp;' + encoded + '\nAfter</code>', '`Preview -\u2009' + literal + ' After`'],
+    ['<code>Preview\n&gt;&emsp;' + encoded + '\nAfter</code>', '`Preview >\u2003' + literal + ' After`'],
+    ['<ul><li><code>Preview\n    ' + encoded + '\nAfter</code></li></ul>', '- `Preview     ' + literal + ' After`'],
+    ['<code>Preview\n' + encoded + '</code>', '`Preview\n' + literal + '`'],
+    ['<pre><code>Preview\n' + encoded + '\nAfter</code></pre>', '```\nPreview\n' + literal + '\nAfter\n```'],
+  ])('generated feed examples survive Markdown and composition for %s', async (input, expected) => {
+    const story = 'content/posts/story.md'
+    await withSite(
+      {
+        ...files,
+        'src/components/Copy.html': '{{slot}}',
+        'src/templates/post.html': article,
+        [story]: post(`<Copy>${input}</Copy>\n\n${secret}`),
+      },
+      async (site) => {
+        await site.build()
+        const feed = JSON.parse(await site.dist('feed.json')).items[0].content_text
+        expect(feed).toBe(expected)
+        const html = render(feed)
+        expect(html).toContain(encoded)
+        if (input.includes('<code>')) expect(html).toContain('<code>Preview')
+        await site.write({ [story]: post(feed) })
+        await site.build()
+        expect(await site.dist('insights/story/index.html')).toContain(`<article>${html}</article>`)
+      },
+    )
+  })
+}
+
 test.each(['<pre>{{body}}</pre>', '<pre><code>{{body}}</code></pre>'])(
   'converted feed boundaries inside %s have no template fence on readback',
   async (layout) => {
@@ -1176,6 +1221,7 @@ test.each([
   ['<Caption label="&lt;Missing value=&quot;hello&quot; /&gt;" />', '\\<Missing value="hello" />'],
   ['<Copy>' + literalNote + '<br>&lt;Missing /&gt;</Copy>', quotedNote + '\n\\<Missing />'],
   ['<Copy>Preview&#10;&#x3c;Missing /&gt;</Copy>', 'Preview\n\\<Missing />'],
+  ['<Copy>-&emsp;&lt;Missing<br>/&gt;</Copy>', '-\u2003\\<Missing\n/>'],
   ['<Copy>&lt;No<span hidden>OMIT</span>te&gt;Example&lt;/Note&gt;</Copy>', quotedNote],
   ['<Copy>Preview<br><span hidden>OMIT</span>&lt;Missing /&gt;</Copy>', 'Preview\n\\<Missing />'],
   ['<Copy><ul><li>' + literalNote + '</li></ul></Copy>', '- ' + quotedNote],

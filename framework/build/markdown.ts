@@ -417,6 +417,18 @@ const CODE_RE =
 const COMPONENT_TAG_RE = /<(\/?)([A-Z][A-Za-z0-9]*)(?=[\s/>])(?:"[^"]*"|'[^']*'|[^"'>])*>/g
 const CLOSING_END_RE = /<\/[A-Z][A-Za-z0-9]*\s*>\s*$/
 const LIST_ITEM_RE = /^( {0,3})([-*+]|\d{1,9}\.)(\s+)(.*)$/
+const QUOTE_PREFIX_RE = /^ {0,3}>\s?/
+
+/** A converted line can continue an indented list, enter quotes, then start one item.
+ * The first line of that item treats any further quote or list marker as text. */
+export function escapeComponentStarts(source: string) {
+  return source.replace(/(?:^|\n)[^\n<]*<(?=[A-Z][A-Za-z0-9]*(?:\s|\/?>))/g, (start) => {
+    let prefix = start.slice(0, -1).trimStart()
+    while (prefix.startsWith('>')) prefix = prefix.replace(QUOTE_PREFIX_RE, '').trimStart()
+    if (prefix && prefix.match(LIST_ITEM_RE)?.[4] !== '') return start
+    return start.slice(0, -1) + '\\<'
+  })
+}
 
 function isTableStart(lines: string[], i: number) {
   return !!lines[i]?.includes('|') && /^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)+\|?\s*$/.test(lines[i + 1] ?? '')
@@ -532,6 +544,17 @@ function interruptsParagraph(lines: string[], i: number, open: string[]) {
   // A lone open tag is more likely prose about a component.
   if (!tag || !/\/>\s*$|<\/[^>]*>\s*$/.test(line)) return false
   return componentLength(line, [], (token) => token.kind !== 'open') >= line.trimEnd().length
+}
+
+/** Block parsing precedes inline parsing. Fold breaks that could expose a component
+ * example, including lines a surrounding list can strip of their indentation. */
+export function inlineCodeText(code: string, ticks: string) {
+  if (!/[\r\n]/.test(code) || !/<[A-Z]/.test(code)) return code
+  const normalized = code.replace(/\r\n?/g, '\n')
+  const lines = (ticks + normalized + ticks).split('\n').map((line) => line.trimStart())
+  if (FENCE_RE.test(lines[0]) || lines.some((line, i) => i > 0 && (!line || interruptsParagraph(lines, i, []))))
+    return normalized.replaceAll('\n', ' ')
+  return normalized
 }
 
 /** `interrupts` tells whether an unindented line right after an item's text ends the list. */
@@ -681,8 +704,8 @@ function tokenize(source: string[], opts: MarkdownOptions, inItem = false, inLis
 
     if (!itemText && line.startsWith('>')) {
       const buf: string[] = []
-      while (i < lines.length && /^ {0,3}>/.test(lines[i])) {
-        buf.push(lines[i].replace(/^ {0,3}>\s?/, ''))
+      while (i < lines.length && QUOTE_PREFIX_RE.test(lines[i])) {
+        buf.push(lines[i].replace(QUOTE_PREFIX_RE, ''))
         i++
       }
       add(`<blockquote>${renderLines(buf, at, inList)}</blockquote>`)

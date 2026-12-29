@@ -1,6 +1,6 @@
 import type { PostBlock, PostBody } from './compose'
 import { decodeEntities, sliceHtmlText } from './html'
-import { normalizeSource } from './markdown'
+import { escapeComponentStarts, inlineCodeText, normalizeSource } from './markdown'
 import { htmlTokens, readAttr, readAttrs, type HtmlToken } from './tags'
 
 const BLOCK_TAGS = new Set([
@@ -458,9 +458,10 @@ function render(element: Element, limit: number, inList: boolean): string {
     }
     const inner = renderAll(element, rank)
     if (name === 'code') {
-      const code = codeText(inner)
+      const raw = codeText(inner)
+      const ticks = backticks(raw, 1)
+      const code = element.copy ? inlineCodeText(raw, ticks) : raw
       if (element.copy && code) element.copy.visible = true
-      const ticks = backticks(code, 1)
       // Separate touching runs. Multi-tick spans also strip one space from paired edges.
       const pad = ticks.length > 1 && (/^`|`$/.test(code) || (code.startsWith(' ') && code.endsWith(' '))) ? ' ' : ''
       return ticks + keep(pad + code + pad) + ticks
@@ -508,18 +509,14 @@ function renderAll(element: Element, limit: number | null, inList = false) {
   return out
 }
 
-// A component may start a line, a quote or a list item. Nested lists keep their indentation as NULs.
-const COMPONENT_START =
-  /((?:^|\n)[\0 \t]*(?:>[\0 \t]*)*(?:(?:[-+*]|\d{1,9}\.)[\0 \t]+)?)<(?=[A-Z][A-Za-z0-9]*(?:\s|\/?>))/g
-
 /** Check converted lines after joining visible text and decoding references, while
  * code newlines are still protected. Escaped template copies already hold plain text. */
 function convertedMarkdown(copy: PostCopy) {
   const value = markdown(copy.output)
-  if (copy.plain) return restore(value)
-  // A template's preformatted lines are unfenced in the feed, so their newlines count too.
-  if (copy.templatePre) return restore(value).replace(COMPONENT_START, '$1\\<')
-  return restore(value.replace(COMPONENT_START, '$1\\<'))
+  if (copy.plain || !value.includes('<')) return restore(value)
+  // Restore list indentation. Only a template's unfenced preformatted lines need their newlines back too.
+  const source = copy.templatePre ? restore(value) : value.replaceAll('\0', ' ')
+  return restore(escapeComponentStarts(source))
 }
 
 /** Keep the author's separators only across uninterrupted runs of visible Markdown. */
