@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import type { Browser } from 'playwright-core'
 import { fixture } from '../../benchmarks/performance/fixture'
 import { startServer } from './fixture'
+import { checkDevStarter } from './dev-starter'
 
 async function waitForBuild(url: string, status: number, previousId?: string) {
   const deadline = Date.now() + 10_000
@@ -20,6 +21,7 @@ async function waitForBuild(url: string, status: number, previousId?: string) {
 
 export async function checkDevReconnect(browser: Browser, root: string, repo: string) {
   await checkLiveText(browser, repo)
+  await checkDevStarter(browser, repo)
   const file = join(root, 'src/pages/docs.html')
   const original = await readFile(file, 'utf8')
   const dev = await startServer(root, repo, 'dev')
