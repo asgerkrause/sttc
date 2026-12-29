@@ -209,3 +209,77 @@ test('editor writes deterministic HTML custom data and returns structured warnin
     await rm(cwd, { recursive: true, force: true })
   }
 })
+
+test('editor preserves warnings before a later error for both callers', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'sttc-warnings-'))
+  try {
+    await Bun.write(
+      join(cwd, 'src/site.json'),
+      '{"name":"Example","description":"Example site","url":"https://example.org"}',
+    )
+    await Bun.write(join(cwd, file), '{{site.names}}')
+    await Bun.write(join(cwd, 'src/pages/index.html'), '{{site.urls}}\n{{site.nmae}}')
+    const direct = Bun.spawnSync([process.execPath, command], { cwd })
+    expect(direct.exitCode).toBe(1)
+    expect(direct.stderr.toString()).toMatch(
+      /Warning: .*site.names[\s\S]*Warning: .*site.urls[\s\S]*BuildError: .*site.nmae/,
+    )
+    const result = Bun.spawnSync(
+      [
+        process.execPath,
+        '-e',
+        `
+      import { generateEditorTypes } from '${command}'
+      const warnings = []
+      try { await generateEditorTypes(warning => warnings.push(warning)) }
+      catch { await Bun.write('warnings.json', JSON.stringify(warnings)) }
+    `,
+      ],
+      { cwd },
+    )
+    expect(result.stdout.toString()).toBe('')
+    expect(result.stderr.toString()).toBe('')
+    expect(await Bun.file(join(cwd, 'warnings.json')).json()).toMatchObject([
+      { file, line: 1 },
+      { file: 'src/pages/index.html', line: 1 },
+    ])
+  } finally {
+    await rm(cwd, { recursive: true, force: true })
+  }
+})
+
+test('packed starter generates editor data before typecheck', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'sttc-packed-editor-'))
+  try {
+    const run = (dir: string, ...args: string[]) => {
+      const result = Bun.spawnSync([process.execPath, ...args], { cwd: dir })
+      expect(result.exitCode, result.stderr.toString() + result.stdout.toString()).toBe(0)
+    }
+    run(join(import.meta.dir, '../..'), 'pm', 'pack', '--destination', cwd, '--quiet')
+    const [archive] = new Bun.Glob('*.tgz').scanSync(cwd)
+    await Bun.write(join(cwd, 'package.json'), '{"private":true}')
+    run(cwd, 'add', join(cwd, archive))
+    run(cwd, 'node_modules/@byak/sttc/framework/cli/sttc.ts', 'create', 'site')
+    const site = join(cwd, 'site')
+    run(site, 'add', join(cwd, archive))
+    await Bun.write(
+      join(site, 'src/usage.ts'),
+      "import type { ComponentAttrs } from '../.snz/template-types'\nexport const section: ComponentAttrs['Section'] = { c: 'lg' }",
+    )
+    expect(await Bun.file(join(site, '.snz/template-types.d.ts')).exists()).toBe(false)
+    run(site, 'node_modules/@byak/sttc/framework/build/editor-types.ts')
+    run(site, 'run', 'typecheck')
+    expect(await Bun.file(join(site, '.snz/html-custom-data.json')).json()).toMatchObject({
+      tags: expect.arrayContaining([
+        expect.objectContaining({
+          name: 'Section',
+          attributes: expect.arrayContaining([
+            expect.objectContaining({ name: 'c', values: [{ name: 'sm' }, { name: 'lg' }] }),
+          ]),
+        }),
+      ]),
+    })
+  } finally {
+    await rm(cwd, { recursive: true, force: true })
+  }
+}, 30000)

@@ -857,6 +857,8 @@ test('editor checks selected rows and Markdown references against all published 
       join(dir, 'src/site.json'),
       '{"name":"Example","description":"Example site","url":"https://example.org"}',
     )
+    await writeFile(join(dir, 'content/studios/studio.json'), studio.replace('{', '{"slug":"north",'))
+    await rm(join(dir, 'content/studios/north.json'))
     const template = 'src/templates/case.html'
     const yaml = 'content/cases/port.yaml'
     const md = 'content/cases/bay.md'
@@ -904,3 +906,63 @@ const body: string = data.body`
     for (const code of ['TS2339', 'TS18048', 'TS2551']) expect(errors).toContain(code)
   })
 }, 15000)
+
+test('editor uses record fields and generated post lists without page-only bindings', async () => {
+  await withProject(async (dir) => {
+    await writeFile(
+      join(dir, 'src/site.json'),
+      '{"name":"Example","description":"Example site","url":"https://example.org"}',
+    )
+    const post = 'content/posts/news.md'
+    const template = 'src/templates/post.html'
+    await Bun.write(
+      join(dir, post),
+      '---\ntitle: News\ndate: 2026-03-01\ndescription: Updates\ncredit: Author\ntags: [Art]\n---\nBody',
+    )
+    await Bun.write(join(dir, 'src/pages/index.html'), '<a href="{{site.url}}">Home</a>')
+    const run = () => Bun.spawnSync([process.execPath, join(import.meta.dir, '../build/editor-types.ts')], { cwd: dir })
+    for (const source of [
+      '<a href="{{site.url}}">Home</a>',
+      '{#if site.name}Yes{/if}',
+      '{{site.ulr}}',
+      '<script type="application/json" data-snz>{"cta":{"label":"Go"}}</script>{{cta.label}}',
+    ]) {
+      await writeFile(join(dir, template), '\n' + source)
+      const result = run()
+      expect(result.exitCode).toBe(1)
+      expect(result.stderr.toString()).toContain(template + ':2')
+      expect(result.stderr.toString()).not.toContain('Did you mean')
+    }
+    await writeFile(join(dir, template), '{#each tags as site}{{site.label}}{/each}')
+    for (const name of ['posts-index', 'tags']) {
+      const file = 'src/templates/' + name + '.html'
+      const list = '{#each posts as post}\n{{post.credit}}{/each}'
+      await writeFile(join(dir, file), list.replace('credit', 'creidt'))
+      expect(run().stderr.toString()).toContain(file + ':2')
+      await writeFile(join(dir, file), list)
+    }
+    expect(run().exitCode).toBe(0)
+    await writeFile(
+      join(dir, 'usage.ts'),
+      `import type { TemplateData } from './.snz/template-types'
+declare const tags: TemplateData['src/templates/tags.html']
+declare const index: TemplateData['src/templates/posts-index.html']
+const fields: string[] = [tags.tag, tags.posts[0].credit, index.title, index.posts[0].credit]`,
+    )
+    const check = Bun.spawnSync(
+      [
+        process.execPath,
+        join(import.meta.dir, '../../node_modules/typescript/bin/tsc'),
+        '--strict',
+        '--noEmit',
+        'usage.ts',
+      ],
+      { cwd: dir },
+    )
+    expect(check.exitCode, check.stdout.toString()).toBe(0)
+    await writeFile(join(dir, post), '---\ntitle: News\nsite: {url: local}\n---\nBody')
+    await writeFile(join(dir, template), '{{site.url}}')
+    expect(run().exitCode).toBe(0)
+    expect(await Bun.file(join(dir, '.snz/template-types.d.ts')).text()).toContain('"site": { "url": string }')
+  })
+})

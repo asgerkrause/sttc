@@ -24,7 +24,7 @@ type HomeData = TemplateData['src/pages/index.html']
 ```
 
 `ComponentAttrs` reads required markers and enum choices from [component contracts](./components.md).
-`Site` describes the parsed site configuration. `TemplateData` describes each file's inline and external JSON data.
+`Site` describes the parsed site configuration. `TemplateData` describes JSON data in authored pages, components and the shell, plus content template fields.
 Arrays combine all observed rows. Keys missing from some rows become optional. Empty arrays have unknown elements.
 
 The check follows loop aliases, sort keys, conditions and filtered placeholders. It skips comments, scripts and styles.
@@ -57,6 +57,10 @@ Generation runs your project's trusted collection loaders. It checks files under
 by template, including collections that share a template. It skips drafts unless you set `SNZ_DEV=1`.
 A draft target is unavailable to a published record in the default mode.
 
+Content templates receive record fields or generated page data. They cannot load `data-snz` scripts or read
+the global `site` configuration. Move those lookups into a component. A record field or loop alias named
+`site` still works. In `posts-index.html` and `tags.html`, loop over `posts` to access post front matter.
+
 For example, a Markdown case with `studio: north` and `rows: [1, 0]` can reference a YAML studio record with
 `rows: [Blue, Green]`. Enable loaders on both collections. In the case loader, use the validated target rows.
 
@@ -75,4 +79,6 @@ Selections require one or more distinct, in-range integer indices. Invalid refer
 Types describe observed values. A field absent from every record has no inferred type.
 
 For programmatic use, import `generateEditorTypes` from the same module and run it in the project directory.
-It returns `{ warnings }` with structured diagnostics and throws on failure. Only direct invocation prints diagnostics to stderr.
+It returns `{ warnings }` with structured diagnostics and throws on failure. Pass a callback to
+`generateEditorTypes(onWarning)` to receive each warning even if a later check fails.
+Only direct invocation prints diagnostics to stderr.
