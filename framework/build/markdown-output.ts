@@ -72,7 +72,14 @@ const RANK = new Map(
 const FLOW = RANK.size
 
 /** `closed` is false for a tag without content of its own: self-closed, or never closed. It formats nothing. */
-type Element = { name: string; attrs: string; children: (Element | string)[]; closed: boolean }
+type Element = {
+  name: string
+  attrs: string
+  children: (Element | string)[]
+  closed: boolean
+  copy?: PostCopy
+  postAlt?: string
+}
 
 /** A new section can end both a row and its section. Never cross into an enclosing table. */
 const TABLE_SECTIONS = ['thead', 'tbody', 'tfoot']
@@ -115,68 +122,93 @@ function readTag(html: string, { kind, name, attrs, index, end }: HtmlToken) {
   }
 }
 
-type PostSelection = { copies: PostBody['copies']; visible?: PostBody['copies'][number]; convert: boolean }
+type PostCopy = PostBody['copies'][number] & { started?: boolean; output: string; visible?: boolean }
 
 // The attribute grammar from tags.ts with capture offsets. Equal values in title or data-alt
 // cannot establish which part of the first alt belongs to the post.
 const IMAGE_ATTR_RE = /([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>][^\s>]*)))?/dg
 
 function imageAltRange(attrs: string) {
-  if (!readAttr(attrs, 'src')) return
   for (const match of attrs.matchAll(IMAGE_ATTR_RE)) {
     if (match[1].toLowerCase() === 'alt') return match.indices?.[2] ?? match.indices?.[3] ?? match.indices?.[4]
   }
 }
 
-function parse(html: string, post?: PostSelection) {
+function parse(html: string, copies?: PostCopy[]) {
   const root: Element = { name: '', attrs: '', children: [], closed: true }
   const open = [root]
-  const kept = post && new Set<Element>()
-  let copy = 0
+  let current = 0
   // Keep parsing omitted subtrees for matching and implied end tags, without collecting their content.
   let omittedDepth = 0
   let at = 0
-  const add = (child: Element | string, index: number) => {
-    if (omittedDepth) return
-    let parent = open[open.length - 1] ?? root
-    if (post && kept) {
-      // Parse the whole template for visibility, but collect only the first visible copy.
-      while (post.copies[copy]?.end <= index) copy++
-      const span = post.copies[copy]
-      if (!span || (post.visible && post.visible !== span)) return
-      if (typeof child === 'string') {
-        child = child.slice(Math.max(0, span.start - index), span.end - index)
-        if (!child || (!post.visible && !child.trim())) return
-        // In a text element like textarea, the rendered tags themselves are visible examples.
-        if (child.includes('<') && !kept.has(parent)) post.convert = true
-      } else if (index < span.start) {
-        // A template image can put the post in its alt. Select just the overlapping text,
-        // without the template's prefix or URL. Code and preformatted text omit images.
-        if (child.name !== 'img' || span.start >= at) return
-        if (open.some(({ name }) => name === 'code' || name === 'pre')) return
-        const alt = imageAltRange(child.attrs)
-        if (alt) {
-          add(child.attrs.slice(...alt), index + 1 + child.name.length + alt[0])
-          if (post.visible) post.convert = true
-        }
-        return
-      } else kept.add(child)
-      // The first visible node may follow a hidden prefix, even when the template opened the hidden element.
-      if (!post.visible && (span.convert || html.slice(span.start, index).trim())) post.convert = true
-      post.visible = span
-      if (!kept.has(parent)) parent = root
+  // Body ranges are disjoint and ordered, even when several share a text token.
+  const nextCopy = (index: number) => {
+    if (!copies) return
+    while (copies[current]?.end <= index) current++
+    return copies[current]
+  }
+  const omit = (index: number) => {
+    const copy = nextCopy(index)
+    if (copy && index >= copy.start) copy.convert = true
+  }
+  // An unclosed post tag must never take in the next copy or template markup.
+  const attach = (parent: Element, node: Element, index: number, copy?: PostCopy) => {
+    if (copy) {
+      // The first node can follow a hidden prefix, even when the template opened the hidden element.
+      if (!copy.started && html.slice(copy.start, index).trim()) copy.convert = true
+      copy.started = true
+      node.copy = copy
     }
-    parent.children.push(child)
+    const target = parent.copy && parent.copy !== copy ? root : parent
+    target.children.push(node)
+  }
+  const add = (child: Element | string, index: number, image?: Element) => {
+    if (omittedDepth) return
+    const parent = open[open.length - 1] ?? root
+    if (!copies) {
+      parent.children.push(child)
+      return
+    }
+    let copy = nextCopy(index)
+    if (typeof child !== 'string') {
+      // Retain template structure for Markdown visibility, never its surrounding text.
+      if (copy && index < copy.start && copy.start < at && child.name === 'img') {
+        const alt = imageAltRange(child.attrs)
+        if (alt) add(child.attrs.slice(...alt), index + 1 + child.name.length + alt[0], child)
+      }
+      attach(parent, child, index, copy && copy.start <= index ? copy : undefined)
+      return
+    }
+    const end = index + child.length
+    while (copy && copy.start < end) {
+      const part = child.slice(Math.max(0, copy.start - index), copy.end - index)
+      if (part && (copy.started || decodeEntities(part).trim())) {
+        if (image) {
+          // Keep the post's text in the alt only if the image itself survives conversion.
+          image.copy = copy
+          image.postAlt = part
+          copy.convert = true
+          return
+        }
+        if (parent.copy === copy) parent.children.push(part)
+        else {
+          // Text in a template belongs to its own copy. In textarea even the tags are literal.
+          if (part.includes('<')) copy.convert = true
+          attach(parent, { name: '', attrs: '', children: [part], closed: true }, index, copy)
+        }
+      }
+      if (copy.end >= end) break
+      copy = nextCopy(copy.end)
+    }
   }
   /** Ends the element at `depth`. What an unclosed element inside it held becomes content of the ended one. */
   const end = (depth: number) => {
     let target = open[depth] ?? root
     target.closed = true
-    if (kept && !kept.has(target)) target = root
     for (let i = depth + 1; i < open.length; i++) {
       const element = open[i] ?? root
       element.closed = IMPLIED_END.has(element.name)
-      if (element.closed) target = element
+      if (element.closed || element.copy !== target.copy) target = element
       else for (const child of element.children.splice(0)) target.children.push(child)
     }
     open.length = depth
@@ -208,7 +240,7 @@ function parse(html: string, post?: PostSelection) {
       const empty = VOID_TAGS.has(name)
       const element: Element = { name, attrs, children: [], closed: empty }
       if (!omittedDepth && omitted(name, attrs)) {
-        if (post?.visible && token.index < post.visible.end) post.convert = true
+        omit(token.index)
         if (!empty && !token.selfClosing) omittedDepth = open.length
       } else add(element, token.index)
       if (!empty && !token.selfClosing) open.push(element)
@@ -217,7 +249,7 @@ function parse(html: string, post?: PostSelection) {
       while (depth && open[depth]?.name !== name) depth--
       if (depth) end(depth)
       else if (BLOCK_TAGS.has(name)) add('\n', token.index)
-    } else if (post?.visible && token.index < post.visible.end) post.convert = true
+    } else omit(token.index)
   }
   add(html.slice(at), at)
   end(0)
@@ -252,14 +284,19 @@ function line(value: string) {
   return text(restore(value).replace(/[\t\r\n]+/g, ' '))
 }
 
+/** Only content emitted by Markdown can claim a copy. Empty formatting alone does not count. */
+function renderedText(element: Element, value: string) {
+  if (element.copy) {
+    element.copy.output += value
+    if (!element.copy.visible && decodeEntities(value).trim()) element.copy.visible = true
+  }
+  return value
+}
+
 function preText(element: Element): string {
-  return element.children
-    .map((child) => {
-      if (typeof child === 'string') return child
-      if (child.name === 'br') return '\n'
-      return BLOCK_TAGS.has(child.name) ? `\n${preText(child)}\n` : preText(child)
-    })
-    .join('')
+  if (element.name === 'br') return '\n'
+  const inner = renderAll(element, null)
+  return BLOCK_TAGS.has(element.name) ? `\n${inner}\n` : inner
 }
 
 function pre(element: Element) {
@@ -318,7 +355,7 @@ function render(element: Element, limit: number, inList: boolean): string {
     if (name === 'ul' || name === 'ol') return list(element, rank, inList)
     if (name === 'img') {
       const src = readAttr(attrs, 'src')
-      return src ? `![${readAttr(attrs, 'alt') ?? ''}](${src})` : ''
+      return src ? renderedText(element, element.postAlt ?? `![${readAttr(attrs, 'alt') ?? ''}](${src})`) : ''
     }
     const inner = renderAll(element, rank)
     if (name === 'code') return `\`${text(inner)}\``
@@ -337,34 +374,49 @@ function render(element: Element, limit: number, inList: boolean): string {
   const inner = renderAll(element, limit, inList)
   if (limit < FLOW) return BREAK_TAGS.has(name) ? ` ${inner} ` : inner
   if (name === 'br') return '\n'
-  if (name === 'hr') return '\n---\n'
+  if (name === 'hr') return renderedText(element, '\n---\n')
   if (!BLOCK_TAGS.has(name)) return inner
   return `\n${inner}${element.closed ? '\n' : ''}`
 }
 
-function renderAll(element: Element, limit: number, inList = false) {
+/** A null rank reads preformatted text, without inline Markdown. */
+function renderAll(element: Element, limit: number | null, inList = false) {
   let out = ''
-  for (const child of element.children) out += typeof child === 'string' ? child : render(child, limit, inList)
+  for (const child of element.children) {
+    if (typeof child === 'string') out += renderedText(element, child)
+    else {
+      // Keep the formatted subtree in place of its individual emissions, without template wrappers.
+      const { copy } = child
+      const before = copy?.output ?? ''
+      const value = limit === null ? preText(child) : render(child, limit, inList)
+      if (copy) copy.output = before + value
+      out += value
+    }
+  }
   return out
 }
 
-/** Locate the first discoverable copy, even when the template repeats the body in different slots. */
+/** Parse and render together with the template once. Only a copy that emits content can win. */
 export function feedMarkdown({ html, copies }: PostBody, source: string) {
   if (!copies.length) return ''
-  const post: PostSelection = { copies, convert: false }
-  const body = parse(html, post)
-  if (!post.visible) return ''
-  return post.convert ? markdown(body) : source
+  const bodies: PostCopy[] = copies.map((copy) => ({ ...copy, output: '' }))
+  renderAll(parse(html, bodies), FLOW)
+  for (const copy of bodies) {
+    if (!copy.visible) continue
+    const content = markdown(copy.output)
+    if (content) return copy.convert ? content : source
+  }
+  return ''
 }
 
 /** Conservative, deterministic rendered-HTML to Markdown for agent-readable route alternates. */
 export function htmlToMarkdown(html: string) {
-  return markdown(parse(html))
+  return markdown(renderAll(parse(html), FLOW))
 }
 
-function markdown(root: Element) {
+function markdown(output: string) {
   return restore(
-    decodeEntities(renderAll(root, FLOW))
+    decodeEntities(output)
       .replace(/\u00a0/g, ' ')
       .replace(/\r/g, '')
       .replace(/[ \t]+\n/g, '\n')

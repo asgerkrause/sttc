@@ -708,3 +708,71 @@ test('a skipped Image cannot restore its alt through source Markdown', async () 
     },
   )
 })
+
+const article = '<article>{{body}}</article>'
+const example = '<pre>{{body | lower}}</pre>'
+const omittedNote = '<div><span hidden>{{slot}}</span></div>'
+const noteSource = '<Note>Annual plan</Note>'
+const noteExample = noteSource.toLowerCase()
+
+test.each([
+  [omittedNote, article + example, noteExample],
+  ['<div>{#if active}{{slot}}{/if}</div>', article + example, noteExample],
+  ['<aside><dialog>{{slot}}</dialog></aside>', article + example, noteExample],
+  ['<div><p data-snz-no-markdown>{{slot}}</p></div>', article + example, noteExample],
+  [omittedNote, article + lowerImage, noteExample],
+  [omittedNote, article + `<img ${imageSource} alt="Poster: {{body | lower}}">`, noteExample],
+  [omittedNote, '{{body}}{{body}}{{body | lower}}{{body | slug}}', noteExample],
+  ['&nbsp;', '{{body}}{{body | lower}}{{body | slug}}', noteExample],
+  [omittedNote, article + article + '<dialog>{{body | lower}}</dialog>', ''],
+  ['<div></div>', article, ''],
+  ['<div>{{slot}}</div>', '<ul>{{body}}</ul>' + example, noteExample],
+  ['<div>{{slot}}</div>', '<table>{{body}}</table>' + example, noteExample],
+  ['<span>&nbsp;</span>', article + example, noteExample],
+  ['<strong><span hidden>{{slot}}</span></strong>', article + example, noteExample],
+  [`<div>Keep${omittedNote}</div>`, article + example, 'Keep'],
+  [`${omittedNote}<p>Keep</p>`, article + example, 'Keep'],
+  ['<p>{{slot}}</p>', article + example, noteSource + '\n'],
+  ['{{slot}}', '{{body}}{{body | lower}}', noteSource + '\n'],
+  [omittedNote, example + article, noteExample],
+  [omittedNote, '<aside hidden>{{body}}</aside>' + example, noteExample],
+])('the first copy with discoverable content wins for %s in %s', async (component, layout, expected) => {
+  await withSite(
+    {
+      ...files,
+      [note]: component,
+      'src/components/Image.html': await Bun.file('templates/default/src/components/Image.html').text(),
+      'src/images/pic.png': picture,
+      'src/templates/post.html': layout,
+      'content/posts/story.md': post(noteSource),
+    },
+    async (site) => {
+      await site.build()
+      expect(JSON.parse(await site.dist('feed.json'))).toMatchObject({ items: [{ content_text: expected }] })
+      const markdown = await site.dist('insights/story/index.md')
+      if (expected === noteExample) expect(markdown).toContain(noteExample)
+      expect(await site.dist('routes/insights/story.md')).toBe(markdown)
+      expect(await site.dist('llms-full.txt')).toContain(markdown.trim())
+    },
+  )
+})
+
+test('an image contributes only where Markdown actually renders it', async () => {
+  const body = '<Image src="pic" alt="Annual plan" />'
+  await withSite(
+    {
+      ...files,
+      'src/components/Image.html': await Bun.file('templates/default/src/components/Image.html').text(),
+      'src/images/pic.png': picture,
+      'src/templates/post.html': '<pre>{{body}}</pre>' + example,
+      'content/posts/story.md': post(body),
+    },
+    async (site) => {
+      await site.build()
+      expect(JSON.parse(await site.dist('feed.json'))).toMatchObject({ items: [{ content_text: body.toLowerCase() }] })
+      await site.write({ 'src/templates/post.html': article + example })
+      await site.build()
+      expect(JSON.parse(await site.dist('feed.json'))).toMatchObject({ items: [{ content_text: body + '\n' }] })
+    },
+  )
+})
