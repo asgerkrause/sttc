@@ -1137,6 +1137,86 @@ test('mixed posts preserve complete Markdown blocks and separators with normaliz
 })
 
 const mixedSource = publicQuote + '\n\n' + secret
+const literalNote = '&lt;Note&gt;Example&lt;/Note&gt;'
+const quotedNote = '\\<Note>Example</Note>'
+
+test.each(['<pre>{{body}}</pre>', '<pre><code>{{body}}</code></pre>'])(
+  'converted feed boundaries inside %s have no template fence on readback',
+  async (layout) => {
+    const story = 'content/posts/story.md'
+    await withSite(
+      {
+        ...files,
+        'src/templates/post.html': layout,
+        'src/components/Copy.html': '{{slot}}',
+        [story]: post('<Copy><div>Preview<br>&lt;Missing /&gt;<span hidden>OMIT</span></div></Copy>'),
+      },
+      async (site) => {
+        await site.build()
+        const feed = JSON.parse(await site.dist('feed.json')).items[0].content_text
+        expect(feed).toBe('Preview\n\\<Missing />')
+        expect(render(feed)).toBe('<p>Preview &lt;Missing /&gt;</p>')
+        await site.write({ [story]: post(feed) })
+        await site.build()
+        expect(await site.dist('insights/story/index.html')).toContain(layout.replace('{{body}}', render(feed)))
+      },
+    )
+  },
+)
+
+test.each([
+  ['> Preview<br>' + quotedNote + '\n> ' + secret, 'Preview\n' + quotedNote],
+  ['> Preview\n> <br>\n> \\<Missing />\n> ' + secret, 'Preview\n\\<Missing />'],
+  ['<Copy>' + literalNote + '</Copy>', quotedNote],
+  ['<Drop>OMIT</Drop>\n\n<Copy>' + literalNote + '</Copy>', quotedNote],
+  ['<Copy><span>' + literalNote + '</span></Copy>', quotedNote],
+  ['<Copy><blockquote>' + literalNote + '</blockquote></Copy>', quotedNote],
+  ['<Copy><div>&#60;Note&gt;Example&lt;/Note&gt;</div></Copy>', quotedNote],
+  ['<Caption label="' + literalNote + '" />', quotedNote],
+  ['<Caption label="&lt;Missing value=&quot;hello&quot; /&gt;" />', '\\<Missing value="hello" />'],
+  ['<Copy>' + literalNote + '<br>&lt;Missing /&gt;</Copy>', quotedNote + '\n\\<Missing />'],
+  ['<Copy>Preview&#10;&#x3c;Missing /&gt;</Copy>', 'Preview\n\\<Missing />'],
+  ['<Copy>&lt;No<span hidden>OMIT</span>te&gt;Example&lt;/Note&gt;</Copy>', quotedNote],
+  ['<Copy>Preview<br><span hidden>OMIT</span>&lt;Missing /&gt;</Copy>', 'Preview\n\\<Missing />'],
+  ['<Copy><ul><li>' + literalNote + '</li></ul></Copy>', '- ' + quotedNote],
+  [
+    '<Copy><ol start="10"><li>Outer<ul><li>&lt;Missing /&gt;</li></ul></li></ol></Copy>',
+    '10. Outer\n    - \\<Missing />',
+  ],
+  ['<Copy>&gt; - &lt;Missing /&gt;</Copy>', '> - \\<Missing />'],
+  ['<Copy>Preview ' + literalNote + '</Copy>', 'Preview <Note>Example</Note>'],
+  ['<Copy>Preview<br><code>' + literalNote + '</code></Copy>', 'Preview\n`<Note>Example</Note>`'],
+  ['<Copy><code>Preview&#10;' + literalNote + '</code></Copy>', '`Preview\n<Note>Example</Note>`'],
+  ['<Copy><pre><code>' + literalNote + '</code></pre></Copy>', '```\n<Note>Example</Note>\n```'],
+  ['<Copy>&amp;lt;Missing /&amp;gt;</Copy>', '&lt;Missing /&gt;'],
+  ['<Copy>&lt;A+B and &lt;Some-thing&gt;</Copy>', '<A+B and <Some-thing>'],
+])('converted feed boundaries keep examples literal on readback for %s', async (input, expected) => {
+  const story = 'content/posts/story.md'
+  // Exercise converted text on each side of an unchanged Markdown block.
+  const surround = (value: string) => [value, publicQuote, value].join('\n\n')
+  await withSite(
+    {
+      ...files,
+      'src/components/Copy.html': '{{slot}}',
+      'src/components/Caption.html': '<div>{{label}}</div>',
+      'src/components/Drop.html': '<span></span>',
+      'src/templates/post.html': article,
+      [story]: post(surround(input) + '\n\n' + secret),
+    },
+    async (site) => {
+      await site.build()
+      const feed = JSON.parse(await site.dist('feed.json')).items[0].content_text
+      expect(feed).toBe(surround(expected))
+      expect(await site.dist('insights/story/index.md')).not.toContain('\\<')
+      const html = render(feed)
+      expect(html).not.toMatch(/<(Note|Missing)\b/)
+      await site.write({ [story]: post(feed) })
+      await site.build()
+      expect(await site.dist('insights/story/index.html')).toContain(`<article>${html}</article>`)
+    },
+  )
+})
+
 const discardedCells = '| A | B |\n| --- | --- |\n| 1 | 2 | OMIT |'
 const visibleCells = '| A | B |\n| --- | --- |\n| 1 | 2 |'
 

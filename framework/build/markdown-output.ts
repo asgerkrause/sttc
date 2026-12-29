@@ -131,6 +131,7 @@ function readTag(html: string, { kind, name, attrs, index, end }: HtmlToken) {
 
 type PostCopy = PostBody['copies'][number] & {
   started?: boolean
+  templatePre?: boolean
   output: string
   visible?: boolean
   chunks: (PostBlock | string)[]
@@ -330,7 +331,11 @@ function preText(element: Element, parent?: Element): string {
   if (element.name === 'br') return '\n'
   const inner = renderAll(element, null)
   // A template's fence never reaches the feed. Keep the post's indentation before adding block breaks.
-  const body = parent && element.copy && !parent.copy ? keep(codeText(inner)) : inner
+  let body = inner
+  if (parent && element.copy && !parent.copy) {
+    element.copy.templatePre = true
+    body = keep(codeText(inner))
+  }
   return BREAK_TAGS.has(element.name) ? `\n${body}\n` : body
 }
 
@@ -492,7 +497,7 @@ function renderAll(element: Element, limit: number | null, inList = false) {
       const value = limit === null ? preText(child, element) : render(child, limit, inList)
       const { copy, original } = child
       if (limit === FLOW && !inList && copy?.convert && original && child.closed && value.trim()) {
-        const before = markdown(copy.output)
+        const before = convertedMarkdown(copy)
         if (before) copy.chunks.push(before)
         copy.chunks.push(original)
         copy.output = ''
@@ -500,15 +505,26 @@ function renderAll(element: Element, limit: number | null, inList = false) {
       } else out += formatted(element, child, value)
     }
   }
-  // A mixed list or quote has no reusable source. Keep a literal opening tag out of component syntax.
-  if (limit && element.copy && (element.name === 'p' || element.name === 'li'))
-    return out.replace(/^(\s*)(&lt;[A-Z])/, '$1\\$2')
   return out
+}
+
+// A component may start a line, a quote or a list item. Nested lists keep their indentation as NULs.
+const COMPONENT_START =
+  /((?:^|\n)[\0 \t]*(?:>[\0 \t]*)*(?:(?:[-+*]|\d{1,9}\.)[\0 \t]+)?)<(?=[A-Z][A-Za-z0-9]*(?:\s|\/?>))/g
+
+/** Check converted lines after joining visible text and decoding references, while
+ * code newlines are still protected. Escaped template copies already hold plain text. */
+function convertedMarkdown(copy: PostCopy) {
+  const value = markdown(copy.output)
+  if (copy.plain) return restore(value)
+  // A template's preformatted lines are unfenced in the feed, so their newlines count too.
+  if (copy.templatePre) return restore(value).replace(COMPONENT_START, '$1\\<')
+  return restore(value.replace(COMPONENT_START, '$1\\<'))
 }
 
 /** Keep the author's separators only across uninterrupted runs of visible Markdown. */
 function postMarkdown(copy: PostCopy, source: string) {
-  const tail = markdown(copy.output)
+  const tail = convertedMarkdown(copy)
   if (!copy.chunks.length) return tail
   const lines = normalizeSource(source).split('\n')
   let out = ''
@@ -538,17 +554,15 @@ export function feedMarkdown({ html, copies }: PostBody, source: string) {
 
 /** Conservative, deterministic rendered-HTML to Markdown for agent-readable route alternates. */
 export function htmlToMarkdown(html: string) {
-  return markdown(renderAll(parse(html), FLOW))
+  return restore(markdown(renderAll(parse(html), FLOW)))
 }
 
 function markdown(output: string) {
-  return restore(
-    decodeEntities(output)
-      .replace(/\u00a0/g, ' ')
-      .replace(/\r/g, '')
-      .replace(/[ \t]+\n/g, '\n')
-      .replace(/\n[ \t]+/g, '\n')
-      .replace(/\n{3,}/g, '\n\n')
-      .trim(),
-  )
+  return decodeEntities(output)
+    .replace(/\u00a0/g, ' ')
+    .replace(/\r/g, '')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n[ \t]+/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
 }

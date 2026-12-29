@@ -218,6 +218,8 @@ export type RouteComposeInput = {
 
 // A reserved source line travels with ordinary blocks through unfiltered slots only.
 export const POST_BLOCK = lineMark(Number.MAX_SAFE_INTEGER)
+// A discarded slot requires HTML conversion, distinct from a template printing the post as text.
+const POST_OMISSION = lineMark(Number.MAX_SAFE_INTEGER - 1)
 export type PostBlock = { start: number; end: number; html: string }
 
 /** Each copy of {{body}} that survived template and slot expansion, in the unmarked page body. */
@@ -225,7 +227,7 @@ export type PostBody = {
   html: string
   boundary: string
   blocks: PostBlock[]
-  copies: { start: number; end: number; convert: boolean; originals?: Map<number, PostBlock> }[]
+  copies: { start: number; end: number; convert: boolean; plain: boolean; originals?: Map<number, PostBlock> }[]
 }
 
 /** Match only at recorded boundaries. A missing or duplicated mark makes this copy ambiguous. */
@@ -261,7 +263,8 @@ function postContent(parts: string[], attribute: boolean, blocks?: PostBlock[], 
     html += dropLines(part)
     if (paired && i % 2 === 1 && html.length > start) {
       const originals = blocks && originalBlocks(part, start, blocks, marker)
-      copies.push({ start, end: html.length, convert: part.includes(lineMark(0)), originals })
+      const plain = part.includes(lineMark(0))
+      copies.push({ start, end: html.length, convert: plain || part.includes(POST_OMISSION), plain, originals })
     }
   }
   if (!html.includes('&') || (!attribute && !copies.length)) return { html, copies }
@@ -366,7 +369,7 @@ export function renderPostTemplate(
   const rendered = renderTemplate(template, context, { ...options, bindings })
   // An attribute used only in skipped branches must not return in the original Markdown.
   for (const [key, field] of bindings) {
-    if (call && key !== 'slot' && field.skipped && !field.printed) return rendered + lineMark(0)
+    if (call && key !== 'slot' && field.skipped && !field.printed) return rendered + POST_OMISSION
   }
   return rendered
 }
@@ -722,7 +725,7 @@ export function createComposer(
     if (children && post) {
       const text = mapTokens(rendered, () => '')
       if (replaced || slots.some((slot, index) => slot.trim() && !text.includes(slotMark(index))))
-        rendered += lineMark(0)
+        rendered += POST_OMISSION
     }
     const fill = (text: string) => text.replace(SLOT_MARK_RE, (_, index) => slots[Number(index)] ?? '')
     // A broken component name can split a slot mark during tokenization. Keep its original diagnostic.
@@ -842,7 +845,7 @@ export function createComposer(
       const body = postContent(parts, false, post.blocks, signLines(POST_BLOCK, source))
       post.html = body.html
       post.copies = body.copies
-      composed = parts.join('').replaceAll(lineMark(0), '')
+      composed = parts.join('').replaceAll(lineMark(0), '').replaceAll(POST_OMISSION, '')
     }
     // A slot can move a link into a comment or text. Match only tags the checker sees after expansion.
     const links = options.linkSources
