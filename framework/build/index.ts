@@ -493,8 +493,11 @@ async function checkedBuild(
     if (backupDir) await restorePublishedDist(context, backupDir)
     throw err
   } finally {
-    await rm(stageDir, { recursive: true, force: true }).catch(() => {})
-    await releaseBuildLock()
+    await rm(stageDir, { recursive: true, force: true })
+      .catch((error: unknown) => {
+        if (current) throw error
+      })
+      .finally(releaseBuildLock)
   }
 }
 
@@ -834,7 +837,10 @@ pre { background: var(--error-card); padding: 1em; border-radius: 4px; overflow-
   try {
     await mkdir(context.distDir, { recursive: true })
     await writeFile(join(context.distDir, '__build-error.html'), html)
-  } catch {}
+    return true
+  } catch {
+    return false
+  }
 }
 
 export async function runBuildCli(command: 'build' | 'check' = 'build', current?: () => Promise<boolean>, edit?: Edit) {
@@ -854,7 +860,9 @@ export async function runBuildCli(command: 'build' | 'check' = 'build', current?
     // Clear any previous error banner
     try {
       await rm(join(context.distDir, '__build-error.html'), { force: true })
-    } catch {}
+    } catch (error) {
+      if (current) throw error
+    }
     if (json)
       printJsonResult(
         command,
@@ -862,9 +870,10 @@ export async function runBuildCli(command: 'build' | 'check' = 'build', current?
         warnings,
         process.argv.includes('--profile') ? { timings: result.timings, totalMs: result.totalMs } : undefined,
       )
+    return true
   } catch (err) {
     if (err === superseded || (current && !(await current()))) return
-    await writeErrorPage(err, context)
+    const reported = await writeErrorPage(err, context)
     if (json) {
       printJsonResult(command, [diagnostic(err)], warnings)
     } else if (err instanceof BuildError) {
@@ -873,7 +882,11 @@ export async function runBuildCli(command: 'build' | 'check' = 'build', current?
       console.error(err)
     }
     process.exitCode = 1
+    if (reported) return false
   }
 }
 
-if (import.meta.main) await runBuildCli()
+if (import.meta.main) {
+  const success = await runBuildCli()
+  if (success !== undefined && process.argv.includes('--dev-snapshot')) process.send?.(success)
+}

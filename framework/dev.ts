@@ -48,13 +48,16 @@ function pageEdit(files: Map<string, string>) {
 
 let snapshot = ''
 let publishing: Promise<void> | undefined
-function remember(message: unknown) {
-  if (typeof message === 'string') snapshot = message
-}
+let unreportedFailure = false
 
 // A fresh child owns the lock. Only page edits may stage during the editor's save window.
 function preparePage() {
   const ready = Promise.withResolvers<boolean>()
+  // A string commits this child's snapshot (empty disables reuse). False means a published
+  // error page. Exit without either message leaves publication unconfirmed.
+  const completed = Promise.withResolvers<string | false | undefined>()
+  let fresh = ''
+  let permitted = false
   const proc = spawn([process.execPath, import.meta.path, '--stage-page'], {
     cwd: root,
     stdin: 'pipe',
@@ -63,10 +66,29 @@ function preparePage() {
     env: { ...process.env, SNZ_DEV: '1' },
     ipc: (message: unknown) => {
       if (message === 'ready') ready.resolve(true)
-      else remember(message)
+      else if (!permitted) return
+      else if (typeof message === 'string') fresh = message
+      else if (message === true) completed.resolve(fresh)
+      else if (message === false) completed.resolve(false)
     },
   })
-  return { proc, ready: Promise.race([ready.promise, proc.exited.then(() => false)]) }
+  void proc.exited.then(() => {
+    ready.resolve(false)
+    completed.resolve(undefined)
+  })
+  async function send(input?: string) {
+    permitted = input === 'p'
+    try {
+      if (input) await proc.stdin.write(input)
+      if (input && !permitted) await proc.stdin.flush()
+      else await proc.stdin.end()
+    } catch {
+      // The child can die between any two pipe operations. Settle via its exit,
+      // including when it is still waiting for the rest of a failed write.
+      if (proc.exitCode === null && !proc.signalCode) proc.kill('SIGKILL')
+    }
+  }
+  return { proc, ready: ready.promise, completed: completed.promise, send }
 }
 
 // A prepared process has never built the project. One JSON line starts staging.
@@ -83,54 +105,60 @@ async function runBuild(current?: () => Promise<boolean>, source?: string) {
   const pending = nextPage
   nextPage = undefined
   let pageRoot: number | undefined
-  let code: number
+  let success = false
   if (current) {
-    const { proc, ready } =
+    const { proc, ready, completed, send } =
       pending && pending.proc.exitCode === null && !pending.proc.signalCode ? pending : preparePage()
     const request = source && previous ? `{"source":${JSON.stringify(source)},"snapshot":${previous}}` : 'null'
-    proc.stdin.write(request + '\n')
-    await proc.stdin.flush()
-    const gate = Promise.withResolvers<void>()
+    await send(request + '\n')
     if (await ready) {
       if (!(await current())) {
-        proc.stdin.end()
+        await send()
         await proc.exited
         return false
       }
       // A full build swaps dist. Only a validated incremental publication keeps the directory.
       if (source && previous) pageRoot = distInode()
+      const gate = Promise.withResolvers<void>()
       publishing = gate.promise
-      proc.stdin.write('p')
-    }
-    proc.stdin.end()
-    code = await proc.exited
-    // A killed publisher may have replaced only part of the output. Repair it under
-    // the same request gate before exposing any of those files.
-    if (publishing && code !== 0 && !(await Bun.file(join(dist, '__build-error.html')).exists())) {
       try {
-        return await runBuild()
+        await send('p')
+        const result = await completed
+        // Even exit(0) can follow a partial replacement. Keep requests gated through repair.
+        if (result === undefined) return await runBuild()
+        unreportedFailure = false
+        if (result !== false) {
+          snapshot = result
+          success = true
+        }
       } finally {
         gate.resolve()
         publishing = undefined
       }
     }
-    gate.resolve()
-    publishing = undefined
   } else {
-    pending?.proc.stdin.end()
-    code = await spawn([process.execPath, join(packageRoot, 'build', 'index.ts'), '--dev-snapshot'], {
+    if (pending) await pending.send()
+    let fresh = ''
+    let confirmed: boolean | undefined
+    const code = await spawn([process.execPath, join(packageRoot, 'build', 'index.ts'), '--dev-snapshot'], {
       cwd: root,
-      ipc: remember,
+      ipc(message: unknown) {
+        if (typeof message === 'string') fresh = message
+        if (typeof message === 'boolean') confirmed = message
+      },
       stdout: 'inherit',
       stderr: 'inherit',
       env: { ...process.env, SNZ_DEV: '1' },
     }).exited
+    success = confirmed === true && code === 0
+    // Only a failed repair can leave a partially replaced tree. Keep it blocked across silent retries.
+    unreportedFailure = !success && confirmed !== false && (unreportedFailure || !!publishing)
+    if (success) snapshot = fresh
   }
   const from = buildId
   const incremental = snapshot && pageRoot && pageRoot === distInode()
   buildId = crypto.randomUUID()
-  if (code !== 0) {
-    snapshot = ''
+  if (!success) {
     console.error('Build failed')
     broadcast('build-error')
   } else {
@@ -385,6 +413,9 @@ async function handleRequest(req: Request) {
   if (publishing) await publishing
   const requestedBuild = buildId // Capture before reading files across a possible rebuild.
   const errorPage = Bun.file(join(dist, '__build-error.html'))
+  if (unreportedFailure && !(await errorPage.exists())) {
+    return htmlResponse('<body>Build failed. Save a file to retry.</body>', requestedBuild, 500)
+  }
   const found = await findDistFile(dist, path)
   const wantsHtml = found ? found.path.endsWith('.html') : !isAssetPath(path)
   if (wantsHtml && (await errorPage.exists())) return htmlResponse(await errorPage.text(), requestedBuild, 500)
@@ -703,7 +734,12 @@ if (process.argv[2] === '--stage-page') {
     if (next.done) break
     request += decoder.decode(next.value, { stream: true })
   }
-  if (request.endsWith('\n')) await runBuildCli('build', () => (permission ??= ask()), JSON.parse(request))
+  if (request.endsWith('\n')) {
+    const success = await runBuildCli('build', () => (permission ??= ask()), JSON.parse(request))
+    // A project hook may keep the event loop alive after the one permitted build.
+    setTimeout(() => process.exit(), 5000).unref()
+    if (success === false || (success && !process.exitCode)) process.send?.(success)
+  }
 } else {
   await check()
   const server = await startServer()
