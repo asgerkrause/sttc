@@ -1655,6 +1655,9 @@ test.each(['<code>{{body}}</code>', '<code><span>{{body}}</span></code>', '<Snip
       async (site) => {
         await site.build()
         expect(JSON.parse(await site.dist('feed.json')).items[0].content_text).toBe('str.replaceAll("\u00a0", " ")')
+        await site.write({ [story]: post('<Copy><br>print(1)<br><i hidden>OMIT</i></Copy>') })
+        await site.build()
+        expect(JSON.parse(await site.dist('feed.json')).items[0].content_text).toBe('print(1)')
         await site.write({ [story]: post('<Copy>if active:\n    print(1)<span hidden>OMIT</span></Copy>') })
         await site.build()
         expect(JSON.parse(await site.dist('feed.json')).items[0].content_text).toBe('if active:\n    print(1)')

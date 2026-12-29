@@ -337,8 +337,8 @@ function codeText(value: string, copy?: PostCopy) {
 }
 
 /** Collect a formatted subtree once, where ownership changes from template to post. */
-function formatted(parent: Element, child: Element, value: string, inlineCode = false) {
-  if (child.copy && child.copy !== parent.copy) child.copy.output += inlineCode ? keep(codeText(value)) : value
+function formatted(parent: Element, child: Element, value: string) {
+  if (child.copy && child.copy !== parent.copy) child.copy.output += value
   return value
 }
 
@@ -515,7 +515,9 @@ function renderAll(element: Element, limit: number | null, inList = false) {
   for (const child of element.children) {
     if (typeof child === 'string') out += renderedText(element, child, limit !== null && limit !== RANK.get('code'))
     else {
-      const value = limit === null ? preText(child, element) : render(child, limit, inList)
+      // Collect template-wrapped code before inline formatting pads block boundaries with spaces.
+      const templateCode = limit === RANK.get('code') && child.copy && !element.copy
+      const value = limit === null || templateCode ? preText(child, element) : render(child, limit, inList)
       const { copy, original } = child
       if (limit === FLOW && !inList && copy?.convert && original && child.closed && value.trim()) {
         const before = generated(copy.output)
@@ -523,7 +525,7 @@ function renderAll(element: Element, limit: number | null, inList = false) {
         copy.chunks.push(original)
         copy.output = ''
         out += value
-      } else out += formatted(element, child, value, limit === RANK.get('code'))
+      } else out += formatted(element, child, value)
     }
   }
   return out
