@@ -1,3 +1,4 @@
+import { migrationGuidance } from './commands'
 import { migrateAstro } from '../build/astro-migration'
 import { diagnostic, jsonVersion, printJsonResult } from '../build/errors'
 
@@ -18,7 +19,7 @@ export async function runMigration(args: string[]) {
     fail({
       name: 'Error',
       message: 'Expected sttc migrate astro <source> [--write <new-directory>] [--json].',
-      hint: 'Run sttc migrate --help.',
+      hint: migrationGuidance + ' Run sttc migrate --help.',
       code: 'INVALID_ARGUMENT',
     })
   }

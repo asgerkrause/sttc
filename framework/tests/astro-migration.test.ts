@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from 'bun:test'
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { migrateAstro } from '../build/astro-migration'
@@ -102,6 +102,22 @@ test('refuse existing, overlapping, traversal and symlink destinations', async (
   }
   expect(readdirSync(target)).toEqual([])
   expect(readdirSync(source)).toEqual(['src'])
+})
+
+test('destination ancestors must be distinct directories even when case differs', async () => {
+  const { root, source } = fixture()
+  await Bun.write(join(source, 'src/pages/index.astro'), page())
+  const other = join(root, 'SOURCE')
+  const target = join(other, 'src/pages/new')
+  if (existsSync(other)) {
+    await expect(migrateAstro(source, { target, write: true })).rejects.toThrow('overlap')
+  } else {
+    mkdirSync(join(other, 'src/pages'), { recursive: true })
+    await migrateAstro(source, { target, write: true })
+    expect(existsSync(join(target, 'src/pages/index.html'))).toBe(true)
+  }
+  expect(readdirSync(join(source, 'src/pages'))).toEqual(['index.astro'])
+  await expect(migrateAstro(source, { target: join(source, 'src/pages/new'), write: true })).rejects.toThrow('overlap')
 })
 
 test('write only supported pages once into a new starter and preserve source', async () => {

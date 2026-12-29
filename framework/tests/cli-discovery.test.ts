@@ -189,6 +189,14 @@ test('packed migration inventories Field Notes, then builds only the supported p
 test('packed binary lists only installed commands from an empty directory with no project cache', async () => {
   const bin = await packed()
   const cwd = await empty()
+  const guidance = 'Run from a trusted directory outside the source'
+  expect(run(cwd, bin, 'help', 'migrate').stdout).toContain(guidance)
+  const invalid = run(cwd, bin, 'migrate', 'astro')
+  expect(invalid.code).toBe(1)
+  expect(invalid.stderr).toContain(guidance)
+  expectDocument(run(cwd, bin, 'migrate', 'astro', '--json').stdout).toMatchObject({
+    errors: [{ code: 'INVALID_ARGUMENT', hint: expect.stringContaining(guidance) }],
+  })
   const result = run(cwd, bin, 'commands', '--json')
   expect(result.code, result.stderr).toBe(0)
   expect(result.stderr).toBe('')
@@ -221,7 +229,9 @@ test('packed binary lists only installed commands from an empty directory with n
     syntax: expect.stringContaining('sttc ' + name),
     files: ['build', 'check', 'doctor', 'dev'].includes(name)
       ? expect.stringContaining('node_modules/.cache/sttc/ and stages output in dist.__next-* and dist.__prev-*')
-      : expect.stringMatching(/\S/),
+      : name === 'migrate astro'
+        ? expect.stringContaining(guidance)
+        : expect.stringMatching(/\S/),
     example: expect.stringContaining('sttc ' + name),
     output: options.some((flag) => flag === '--json')
       ? { default: 'text', json: { version: 1, command: name === 'doctor' ? 'check' : name.split(' ')[0] } }

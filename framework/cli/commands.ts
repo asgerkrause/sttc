@@ -1,6 +1,9 @@
 import { version } from '../../package.json'
 import { jsonVersion } from '../build/errors'
 
+export const migrationGuidance =
+  'Run from a trusted directory outside the source. Bun can load preloads before STTC starts.'
+
 const buildFlags = ['--json', '--profile', '--launch', '--allow-broken-links']
 const checkFlags = [...buildFlags, '--skip-build']
 const buildFiles =
@@ -73,7 +76,7 @@ const definitions: Command[] = [
     name: 'migrate astro',
     argument: '<source>',
     options: ['--write <new-directory>', '--json'],
-    files: 'Dry run by default. --write creates a separate starter with supported pages only.',
+    files: migrationGuidance + ' Dry run by default. --write creates a separate starter with supported pages only.',
     example: 'migrate astro ./old-site --json',
     json: 'migrate',
   },
@@ -164,6 +167,7 @@ export const guide = `Usage: sttc <command> [options]
   sttc skills sync [--check]  Install or check project skills
 
   sttc migrate astro <source> [--write <new-directory>] [--json]  Dry run unless --write is given
+    ${migrationGuidance}
   sttc types [--json]         Generate TypeScript declarations and HTML completions
   sttc audit --performance [--json]  Measure local route files and check performance.json
   sttc build  [${buildFlags.join('] [')}]
