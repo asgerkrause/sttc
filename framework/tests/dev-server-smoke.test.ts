@@ -542,7 +542,11 @@ describe.concurrent('dev server smoke', () => {
       await writeFile(join(dir, '.die'), '')
       await writeFile(page, '<p>Updated</p>')
       expect(await events.next()).toContain(before ? 'event: build-error' : 'event: reload')
-      if (large) expect(Number(dev.output().match(/\[request\] (\d+)/)?.[1])).toBeGreaterThan(8192)
+      if (large) {
+        const requestSize = () => dev.output().match(/\[request\] (\d+)\n/)?.[1]
+        await waitFor(async () => requestSize() !== undefined)
+        expect(Number(requestSize())).toBeGreaterThan(8192)
+      }
       const docs = await text(base + '/docs/')
       expect(docs.response.status).toBe(200)
       expect(docs.body).toContain(before ? '<p>Original</p>' : '<p>Updated</p>')
@@ -1294,6 +1298,9 @@ exec "${process.execPath}" "$@"
       await writeFile(join(files, `${name}.txt`), name)
       await waitFor(async () => (await text(`${base}/assets/files/${name}.txt`)).body === name)
     }
+    // Drain both streams before counting attempts and checking for duplicate warnings.
+    dev.kill()
+    await dev.exited
     expect(dev.count(`[watch] ${files};`)).toBeGreaterThan(1)
     expect(dev.count(`watch failed for ${files}: fixture watch limit`)).toBe(1)
     expect(dev.count('Edits there rebuild on the next scan.')).toBe(1)
@@ -1396,7 +1403,7 @@ exec "${process.execPath}" "$@"
     await mkdir(photos, { recursive: true })
     await writeFile(join(photos, 'one.png'), PNG)
     await waitFor(async () => (await status('one')) === 200)
-    expect(dev.count(`[watch] ${photos};`)).toBe(1)
+    await waitFor(async () => dev.count(`[watch] ${photos};`) === 1)
 
     // The new directory is complete before it takes the old one's place.
     await mkdir(`${photos}-next`)
