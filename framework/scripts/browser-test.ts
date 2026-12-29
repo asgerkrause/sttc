@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { chromium } from 'playwright-core'
+import { checkPicture } from '../tests/browser/picture'
 import { checkRecipe } from '../tests/browser/marketing-recipe'
 import { checkDevReconnect } from '../tests/browser/dev-reconnect'
 import { checkImportOrder, checkLazy } from '../tests/browser/lazy'
@@ -33,6 +34,7 @@ try {
       if (process.argv.includes('--seeds')) {
         await checkSeeds(browser, preview.url, fixture.root)
         await checkRecipe(browser)
+        await checkPicture(browser)
       }
       const saveMs = await checkDevReconnect(browser, fixture.root, fixture.repo)
       console.log('PASS stale dev error page reloads after repair')
