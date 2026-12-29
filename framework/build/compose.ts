@@ -646,7 +646,7 @@ export function createComposer(
     const links = options.linkSources
     if (
       (links && /<(?:a|area)\s/i.test(composed)) ||
-      (options.onImage && (composed.includes('assets/images/') || /<img\s/i.test(composed)))
+      (options.onImage && (composed.includes('assets/images/') || composed.includes('&') || /<img\s/i.test(composed)))
     ) {
       for (const token of htmlTokens(composed)) {
         if (token.kind !== 'open') continue
@@ -821,7 +821,10 @@ export function createComposer(
     const composedBody = ensureHeadingIds(await composeAuthored(body, fileHint), fileHint).trimStart()
     const headExtras = [seoHead, ...headLinks].filter(Boolean)
     const extraHead = headExtras.length ? `\n${headExtras.join('\n')}` : ''
-    if (options.onImage && (seoMarkup.includes('assets/images/') || extraHead.includes('assets/images/'))) {
+    if (
+      options.onImage &&
+      (seoMarkup.includes('assets/images/') || extraHead.includes('assets/images/') || extraHead.includes('&'))
+    ) {
       for (const token of htmlTokens(seoMarkup + extraHead)) options.onImage(slug, token)
     }
     return { html: `<head>\n${seoMarkup}${extraHead}\n</head>\n${composedBody}`, unlisted }

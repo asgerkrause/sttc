@@ -3,7 +3,7 @@ import { basename, extname, join, relative, sep } from 'path'
 import { publicPathFromSlug } from '../runtime/lib/paths.js'
 import type { ComposeInstance } from './compose'
 import type { ContentCollectionConfig, ContentRoute } from './content'
-import type { ImageSourceRoot } from './images'
+import type { ImageMeta, ImageSourceRoot } from './images'
 import { decodeEntities } from './html'
 import { slugify } from './markdown'
 import type { RouteOwner } from './route-graph'
@@ -24,12 +24,12 @@ function add(edges: Edges, key: string, value: string) {
 function imageSource(key: string, path: string, siteUrl: string) {
   const src = key.slice(key.indexOf(':') + 1)
   const opaque = key.startsWith('opaque:')
-  if (opaque && /[,\s]/.test(src)) return null
+  if (opaque && !/^(?:https?:)?\/\/[^,\s]+$/i.test(src)) return null
   if (path === shell && !src.startsWith('/') && !URL.canParse(src)) return null
   const base = new URL(path === shell ? '/' : path, siteUrl)
   const url = URL.parse(src, base)
   if (!url) return null
-  if (url.origin !== base.origin) return undefined
+  if (url.host !== base.host) return undefined
   if (opaque) return null
   if (!url.pathname.startsWith('/assets/images/')) return undefined
   const name = url.pathname.match(/^\/assets\/images\/([^/]+)\.webp$/)?.[1]
@@ -60,6 +60,7 @@ export class DependencyCapture {
   known = new Set(['src/site.json'])
   routeStyles = new Set<string>()
   private styles = new Set<string>()
+  private variants: Edges = new Map()
   private masters = new Map<string, string>()
   private reads: Edges = new Map()
   private written: Edges = new Map()
@@ -93,7 +94,12 @@ export class DependencyCapture {
 
   reference = (file: string, target: string) => add(this.references, file, target)
 
-  images(roots: ImageSourceRoot[]) {
+  images(roots: ImageSourceRoot[], meta: Record<string, ImageMeta>) {
+    // The encoder disambiguates collisions such as hero-320.webp and reports actual widths.
+    for (const [name, image] of Object.entries(meta)) {
+      for (const { file, width } of image.variants ?? [])
+        add(this.variants, '/assets/images/' + name + '.webp', '/assets/images/' + file + ' ' + width + 'w')
+    }
     for (const { dir } of roots) {
       if (!existsSync(dir)) continue
       for (const path of new Bun.Glob('**/*').scanSync({ cwd: dir, absolute: true, dot: true, onlyFiles: true })) {
@@ -133,13 +139,23 @@ export class DependencyCapture {
   private media(edges: Edges, owner: string, token: HtmlToken) {
     if (token.kind !== 'open') return
     const img = token.name.toLowerCase() === 'img'
-    if (!img && !token.attrs.includes('assets/images/')) return
     for (const [name, value] of readAttrs(token.attrs)) {
       const src = decodeEntities(value)
-      if (img && name === 'src') {
-        if (src.includes('{')) this.dynamic.add(owner)
-        else if (src) add(edges, owner, 'url:' + src)
+      if (
+        src.includes('{') &&
+        ((img && name === 'src') ||
+          name === 'poster' ||
+          name.endsWith('srcset') ||
+          (token.name === 'SEO' && (name === 'image' || name === 'ogimage')))
+      ) {
+        this.dynamic.add(owner)
+      } else if (img && name === 'src') {
+        if (src) add(edges, owner, 'url:' + src)
       } else if (src.includes('assets/images/')) {
+        if (img && name === 'srcset') {
+          const variants = this.variants.get(readAttr(token.attrs, 'src') ?? '')
+          if (variants && src.split(', ').every((candidate) => variants.has(candidate))) continue
+        }
         // Lists, metadata and embedded URLs cannot safely be treated as one img source.
         add(edges, owner, 'opaque:' + src)
       }

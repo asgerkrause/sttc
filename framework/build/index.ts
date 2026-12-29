@@ -581,7 +581,6 @@ async function buildInto(
   const assetsDist = join(context.distDir, 'assets')
   await mkdir(imagesDist, { recursive: true })
   await assertUniqueImageNames(...imageRoots)
-  dependencies?.images(imageRoots)
   // (Variant pruning intentionally removed — it raced with the cache check in processImages.
   // Stale variants are harmless: srcset only references widths the current sidecar reports.)
   if (planOnly) {
@@ -591,6 +590,7 @@ async function buildInto(
     await pruneStaleImages(imagesDist, join(imageCacheRoot, 'images'), Object.keys(imageMeta))
     await processOgImage(sourceOgImagePath(context.rootDir), assetsDist, imageCacheRoot, logger)
   }
+  dependencies?.images(imageRoots, imageMeta)
   tick('images', t)
 
   t = performance.now()
