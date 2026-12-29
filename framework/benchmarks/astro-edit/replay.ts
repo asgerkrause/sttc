@@ -2,10 +2,10 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { appendFile, cp, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { join, relative, resolve } from 'node:path'
-import type { Browser } from 'playwright-core'
+import { chromium, type Browser } from 'playwright-core'
 import { edit, observe } from '../incremental/observe'
 import { compare, publicationCheck } from '../incremental/site'
-import { startServer } from '../performance/process'
+import { startServer, type Diagnostic } from '../performance/process'
 import { edits, original, site } from './site'
 
 export async function verifyEdit<T>(actual: string, clean: string, save: (publish: () => void) => Promise<T>) {
@@ -41,10 +41,11 @@ export async function replay(browser: Browser, dir: string, revision: string, di
     const dev = join(root, 'dev')
     const page = await browser.newPage()
     let phase = 'ready'
+    const diagnostics: Diagnostic[] = []
     try {
       const files = await site(dev, size, 'sttc')
       await page.addInitScript(observe)
-      const server = await startServer(dev, repo, 'dev', [])
+      const server = await startServer(dev, repo, 'dev', diagnostics)
       try {
         await page.goto(server.url + '/rooms/')
         await page.waitForFunction((text) => window.editFrames.has(text), original)
@@ -75,10 +76,20 @@ export async function replay(browser: Browser, dir: string, revision: string, di
       }
       await rm(root, { recursive: true })
     } catch (error) {
-      await log({ size, phase, root, failure: String(error) })
+      await log({ size, phase, root, diagnostics, failure: String(error) })
       throw error
     } finally {
       await page.close()
     }
+  }
+}
+
+if (import.meta.main) {
+  const [, , dir, revision, dirty] = process.argv
+  const browser = await chromium.launch()
+  try {
+    await replay(browser, dir, revision, dirty === 'true')
+  } finally {
+    await browser.close()
   }
 }
