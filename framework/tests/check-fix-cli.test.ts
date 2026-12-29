@@ -59,7 +59,8 @@ function report(cwd: string, code: number, ...args: string[]) {
   expect(result.code, result.stdout + result.stderr).toBe(code)
   expect(result.stdout).toMatch(/^[^\n]+\n$/)
   const value: unknown = JSON.parse(result.stdout)
-  expect(value).toMatchObject({
+  // Bun 1.4.4 can replace nested values with matchers. Keep the report intact for later assertions.
+  expect(structuredClone(value)).toMatchObject({
     version: 1,
     command: args[0] === 'build' ? 'build' : 'check',
     outcome: code ? 'failure' : 'success',
@@ -157,12 +158,12 @@ test('an applied repair stays visible on launch failure and the next check recov
   const { cwd, page } = await starter()
   await Bun.write(page, call)
   const result = report(cwd, 1, 'check', '--fix', '--launch')
+  expect(JSON.stringify(result)).not.toMatch(/sttc (?:build|check)/)
   expect(result).toMatchObject({
     dryRun: false,
     fixes: [{ file }, { file }],
     errors: [{ hint: expect.stringMatching(inspection) }],
   })
-  expect(JSON.stringify(result)).not.toMatch(/sttc (?:build|check)/)
   expect(await readFile(page, 'utf8')).toBe('<Section id="PRIVATE" />')
   expect(report(cwd, 0, 'check', '--fix')).toMatchObject({ fixes: [] })
 })
@@ -294,10 +295,10 @@ async function loader(cwd: string, source: string) {
 const catalog = '.snz/components-catalog.md'
 
 function expectSafeRefusal(result: unknown) {
+  expect(JSON.stringify(result)).not.toMatch(/sttc (?:build|check)/)
   expect(result).toMatchObject({
     errors: [{ message: expect.stringMatching(/unsafe|changed/i), hint: expect.stringMatching(inspection) }],
   })
-  expect(JSON.stringify(result)).not.toMatch(/sttc (?:build|check)/)
 }
 
 function stagePaths(dryRun: boolean) {
@@ -336,12 +337,12 @@ for (const dryRun of [true, false]) {
     const { cwd } = await starter()
     await unlink(join(cwd, 'src/images/og.png'))
     const result = report(cwd, 0, ...args)
-    expect(result).toMatchObject({ warnings: [{ code: 'WARNING', message: expect.stringMatching(inspection) }] })
     const text = run(cwd, ...args)
     expect(text.code).toBe(0)
     expect(text.stderr).toMatch(inspection)
     expect(text.stderr + JSON.stringify(result)).not.toContain(cwd)
     expect(text.stderr + JSON.stringify(result)).not.toMatch(/sttc (?:build|check)/)
+    expect(result).toMatchObject({ warnings: [{ code: 'WARNING', message: expect.stringMatching(inspection) }] })
   })
 
   for (const target of [file, 'dist/index.html']) {
