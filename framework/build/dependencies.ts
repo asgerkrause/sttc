@@ -1,6 +1,7 @@
 import { existsSync, lstatSync } from 'fs'
-import { basename, extname, join, relative, sep } from 'path'
+import { basename, extname, join, posix, relative, sep } from 'path'
 import { publicPathFromSlug } from '../runtime/lib/paths.js'
+import { extractBuiltPublicAssetRefs } from './check'
 import type { ComposeInstance } from './compose'
 import type { ContentCollectionConfig, ContentRoute } from './content'
 import type { ImageMeta, ImageSourceRoot } from './images'
@@ -19,17 +20,41 @@ function add(edges: Edges, key: string, value: string) {
   edges.set(key, values)
 }
 
+// Keep parent segments until we know the site host. A quoted value can extend
+// past punctuation that ends the checker's free-text match.
+function possibleImagePath(src: string) {
+  return src.includes('assets/images/') || (src.includes('/assets/') && /(?:\/|%2f)(?:\.|%2e){2}(?:\/|%2f)/i.test(src))
+}
+
+// Match the checker's distPath treatment of escaped names and dot segments.
+function checkerImage(src: string, siteUrl: string) {
+  return (
+    src.includes('/assets/') &&
+    extractBuiltPublicAssetRefs(src, siteUrl).some((ref) => {
+      try {
+        ref = decodeURIComponent(ref)
+      } catch {
+        // The checker keeps malformed escapes literal.
+      }
+      return posix.normalize(ref).startsWith('/assets/images/')
+    })
+  )
+}
+
 // Resolve shared markup at its consumer. Shell-relative URLs have no single base.
 // undefined means unrelated, null means the master cannot be identified safely.
 function imageSource(key: string, path: string, siteUrl: string) {
   const src = key.slice(key.indexOf(':') + 1)
   const opaque = key.startsWith('opaque:')
-  if (opaque && !/^(?:https?:)?\/\/[^,\s]+$/i.test(src)) return null
+  if (opaque && !/^(?:https?:)?\/\/\S+$/i.test(src.trim())) return null
   if (path === shell && !src.startsWith('/') && !URL.canParse(src)) return null
   const base = new URL(path === shell ? '/' : path, siteUrl)
   const url = URL.parse(src, base)
   if (!url) return null
-  if (url.host !== base.host) return undefined
+  if (url.host !== base.host) {
+    // A space or quote can end the checker's external URL before a local asset.
+    return checkerImage(src, siteUrl) ? null : undefined
+  }
   if (opaque) return null
   if (!url.pathname.startsWith('/assets/images/')) {
     // The checker can find an asset below the route root or before URL dot-segment normalization.
@@ -39,6 +64,17 @@ function imageSource(key: string, path: string, siteUrl: string) {
   }
   const name = url.pathname.match(/^\/assets\/images\/([^/]+)\.webp$/)?.[1]
   return name ? 'image:' + name : null
+}
+
+function imageQuery(src: string) {
+  if (!src.includes('%') || !src.includes('?')) return false
+  // A CSS color or an earlier srcset candidate can contain a hash.
+  for (const [, query] of src.matchAll(/\?([^?#]+)/g)) {
+    for (const [key, value] of new URLSearchParams(query)) {
+      if (key.includes('/assets/images/') || value.includes('/assets/images/')) return true
+    }
+  }
+  return false
 }
 
 function mediaPlaceholder(tag: string, name: string, value: string) {
@@ -174,10 +210,10 @@ export class DependencyCapture {
 
   private jsonLd(edges: Edges, owner: string, body: string) {
     // JSON escapes can hide a slash or any character in an asset path.
-    if (!body.includes('assets/images/') && !body.includes('\\') && !body.includes('{{')) return
+    if (!body.includes('assets/') && !body.includes('%') && !body.includes('\\') && !body.includes('{{')) return
     const inspect = (text: string) => {
       if (text.includes('{{')) this.dynamic.add(owner)
-      if (text.includes('assets/images/')) add(edges, owner, 'opaque:' + text)
+      if (possibleImagePath(text) || imageQuery(text)) add(edges, owner, 'opaque:' + text)
     }
     try {
       JSON.parse(body, (key, value: unknown) => {
@@ -210,15 +246,18 @@ export class DependencyCapture {
         (src.includes('{{') && this.schemaImages.get(token.name)?.has(name))
       ) {
         this.dynamic.add(owner)
-      } else if (img && name === 'src') {
-        if (src) add(edges, owner, 'url:' + src)
-      } else if (src.includes('assets/images/')) {
+        continue
+      }
+      const source = img && name === 'src'
+      if (source && src) add(edges, owner, 'url:' + src)
+      if (imageQuery(src) || (!source && possibleImagePath(src))) {
         if (img && name === 'srcset') {
           const variants = this.variants.get(readAttr(token.attrs, 'src') ?? '')
           if (variants && src.split(', ').every((candidate) => variants.has(candidate))) continue
         }
         // Lists, metadata and embedded URLs cannot safely be treated as one img source.
-        add(edges, owner, 'opaque:' + src)
+        if (name.endsWith('srcset') && src.includes(',')) this.dynamic.add(owner)
+        else add(edges, owner, 'opaque:' + src)
       }
     }
   }
