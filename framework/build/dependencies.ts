@@ -117,7 +117,13 @@ function mediaPlaceholder(tag: string, name: string, value: string) {
 }
 
 function status(root: string, file: string, known: boolean) {
-  if (/[\\:\0]/.test(file) || file.split('/').some((part) => !part || part === '.' || part === '..')) return 'unsafe'
+  if (
+    /[\\\0]/.test(file) ||
+    /^[a-z]:/i.test(file) ||
+    (process.platform === 'win32' && file.includes(':')) ||
+    file.split('/').some((part) => !part || part === '.' || part === '..')
+  )
+    return 'unsafe'
   const target = join(root, file)
   let path = root
   try {

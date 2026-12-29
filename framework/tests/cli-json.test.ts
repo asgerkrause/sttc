@@ -24,7 +24,7 @@ function consume(stdout: string, code: number) {
     !record(value) ||
     value.version !== 1 ||
     typeof value.command !== 'string' ||
-    !['build', 'check', 'types', 'audit'].includes(value.command) ||
+    !['build', 'check', 'types', 'audit', 'inspect', 'impact'].includes(value.command) ||
     typeof value.outcome !== 'string' ||
     !['success', 'failure'].includes(value.outcome) ||
     !diagnostics(value.errors) ||
@@ -387,4 +387,17 @@ test('audit requires one mode and reports a fresh failed build without stale mea
     errors: [{ code: 'BUILD_ERROR', file: expect.stringContaining('index.html'), line: 2, hint: expect.any(String) }],
   })
   expect(failure.result).not.toHaveProperty('performance')
+})
+
+test('inspection rejects malformed source even with previously checked output', async () => {
+  const dir = await fixture()
+  expect((await run(dir, 'inspect')).code).toBe(0)
+  await writeFile(join(dir, 'src/site.json'), '{')
+  for (const [command, flags] of [['inspect'], ['impact', 'src/site.json']]) {
+    const { result, code } = await run(dir, command, flags ? [flags] : [])
+    expect(code).toBe(1)
+    expect(result).toMatchObject({ command, errors: [{ code: 'BUILD_ERROR', hint: expect.any(String) }] })
+    expect(result).not.toHaveProperty('routes')
+    expect(result).not.toHaveProperty('impact')
+  }
 })
