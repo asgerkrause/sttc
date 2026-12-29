@@ -4,7 +4,7 @@
 
 import { BuildError, lineOf, type BuildErrorFrame } from './errors'
 import { decodeEntities } from './html'
-import { dropLines, lineMark } from './marks'
+import { dropLines, lineMark, readLine } from './marks'
 
 const COMMENT = '<!--(?:-?>|[\\s\\S]*?(?:--!?>|$))'
 // A quote opens a value only after `=`; a quote that never closes leaves the tag unmatched.
@@ -460,6 +460,17 @@ export function parseAttrs(attrPart: string) {
   return out
 }
 
+// Keep repair evidence private to the original failure, outside BuildError and its JSON.
+const malformedCalls = new WeakMap<BuildError, string>()
+
+export function matchesMalformedCall(error: BuildError, opening: string) {
+  return malformedCalls.get(error) === opening
+}
+
+export function validComponentAttrs(attrs: string) {
+  return STRICT_ATTRS_RE.test(attrs)
+}
+
 /**
  * The component invocations of `html` in order, both self-closing (`<Card />`) and paired
  * (`<Card>children</Card>`). A component inside another's children is part of those children.
@@ -478,12 +489,14 @@ export function* components(
     const { name, index, end, selfClosing } = token
     const attrPart = dropLines(selfClosing ? token.attrs.slice(0, -1) : token.attrs)
     // Matched loosely above, so a malformed attribute list is an error, not silently passed through.
-    if (token.kind === 'broken' || !/^[A-Za-z0-9]+$/.test(name) || !STRICT_ATTRS_RE.test(attrPart)) {
+    if (token.kind === 'broken' || !/^[A-Za-z0-9]+$/.test(name) || !validComponentAttrs(attrPart)) {
       const shown = token.kind === 'broken' ? html.slice(index) : html.slice(index, end)
-      throw new BuildError(`<${name} /> has malformed attributes: ${shown.split('\n')[0]}`, {
+      const error = new BuildError(`<${name} /> has malformed attributes: ${shown.split('\n')[0]}`, {
         ...at(index),
         hint: 'Write attributes as name="value" with double quotes, or as a bare flag.',
       })
+      if (token.kind === 'open' && readLine(html, index)) malformedCalls.set(error, shown)
+      throw error
     }
     const attrs = parseAttrs(attrPart)
     if (selfClosing) {
