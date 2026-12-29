@@ -497,6 +497,14 @@ test('replacing shell SEO keeps trailing shell templates out of route links and 
       expect((await checked(site.dir)).audit()).toEqual([])
     }
 
+    const styles = await readFile(join(site.dir, 'src/styles.css'), 'utf8')
+    await rm(join(site.dir, 'src/styles.css'))
+    for (const tail of [link, '\n' + schema + '\n']) {
+      await site.write({ 'src/shell.html': shell(tail), 'src/pages/a.html': '<p>A</p><style>p { color: red }</style>' })
+      expect((await checked(site.dir)).audit()).toEqual([])
+    }
+    await site.write({ 'src/styles.css': styles, 'src/pages/a.html': '<p>A</p>' })
+
     // The same link can also occur later in every body. Its position still matters.
     const body = '<a href="/a/">A</a><a href="/">Home</a>'
     await site.write({ 'src/shell.html': shell('\n' + link), 'src/pages/index.html': body, 'src/pages/a.html': body })

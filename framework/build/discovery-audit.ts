@@ -99,12 +99,13 @@ function pageFacts(html: string) {
       fields.set(property, [...(fields.get(property) ?? []), value])
   }
   // moveRouteCssLinksLast can place a marked stylesheet on either side of the SEO block.
+  // With no shared stylesheet it also inserts a newline just before </head>.
   const withoutRouteCss = head.replace(
     /\n  <link rel="stylesheet" href="\/assets\/css\/routes\/[^"]+" data-snz-route-css data-snz-head>/g,
     '',
   )
   const routeStart = htmlTokens(withoutRouteCss).find((token) => readAttr(token.attrs, 'data-snz-head') !== undefined)
-  const routeHead = routeStart ? withoutRouteCss.slice(routeStart.index) : ''
+  const routeHead = routeStart ? withoutRouteCss.slice(routeStart.index).replace(/\s*<\/head>$/i, '') : ''
   // Only document titles count. A template can contain a title even before the route head.
   const activeHead = /<(?:svg|template|noscript)\b/i.test(head)
     ? new HTMLRewriter()
