@@ -392,3 +392,35 @@ test('public Markdown and JSON files cannot contain excluded descendants', () =>
     const { audit } = await checked(root)
     expect(audit()).toEqual([])
   }))
+
+test('unrelated metadata cannot replace document directives or social fields', () =>
+  withSite(
+    {
+      'src/pages/index.html': `<head>
+        <meta vocab="https://example.com/vocab/" property="robots" content="noindex">
+        <meta property="description" content="Other entity">
+        <meta property="canonical" content="Other URL">
+        <meta name="canonical" content="Other name">
+        <meta name="og:title" content="Other title">
+        <meta property="twitter:title" content="Other title">
+      </head><h1>Home</h1>`,
+    },
+    async (site) => {
+      const { context, audit } = await checked(site.dir)
+      expect(audit()).toEqual([])
+      const html = await site.dist('index.html')
+      for (const directive of [
+        'name="description"',
+        'rel="canonical"',
+        'property="og:title"',
+        'name="twitter:title"',
+      ]) {
+        expect(html).toContain(directive)
+        await writeFile(join(context.distDir, 'index.html'), html.replace(directive, 'data-ignored'))
+        const key = directive.split('"')[1]
+        expect(audit()).toContainEqual(
+          expect.objectContaining({ file: 'dist/index.html', message: 'Missing or inconsistent ' + key }),
+        )
+      }
+    },
+  ))

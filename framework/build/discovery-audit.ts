@@ -85,16 +85,17 @@ function pageFacts(html: string) {
       const graph = object(token.body)
       if (graph) graphs.push(graph)
     }
-    const key =
-      name === 'link' && attr('rel') === 'canonical'
-        ? 'canonical'
-        : name === 'meta'
-          ? attr('property') || attr('name')
-          : ''
-    if (!key) continue
-    const value = attr(name === 'link' ? 'href' : 'content').trim()
+    if (name === 'link' && attr('rel') === 'canonical') {
+      fields.set('canonical', [...(fields.get('canonical') ?? []), attr('href').trim()])
+    }
+    if (name !== 'meta') continue
+    const key = attr('name')
+    const property = attr('property')
+    const value = attr('content').trim()
     if (key === 'robots' && /(?:^|[\s,])noindex(?:[\s,]|$)/i.test(value)) unlisted = true
-    fields.set(key, [...(fields.get(key) ?? []), value])
+    if (key === 'description' || key.startsWith('twitter:')) fields.set(key, [...(fields.get(key) ?? []), value])
+    if (property.startsWith('og:') || property.startsWith('article:'))
+      fields.set(property, [...(fields.get(property) ?? []), value])
   }
   const routeStart = htmlTokens(head).find((token) => readAttr(token.attrs, 'data-snz-head') !== undefined)
   const routeHead = routeStart ? head.slice(routeStart.index) : ''
