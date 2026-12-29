@@ -555,3 +555,45 @@ test('checker paths can reach an image through another asset directory', async (
     },
   )
 })
+
+const emptySegment = '/assets/files/..//images/hero.webp'
+for (const [variant, path] of Object.entries({
+  local: emptySegment,
+  'same-host': emptySegment,
+  markdown: emptySegment,
+  'before-parent': '/assets/files//../images/hero.webp',
+  apostrophe: "/assets/files/it's/../..//images/hero.webp",
+  parenthesis: '/assets/files/a)/../..//images/hero.webp',
+})) {
+  test('checker image paths with empty segments: ' + variant, async () => {
+    const hero = 'src/images/hero.png'
+    const src = variant === 'same-host' ? 'https://fixture.test' + path : path
+    const markdown = variant === 'markdown'
+    await withSite(
+      {
+        [hero]: pixel,
+        'src/pages/uses.html': '<img src="/assets/images/hero.webp">',
+        'src/pages/external.html': `<img src="https://cdn.test${path}">`,
+        'src/pages/file.html': '<img src="/assets/files/..//files/icon.svg">',
+        'src/files/icon.svg': '<svg></svg>',
+        ...(markdown
+          ? {
+              'src/templates/post.html': '<article>{{body}}</article>',
+              'src/components/Section.html': '<div>{{slot}}</div>',
+              'content/posts/test.md': `---\ntitle: Test\ndescription: E\ndate: 2026-01-01\n---\n\n![x](${src})`,
+            }
+          : { 'src/pages/test.html': `<img src="${src}">` }),
+      },
+      async (site) => {
+        const { dependencies } = await capture(site.dir)
+        expect(dependencies.lookup(hero).direct).toEqual(['/uses/'])
+        await unlink(join(site.dir, 'src/pages/uses.html'))
+        await unlink(join(site.dir, hero))
+        for (const dir of ['dist', '.snz']) await rm(join(site.dir, dir), { recursive: true, force: true })
+        await expect(site.build()).rejects.toThrow('missing public asset ' + path)
+        await expect(capture(site.dir)).rejects.toThrow('missing public asset ' + path)
+        expect(dependencies.uncertainImages).toEqual([markdown ? '/insights/test/' : '/test/'])
+      },
+    )
+  })
+}
