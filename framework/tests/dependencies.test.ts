@@ -557,6 +557,7 @@ test('checker paths can reach an image through another asset directory', async (
 })
 
 const emptySegment = '/assets/files/..//images/hero.webp'
+const shortened = '/assets/files/a(/../..//images/hero.webp)/../../files/absent.svg'
 for (const [variant, path] of Object.entries({
   local: emptySegment,
   'same-host': emptySegment,
@@ -564,14 +565,22 @@ for (const [variant, path] of Object.entries({
   'before-parent': '/assets/files//../images/hero.webp',
   apostrophe: "/assets/files/it's/../..//images/hero.webp",
   parenthesis: '/assets/files/a)/../..//images/hero.webp',
+  shortened,
+  'without-empty-segment': shortened.replace('//', '/'),
+  'same-host-shortened': shortened,
+  'after-quote': shortened,
+  'punctuation-before-parenthesis': shortened.replace('webp)', 'webp.,;)'),
+  'different-image': '/assets/files/a(/../../images/hero.webp)/..//../other.webp',
 })) {
-  test('checker image paths with empty segments: ' + variant, async () => {
+  test('checker image paths: ' + variant, async () => {
     const hero = 'src/images/hero.png'
-    const src = variant === 'same-host' ? 'https://fixture.test' + path : path
+    const origin = variant.startsWith('same-host') ? 'https://fixture.test' : ''
+    const src = variant === 'after-quote' ? "https://cdn.test/it's" + path : origin + path
     const markdown = variant === 'markdown'
     await withSite(
       {
         [hero]: pixel,
+        'src/images/other.png': pixel,
         'src/pages/uses.html': '<img src="/assets/images/hero.webp">',
         'src/pages/external.html': `<img src="https://cdn.test${path}">`,
         'src/pages/file.html': '<img src="/assets/files/..//files/icon.svg">',
@@ -586,14 +595,40 @@ for (const [variant, path] of Object.entries({
       },
       async (site) => {
         const { dependencies } = await capture(site.dir)
-        expect(dependencies.lookup(hero).direct).toEqual(['/uses/'])
+        const use = dependencies.lookup(hero)
+        expect(use.direct).toEqual(['/uses/'])
         await unlink(join(site.dir, 'src/pages/uses.html'))
+        await site.build()
         await unlink(join(site.dir, hero))
         for (const dir of ['dist', '.snz']) await rm(join(site.dir, dir), { recursive: true, force: true })
         await expect(site.build()).rejects.toThrow('missing public asset ' + path)
         await expect(capture(site.dir)).rejects.toThrow('missing public asset ' + path)
         expect(dependencies.uncertainImages).toEqual([markdown ? '/insights/test/' : '/test/'])
+        expect(use.effects).toContain('uncertain-images')
+        expect(use.effects).toContain('full-build')
       },
     )
   })
 }
+
+test('ordinary image URLs stay precise beside unrelated punctuation fallbacks', async () => {
+  const hero = 'src/images/hero.png'
+  await withSite(
+    {
+      [hero]: pixel,
+      'src/images/hero(1).png': pixel,
+      'src/pages/copy.html': '<img src="/assets/images/hero(1).webp">',
+      'src/pages/uses.html': '<img src="https://fixture.test/assets/images/hero.webp?v=2#top">',
+      'src/pages/external.html': `<img src="https://cdn.test${shortened}">`,
+      'src/pages/file.html': `<img src="/assets/files/icon.svg's"><img src="/assets/files/icon.svg).">`,
+      'src/files/icon.svg': '<svg></svg>',
+    },
+    async (site) => {
+      const { dependencies } = await capture(site.dir)
+      expect(dependencies.uncertainImages).toEqual([])
+      expect(dependencies.lookup('src/images/hero(1).png').direct).toEqual(['/copy/'])
+      expect(dependencies.lookup(hero).direct).toEqual(['/uses/'])
+      expect(dependencies.lookup(hero).effects).not.toContain('full-build')
+    },
+  )
+})
