@@ -23,7 +23,7 @@ import {
   type ComponentMatch,
   type HtmlToken,
 } from './tags'
-import { dropLines, LINE_MARK_END_RE, readLine, signLines, SLOT_MARK_RE, slotMark } from './marks'
+import { dropLines, lineMark, LINE_MARK_END_RE, readLine, signLines, SLOT_MARK_RE, slotMark } from './marks'
 import { decodeEntities, escapeHtml } from './html'
 import { html as safeHtml, renderPlaceholders, renderTemplate, type TemplateContext } from './template-directives'
 import { ensureHeadingIds } from './heading-ids'
@@ -206,7 +206,11 @@ export type RouteComposeInput = {
   fileHint: string
   headLinks?: string[]
   data?: TemplateContext
+  post?: PostBody
 }
+
+/** Each copy of {{body}} that survived template and slot expansion, in the unmarked page body. */
+export type PostBody = { html: string; copies: { start: number; end: number; droppedSlot: boolean }[] }
 
 /** Where a component tag was written. */
 type Origin = {
@@ -264,7 +268,7 @@ export function createComposer(
 ) {
   let siteConfig: BuildSiteConfig | null = null
   // Routes compose at the same time, so each one carries its own slug.
-  const currentRoute = new AsyncLocalStorage<string>()
+  const currentRoute = new AsyncLocalStorage<RouteComposeInput>()
   const sources: Omit<Origin, 'line'>[] = []
 
   async function loadSiteConfig() {
@@ -493,7 +497,8 @@ export function createComposer(
   function readSlots(children: string, template: string) {
     const ownSlots = templateSlotNames(template)
     const named = new Map<string, string>()
-    if (!ownSlots.size) return { rest: children.trim(), named }
+    let replaced = false
+    if (!ownSlots.size) return { rest: children.trim(), named, replaced }
     let rest = ''
     let pos = 0
     const tokens = htmlTokens(children)
@@ -505,11 +510,12 @@ export function createComposer(
       if (slot === undefined || !ownSlots.has(slot)) continue
       const close = closingToken(tokens, 'slot')
       if (!close) break
+      replaced ||= named.has(slot)
       named.set(slot, children.slice(token.end, close.index))
       rest += children.slice(pos, token.index)
       pos = close.end
     }
-    return { rest: (rest + children.slice(pos)).trim(), named }
+    return { rest: (rest + children.slice(pos)).trim(), named, replaced }
   }
 
   /**
@@ -524,19 +530,26 @@ export function createComposer(
     chain: string[],
   ) {
     const file = componentFileHint(name)
-    const { rest, named } = readSlots(children, template)
+    const { rest, named, replaced } = readSlots(children, template)
     const slots: string[] = []
     const slotValue = (text: string) => safeHtml(dropLines(text), slotMark(slots.push(text) - 1))
     const componentData = dataByComponent.get(name)
     const context: TemplateContext = { ...componentData, ...attrs, slot: slotValue(rest) }
     for (const slot of templateSlotNames(template)) context[`slot:${slot}`] = slotValue(named.get(slot) ?? '')
-    const rendered = renderTemplate(signLines(template, sources.push({ file, chain }) - 1), context, {
+    let rendered = renderTemplate(signLines(template, sources.push({ file, chain }) - 1), context, {
       site: schemas.get(name)?.attrs?.site ? undefined : siteConfig,
       allowEach: !!componentData,
       placeholders: true,
       preserveUnknownPlaceholders: true,
       file,
     })
+    // An unused slot leaves no HTML for discovery to omit. Record the loss where it happened,
+    // so an unrelated slot in the surrounding template cannot change the feed.
+    if (children && currentRoute.getStore()?.post) {
+      const text = mapTokens(rendered, () => '')
+      if (replaced || slots.some((slot, index) => slot.trim() && !text.includes(slotMark(index))))
+        rendered += lineMark(0)
+    }
     const fill = (text: string) => text.replace(SLOT_MARK_RE, (_, index) => slots[Number(index)] ?? '')
     // A broken component name can split a slot mark during tokenization. Keep its original diagnostic.
     if (!CLEANUP_RE.test(rendered) && !/<[A-Z]/.test(rendered)) {
@@ -575,7 +588,7 @@ export function createComposer(
         hint: err instanceof BuildError ? err.hint : 'Check the component attributes and referenced source files.',
       })
     }
-    if (onInstance) onInstance({ name: m.name, attrs: rawAttrs, route: currentRoute.getStore() })
+    if (onInstance) onInstance({ name: m.name, attrs: rawAttrs, route: currentRoute.getStore()?.slug })
 
     const template = loadComponent(m.name, at)
     try {
@@ -640,8 +653,23 @@ export function createComposer(
   }
 
   async function composeAuthored(html: string, file: string) {
-    const signed = signLines(markLines(html), sources.push({ file, chain: [] }) - 1)
-    const composed = await compose(pruneUnsetFields(signed, file), file, [])
+    const source = sources.push({ file, chain: [] }) - 1
+    const signed = signLines(markLines(html), source)
+    let composed = await compose(pruneUnsetFields(signed, file), file, [])
+    const route = currentRoute.getStore()
+    const post = route?.post
+    if (post) {
+      // Only the route's boundaries were signed. Odd parts are bodies if every boundary has a partner.
+      const parts = composed.split(signLines(lineMark(0), source))
+      const paired = parts.length % 2 === 1
+      for (const [i, part] of parts.entries()) {
+        const start = post.html.length
+        post.html += dropLines(part)
+        if (paired && i % 2 === 1)
+          post.copies.push({ start, end: post.html.length, droppedSlot: part.includes(lineMark(0)) })
+      }
+      composed = parts.join('').replaceAll(lineMark(0), '')
+    }
     // A slot can move a link into a comment or text. Match only tags the checker sees after expansion.
     const links = options.linkSources
     if (
@@ -650,7 +678,7 @@ export function createComposer(
         (composed.includes('assets/images/') || composed.includes('&') || /<(?:img|script)\s/i.test(composed)))
     ) {
       for (const token of htmlTokens(composed)) {
-        options.onImage?.(currentRoute.getStore(), token)
+        options.onImage?.(route?.slug, token)
         if (token.kind !== 'open' || !links || !/^(?:a|area)$/i.test(token.name)) continue
         const mark = readLine(composed, token.index)
         if (!mark) continue
@@ -659,7 +687,7 @@ export function createComposer(
         }
       }
     }
-    return dropLines(composed)
+    return post?.html ?? dropLines(composed)
   }
 
   /** Where the component at `index` was written: its mark says, or else it was made by this fragment. */
@@ -786,7 +814,7 @@ export function createComposer(
   }
 
   function prepareRoute(raw: string, route: RouteComposeInput) {
-    return currentRoute.run(route.slug, () => composeRoute(raw, route))
+    return currentRoute.run(route, () => composeRoute(raw, route))
   }
 
   async function composeRoute(

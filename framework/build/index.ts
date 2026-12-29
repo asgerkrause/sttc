@@ -69,7 +69,7 @@ import { autoGenerateIndexes } from './generated-routes'
 import { extractTemplateData } from './template-data'
 import { runChecks, failOnReport } from './check'
 import { routeSchemaExtras, writeDiscovery, type RouteRecord } from './discovery'
-import type { ComposeInstance } from './compose'
+import type { ComposeInstance, PostBody } from './compose'
 import { writeComponentsReadme } from './docs'
 import { identity, outputStamp, publishText, pageMarkup, stageText, type Snapshot } from './incremental'
 import { buildYear, discoverSourceRoutes } from './source-files'
@@ -671,7 +671,7 @@ async function buildInto(
   })
   scriptBlocks.push(...routeScripts.flat())
 
-  const feedBodies = new Map<string, string>()
+  const feedBodies = new Map<string, PostBody>()
   const contentRoutes = await compileContentFrom({
     feedBodies,
     rootDir: context.rootDir,
@@ -689,6 +689,7 @@ async function buildInto(
   await mapConcurrent(contentRoutes, IO_CONCURRENCY, async (route, index) => {
     const owner = { slug: route.slug, kind: 'content' as const, source: route.source }
     const composed = routeGraph.compose(owner, route.body, {
+      post: feedBodies.get(route.slug),
       // Sitemap lastmod is honest only for content: front-matter dates, never file mtimes.
       lastModified: contentDateModified(route) ?? isoDate(route.data.date),
       index: contentStart + index,
@@ -758,23 +759,9 @@ async function buildInto(
     }
   await writeSitemap(context.distDir, site.url, routeRecords.filter(isPublicRoute))
   await writeRobots(context.distDir, site.url, site.robots?.groups)
-  // Compose only the post itself. Recording instances again would duplicate schema and link evidence.
-  const feedComposer = createComposer(
-    templates,
-    schemas,
-    () => imageMeta,
-    undefined,
-    scriptComponentNames,
-    componentData,
-    {
-      siteFile: context.siteFile,
-    },
-  )
-  const feedPosts = await mapConcurrent(posts, IO_CONCURRENCY, async (post) => {
+  const feedPosts = posts.map((post) => {
     const body = feedBodies.get(post.slug)
-    if (!body) return post
-    const { html, renderedBody } = await feedComposer.prepareRoute(body, { slug: post.slug, fileHint: post.source })
-    return { ...post, markdown: feedMarkdown(renderedBody ?? splitRouteHtml(html).body, post.markdown) }
+    return body ? { ...post, markdown: feedMarkdown(body, post.markdown) } : post
   })
   await writeFeeds(context.distDir, site, feedPosts)
 

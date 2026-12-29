@@ -1,3 +1,4 @@
+import type { PostBody } from './compose'
 import { decodeEntities } from './html'
 import { htmlTokens, readAttr, readAttrs, type HtmlToken } from './tags'
 
@@ -111,19 +112,45 @@ function readTag(html: string, { kind, name, attrs, index, end }: HtmlToken) {
   }
 }
 
-function parse(html: string) {
+type PostSelection = { copies: PostBody['copies']; visible?: PostBody['copies'][number]; convert: boolean }
+
+function parse(html: string, post?: PostSelection) {
   const root: Element = { name: '', attrs: '', children: [], closed: true }
   const open = [root]
+  const kept = post && new Set<Element>()
+  let copy = 0
   // Keep parsing omitted subtrees for matching and implied end tags, without collecting their content.
   let omittedDepth = 0
   let at = 0
-  const add = (child: Element | string) => {
-    if (!omittedDepth) (open[open.length - 1] ?? root).children.push(child)
+  const add = (child: Element | string, index: number) => {
+    if (omittedDepth) return
+    let parent = open[open.length - 1] ?? root
+    if (post && kept) {
+      // Parse the whole template for visibility, but collect only the first visible copy.
+      while (post.copies[copy]?.end <= index) copy++
+      const span = post.copies[copy]
+      if (!span || (post.visible && post.visible !== span)) return
+      if (typeof child === 'string') {
+        child = child.slice(Math.max(0, span.start - index), span.end - index)
+        if (!child || (!post.visible && !child.trim())) return
+        // In a text element like textarea, the rendered tags themselves are visible examples.
+        if (child.includes('<') && !kept.has(parent)) post.convert = true
+      } else {
+        if (index < span.start) return
+        kept.add(child)
+      }
+      // The first visible node may follow a hidden prefix, even when the template opened the hidden element.
+      if (!post.visible && (span.droppedSlot || html.slice(span.start, index).trim())) post.convert = true
+      post.visible = span
+      if (!kept.has(parent)) parent = root
+    }
+    parent.children.push(child)
   }
   /** Ends the element at `depth`. What an unclosed element inside it held becomes content of the ended one. */
   const end = (depth: number) => {
     let target = open[depth] ?? root
     target.closed = true
+    if (kept && !kept.has(target)) target = root
     for (let i = depth + 1; i < open.length; i++) {
       const element = open[i] ?? root
       element.closed = IMPLIED_END.has(element.name)
@@ -136,7 +163,7 @@ function parse(html: string) {
   for (const token of htmlTokens(html)) {
     if (token.kind === 'broken' || token.index < at) continue
     const name = token.name.toLowerCase()
-    if (token.index > at) add(html.slice(at, token.index))
+    if (token.index > at) add(html.slice(at, token.index), at)
     const { attrs, end: tagEnd } = readTag(html, token)
     at = tagEnd
     if (token.kind === 'open') {
@@ -159,17 +186,18 @@ function parse(html: string) {
       const empty = VOID_TAGS.has(name)
       const element: Element = { name, attrs, children: [], closed: empty }
       if (!omittedDepth && omitted(name, attrs)) {
+        if (post?.visible && token.index < post.visible.end) post.convert = true
         if (!empty && !token.selfClosing) omittedDepth = open.length
-      } else add(element)
+      } else add(element, token.index)
       if (!empty && !token.selfClosing) open.push(element)
     } else if (token.kind === 'close') {
       let depth = open.length - 1
       while (depth && open[depth]?.name !== name) depth--
       if (depth) end(depth)
-      else if (BLOCK_TAGS.has(name)) add('\n')
-    }
+      else if (BLOCK_TAGS.has(name)) add('\n', token.index)
+    } else if (post?.visible && token.index < post.visible.end) post.convert = true
   }
-  add(html.slice(at))
+  add(html.slice(at), at)
   end(0)
   return root
 }
@@ -220,14 +248,20 @@ function pre(element: Element) {
 }
 
 function table(element: Element, rank: number) {
-  const rows = find(element, ['tr'])
+  const parts = find(element, ['caption', 'tr'])
+  const captions = parts
+    .filter((part) => part.name === 'caption')
+    .map((caption) => `\n${renderAll(caption, FLOW)}\n`)
+    .join('')
+  const rows = parts
+    .filter((part) => part.name === 'tr')
     .map((row) => find(row, ['th', 'td']).map((cell) => tableCell(renderAll(cell, rank))))
     .filter((row) => row.length)
-  if (!rows.length) return ''
+  if (!rows.length) return captions
   const width = Math.max(...rows.map((row) => row.length))
   const normalized = rows.map((row) => [...row, ...Array(width - row.length).fill('')])
   const header = normalized[0]
-  return `\n| ${header.join(' | ')} |\n| ${header.map(() => '---').join(' | ')} |\n${normalized
+  return `${captions}\n| ${header.join(' | ')} |\n| ${header.map(() => '---').join(' | ')} |\n${normalized
     .slice(1)
     .map((row) => `| ${row.join(' | ')} |`)
     .join('\n')}\n`
@@ -292,18 +326,23 @@ function renderAll(element: Element, limit: number, inList = false) {
   return out
 }
 
-/** Keep source formatting unless discovery would omit part of the composed post. */
-export function feedMarkdown(html: string, source: string) {
-  for (const token of htmlTokens(html)) {
-    if (token.kind === 'open' && omitted(token.name.toLowerCase(), token.attrs)) return htmlToMarkdown(html)
-  }
-  return source
+/** Locate the first discoverable copy, even when the template repeats the body in different slots. */
+export function feedMarkdown({ html, copies }: PostBody, source: string) {
+  if (!copies.length) return ''
+  const post: PostSelection = { copies, convert: false }
+  const body = parse(html, post)
+  if (!post.visible) return ''
+  return post.convert ? markdown(body) : source
 }
 
 /** Conservative, deterministic rendered-HTML to Markdown for agent-readable route alternates. */
 export function htmlToMarkdown(html: string) {
+  return markdown(parse(html))
+}
+
+function markdown(root: Element) {
   return restore(
-    decodeEntities(renderAll(parse(html), FLOW))
+    decodeEntities(renderAll(root, FLOW))
       .replace(/\u00a0/g, ' ')
       .replace(/\r/g, '')
       .replace(/[ \t]+\n/g, '\n')
