@@ -37,7 +37,7 @@ type DirectiveToken =
 export type TemplateBinding = {
   printed?: boolean
   skipped?: boolean
-  insert?: (text: string, print: (part: string) => string, filtered: boolean) => string
+  insert?: (text: string, print: (part: string) => string, filter?: string) => string
 }
 
 type RenderOptions = {
@@ -241,7 +241,7 @@ export function renderPlaceholders(segment: string, context: TemplateContext, op
     const binding = options.bindings?.get(path)
     if (!binding) return text
     binding.printed = true
-    return binding.insert ? binding.insert(text, print, !!filter) : text
+    return binding.insert ? binding.insert(text, print, filter) : text
   })
 }
 

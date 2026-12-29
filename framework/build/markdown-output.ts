@@ -63,7 +63,7 @@ const RANK = new Map(
     ['strong', 'b'],
     ['em', 'i'],
     ['table'],
-    ['ul', 'ol'],
+    ['ul', 'ol', 'menu'],
     ['li', 'dt', 'dd'],
     ['summary'],
     ['h1', 'h2', 'h3', 'h4', 'h5', 'h6'],
@@ -284,10 +284,11 @@ function line(value: string) {
   return text(restore(value).replace(/[\t\r\n]+/g, ' '))
 }
 
-/** Only content emitted by Markdown can claim a copy. Empty formatting alone does not count. */
+/** Decode each leaf before joining it to its neighbors. A reference cannot cross an HTML tag. */
 function renderedText(element: Element, value: string) {
-  if (element.copy && !element.copy.visible && decodeEntities(value).trim()) element.copy.visible = true
-  return value
+  const decoded = decodeEntities(value)
+  if (element.copy && !element.copy.visible && decoded.trim()) element.copy.visible = true
+  return decoded
 }
 
 /** Collect a formatted subtree once, where ownership changes from template to post. */
@@ -354,11 +355,9 @@ function tableRows(rows: string[][]) {
     .join('\n')}\n`
 }
 
-/** Escapes each pipe that has no backslash of its own, encoded ones included. The whole document decodes entities later. */
+/** Escapes each pipe that has no backslash of its own, encoded ones included. */
 function tableCell(value: string) {
-  return decodeEntities(line(value))
-    .replace(/(?<!\\)((?:\\\\)*)\|/g, '$1\\|')
-    .replaceAll('&', '&amp;')
+  return line(value).replace(/(?<!\\)((?:\\\\)*)\|/g, '$1\\|')
 }
 
 function list(element: Element, rank: number, nested: boolean) {
@@ -386,6 +385,14 @@ function render(element: Element, limit: number, inList: boolean): string {
   const rank = element.closed ? (RANK.get(name) ?? FLOW) : FLOW
   if (rank < limit) {
     if (name === 'table') return table(element, rank)
+    if (name === 'menu') {
+      // Keep nested menus inline and preserve visible content outside list items.
+      if (inList || !element.children.some((child) => typeof child !== 'string' && child.name === 'li'))
+        return renderAll(element, limit, inList)
+      if (element.children.some((child) => (typeof child === 'string' ? child.trim() : child.name !== 'li')))
+        return renderAll(element, rank + 1)
+      return list(element, rank, false)
+    }
     if (name === 'ul' || name === 'ol') return list(element, rank, inList)
     if (name === 'img') {
       const src = readAttr(attrs, 'src')
@@ -396,7 +403,7 @@ function render(element: Element, limit: number, inList: boolean): string {
     if (name === 'a') {
       const label = text(inner)
       const url = readAttr(attrs, 'href')
-      return label && url ? `[${label}](${url})` : label
+      return label && url ? `[${label}](${decodeEntities(url)})` : label
     }
     if (name === 'strong' || name === 'b') return `**${text(inner)}**`
     if (name === 'em' || name === 'i') return `*${text(inner)}*`
@@ -443,7 +450,7 @@ export function htmlToMarkdown(html: string) {
 
 function markdown(output: string) {
   return restore(
-    decodeEntities(output)
+    output
       .replace(/\u00a0/g, ' ')
       .replace(/\r/g, '')
       .replace(/[ \t]+\n/g, '\n')

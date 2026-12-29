@@ -281,21 +281,25 @@ function postAttribute(raw: string, boundary: string) {
 function postBinding(raw: string, boundary: string, convert: string, slot: boolean): TemplateBinding {
   const parts = slot ? raw.split(boundary).map(dropLines) : postAttribute(raw, boundary)
   return {
-    insert(text, print, filtered) {
+    insert(text, print, filter) {
       // An unfiltered slot already carries the marks in its inserted HTML.
-      if (slot && !filtered) return text
+      if (slot && !filter) return text
       if (parts.length === 3 && !parts[0] && !parts[2]) return boundary + convert + text + boundary
       let out = ''
       let from = 0
       for (const [i, part] of parts.entries()) {
-        // Slugification can put a hyphen between two parts of the same interpolation.
-        const printed = print(part)
-        const start = text.indexOf(printed, from)
-        if (start < 0) return text
-        out += text.slice(from, start) + (i % 2 ? boundary + convert + printed + boundary : printed)
-        from = start + printed.length
+        // Measure after escaping and casing, but take the characters from the whole interpolation.
+        // Greek Σ can become σ or ς depending on letters across a boundary.
+        const width = print(part).length
+        if (filter === 'slug' && width && text[from] === '-') {
+          out += '-'
+          from++
+        }
+        const printed = text.slice(from, from + width)
+        out += i % 2 ? boundary + convert + printed + boundary : printed
+        from += width
       }
-      return out + text.slice(from)
+      return from === text.length ? out : text
     },
   }
 }

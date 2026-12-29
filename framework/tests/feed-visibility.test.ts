@@ -600,6 +600,34 @@ const imagePost = {
   'src/templates/post.html': image,
 }
 
+const framed = '<Frame text="{{body}} LABEL{{body | slug}}" />'
+
+test.each([
+  [framed, '<p>{{text | lower}}</p>'],
+  ['<Frame>{{body}} LABEL{{body | slug}}</Frame>', '<pre>{{slot | lower}}</pre>'],
+  [framed, `<img ${imageSource} alt="{{text | lower}}">`],
+  [framed, '<Image src="pic" alt="{{text | lower}}" />'],
+])('contextual casing preserves the first copy in %s through %s', async (layout, component) => {
+  await withSite(
+    {
+      ...imagePost,
+      'src/components/Frame.html': component,
+      'src/components/Image.html': await Bun.file('templates/default/src/components/Image.html').text(),
+    },
+    async (site) => {
+      for (const label of ['ΤΙΤΛΟΣ:', 'ΤΙΤΛΟΣ: ', 'TITLE:']) {
+        await site.write({ 'src/templates/post.html': layout.replace('LABEL', label) })
+        await site.build()
+        const expected = articleText.toLowerCase()
+        expect(JSON.parse(await site.dist('feed.json'))).toMatchObject({ items: [{ content_text: expected }] })
+        expect(await site.dist('insights/story/index.md')).toContain(
+          expected + ' ' + (label + 'text-annual-plan-text').toLowerCase(),
+        )
+      }
+    },
+  )
+})
+
 test.each([
   [image, articleText],
   ['<Poster>{{body}}</Poster>', articleText],
@@ -795,6 +823,12 @@ test.each([
   ],
   [grid.replace('{{body}}', '{{body}}{{body}}'), '<tr>{{slot}}</tr>', cells, totals],
   ['<ul><li>Chrome</li>{{body}}<li>Footer</li></ul>', '{{slot}}', items, '- 12\n- 34'],
+  ['<menu><li>Chrome</li>{{body}}<li>Footer</li></menu>', '{{slot}}', items, '- 12\n- 34'],
+  [article, '<menu>{{slot}}</menu>', items, '- 12\n- 34'],
+  ['<menu>{{body}}</menu>', '{{slot}}', '<li>12<li hidden>OMIT<li>34', '- 12\n- 34'],
+  ['<menu>{{body}}</menu>', '<p>{{slot}}</p>', 'Keep<span hidden>OMIT</span>', 'Keep'],
+  ['<menu><li>Chrome</li>{{body}}</menu>', '{{slot}}', 'Keep<span hidden>OMIT</span>', 'Keep'],
+  ['<ul><li>Chrome<menu>{{body}}</menu></li></ul>', '{{slot}}', items, '12  34'],
   ['<ol start="5"><li>Chrome</li>{{body}}</ol>', '{{slot}}', items, '6. 12\n7. 34'],
   [article, '<ul>{{slot}}</ul>', items, '- 12\n- 34'],
   ['<ul>{{body}}</ul>', '<li>Keep<span hidden>{{slot}}</span></li>', 'OMIT', 'Keep'],
@@ -819,6 +853,35 @@ test.each([
       expect(markdown).not.toContain('OMIT')
       expect(await site.dist('routes/insights/story.md')).toBe(markdown)
       expect(await site.dist('llms-full.txt')).toContain(markdown.trim())
+    },
+  )
+})
+
+test.each([
+  ['&#<span hidden>OMIT</span>169;', '&#169;'],
+  ['&<span hidden>OMIT</span>copy;', '&copy;'],
+  ['&#x<dialog>OMIT</dialog>A9;', '&#xA9;'],
+  ['&co<span data-snz-no-markdown>OMIT</span>py;', '&copy;'],
+  ['&amp;<span hidden>OMIT</span>copy;', '&copy;'],
+  ['&amp;<span hidden>OMIT</span>#169;', '&#169;'],
+  ['&#169;<span hidden>OMIT</span>&copy;', '©©'],
+  ['<pre>&#<span hidden>OMIT</span>169; &amp;copy;</pre>', '```\n&#169; &copy;\n```'],
+  ['<table><tr><td>&#<span hidden>OMIT</span>124;</td><td>&#124;</td></tr></table>', '| &#124; | \\| |\n| --- | --- |'],
+  ['<a href="/?a=1&amp;b=2">&<span hidden>OMIT</span>copy;</a>', '[&copy;](/?a=1&b=2)'],
+])('omitting markup cannot create a character reference in %s', async (body, expected) => {
+  await withSite(
+    {
+      ...files,
+      'src/components/Copy.html': '{{slot}}',
+      'src/templates/post.html': article,
+      'content/posts/story.md': post(`<Copy>${body}</Copy>`),
+    },
+    async (site) => {
+      await site.build()
+      expect(JSON.parse(await site.dist('feed.json'))).toMatchObject({ items: [{ content_text: expected }] })
+      expect(await site.dist('insights/story/index.md')).toBe(expected + '\n')
+      expect(await site.dist('routes/insights/story.md')).toBe(expected + '\n')
+      expect(await site.dist('llms-full.txt')).toContain(expected)
     },
   )
 })
