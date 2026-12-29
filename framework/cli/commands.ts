@@ -14,7 +14,7 @@ type Command = {
   options?: string[]
   files: string
   example: string
-  json?: 'commands' | 'build' | 'check' | 'types'
+  json?: 'commands' | 'build' | 'check' | 'types' | 'audit'
 }
 
 // The scaffold and skill parsers own their arguments. Describe each runnable form separately.
@@ -78,6 +78,15 @@ const definitions: Command[] = [
     json: 'types',
   },
   {
+    name: 'audit',
+    entry: 'build/audit.ts',
+    argument: '--performance',
+    options: ['--json'],
+    files: buildFiles + ' Reads optional performance.json and its baseline.',
+    example: 'audit --performance --json',
+    json: 'audit',
+  },
+  {
     name: 'build',
     entry: 'build/index.ts',
     options: buildFlags,
@@ -108,7 +117,7 @@ const descriptions = definitions.map(({ name, argument, options = [], files, exa
   entry,
   files: options.includes('--force') ? files + ' --force permits replacement.' : files,
   syntax: ['sttc', name, argument, ...options.map((option) => `[${option}]`)].filter(Boolean).join(' '),
-  flags: options.map((option) => option.split(' ')[0]),
+  flags: [...(argument?.startsWith('--') ? [argument] : []), ...options.map((option) => option.split(' ')[0])],
   example: 'sttc ' + example,
   output: { default: 'text', json: json && { version: jsonVersion, command: json } },
 }))
@@ -145,6 +154,7 @@ export const guide = `Usage: sttc <command> [options]
   sttc skills sync [--check]  Install or check project skills
 
   sttc types [--json]         Generate TypeScript declarations and HTML completions
+  sttc audit --performance [--json]  Measure local route files and check performance.json
   sttc build  [${buildFlags.join('] [')}]
   sttc check  [${checkFlags.join('] [')}]
   sttc doctor                 Same options as check

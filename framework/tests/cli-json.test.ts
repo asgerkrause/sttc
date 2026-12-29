@@ -24,7 +24,7 @@ function consume(stdout: string, code: number) {
     !record(value) ||
     value.version !== 1 ||
     typeof value.command !== 'string' ||
-    !['build', 'check', 'types'].includes(value.command) ||
+    !['build', 'check', 'types', 'audit'].includes(value.command) ||
     typeof value.outcome !== 'string' ||
     !['success', 'failure'].includes(value.outcome) ||
     !diagnostics(value.errors) ||
@@ -368,4 +368,23 @@ test('build and check inline the same public values after Bun reloads environmen
   const development = await bundle('build', '--no-env-file')
   expect(development).toContain('"L=dev"')
   expect(development).toBe(await bundle('check', '--no-env-file'))
+})
+
+test('audit requires one mode and reports a fresh failed build without stale measurements', async () => {
+  const dir = await fixture()
+  for (const flags of [[], ['--performance', '--performance'], ['--performance', '--json']]) {
+    const invalid = await run(dir, 'audit', flags)
+    expect(invalid.code).toBe(1)
+    expect(invalid.result.errors).toMatchObject([{ code: 'INVALID_ARGUMENT' }])
+  }
+  expect(existsSync(join(dir, 'dist'))).toBe(false)
+  expect((await run(dir, 'audit', ['--performance'])).code).toBe(0)
+  await Bun.write(join(dir, 'src/pages/index.html'), '<h1>Broken</h1>\n<a href="/missing/">Link</a>')
+  const failure = await run(dir, 'audit', ['--performance'])
+  expect(failure.code).toBe(1)
+  expect(failure.result).toMatchObject({
+    command: 'audit',
+    errors: [{ code: 'BUILD_ERROR', file: expect.stringContaining('index.html'), line: 2, hint: expect.any(String) }],
+  })
+  expect(failure.result).not.toHaveProperty('performance')
 })

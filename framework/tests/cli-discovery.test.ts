@@ -46,11 +46,13 @@ test('help wins over invalid arguments, writes and JSON, even for discovery', as
   expect(guide.code).toBe(0)
   expect(guide.stdout).toContain('sttc commands --json')
   expect(guide.stdout).toContain('sttc types [--json]')
+  expect(guide.stdout).toContain('sttc audit --performance [--json]')
   expect(run(cwd, 'bun', cli, 'commands')).toEqual(guide)
   for (const args of [
     ['commands', '--json', '--launch', '-h'],
     ['help', 'commands'],
     ['help', 'types'],
+    ['audit', '--bad', '--help'],
     ['types', '--json', '--launch', '--help'],
     ['build', '--json', '--skip-build', '--help'],
     ['new', 'cms', '--force', '--help'],
@@ -82,6 +84,8 @@ test('unsupported commands and flag combinations fail before writes', async () =
   }
   for (const [command, flag] of [
     ['types', '--profile'],
+    ['audit', '--skip-build'],
+    ['audit', '--performances'],
     ['types', 'extra'],
     ['commands', '--profile'],
     ['commands', 'check'],
@@ -134,6 +138,7 @@ test('packed binary lists only installed commands from an empty directory with n
     'new collection': ['--force', '--route', '--template', '--label'],
     'skills sync': ['--check'],
     types: ['--json'],
+    audit: ['--performance', '--json'],
     build,
     check,
     doctor: check,
@@ -158,5 +163,14 @@ test('packed binary lists only installed commands from an empty directory with n
     warnings: [],
     packageVersion: version,
     commands,
+  })
+  const site = join(cwd, 'project')
+  expect(run(cwd, bin, 'create', site).code).toBe(0)
+  const audit = run(site, bin, 'audit', '--performance', '--json')
+  expect(audit.code, audit.stderr + audit.stdout).toBe(0)
+  expectDocument(audit.stdout).toMatchObject({
+    command: 'audit',
+    outcome: 'success',
+    performance: { routes: expect.arrayContaining([expect.objectContaining({ path: '/' })]) },
   })
 })

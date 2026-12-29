@@ -1,6 +1,6 @@
 # JSON command output, version 1
 
-`sttc --help`, `sttc help check` and `bun run new --help` print the command guide and exit zero without building or writing. Help takes precedence over `--json` and `--force`. An unsupported option such as `--lauch` fails before a build starts. With `--json`, types, build, check and doctor report the argument error in the same version 1 format.
+`sttc --help`, `sttc help check` and `bun run new --help` print the command guide and exit zero without building or writing. Help takes precedence over `--json` and `--force`. An unsupported option such as `--lauch` fails before a build starts. With `--json`, audit, types, build, check and doctor report the argument error in the same version 1 format.
 
 ## Discover the installed CLI
 
@@ -32,6 +32,12 @@ Read one newline-terminated object from stdout. Require exit zero, a version 1 s
 empty `errors` and both project-relative paths in `outputs`. Each warning has a message and can include
 `file`, `line` and a suggested correction in `hint`. A caught failure exits 1, retains earlier warnings
 and omits `outputs`. Files can be stale or partially updated after a write error.
+
+## Performance audit
+
+`sttc audit --performance --json` runs a fresh checked build and returns one v1 `audit` result.
+Read `performance.routes` for local file bytes and `performance.comparison` for changes against a configured baseline.
+A limit violation exits 1 with diagnostics and measurements. See [performance budgets](./performance-audit.md).
 
 ## Build and check results
 

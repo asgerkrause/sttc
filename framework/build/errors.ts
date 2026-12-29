@@ -99,11 +99,12 @@ export function diagnostic(error: unknown) {
 export const jsonVersion = 1
 
 export function jsonResult(
-  command: 'build' | 'check' | 'commands' | 'types',
+  command: 'build' | 'check' | 'commands' | 'types' | 'audit',
   errors: (ReturnType<typeof diagnostic> & { code?: string; hint?: string })[],
   warnings: (string | BuildError)[],
   profile?: { timings: Record<string, number>; totalMs: number },
   outputs?: string[],
+  performance?: import('./performance-audit').PerformanceReport,
 ) {
   return JSON.stringify({
     version: jsonVersion,
@@ -119,6 +120,7 @@ export function jsonResult(
     })),
     profile,
     outputs,
+    performance,
   })
 }
 

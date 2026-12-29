@@ -1,0 +1,59 @@
+# Audit route delivery budgets
+
+From an installed site, run `bunx --no-install sttc audit --performance`.
+The audit runs a fresh checked build, replacing `dist/` and updating the usual build caches.
+It reads project source and runs the same trusted loaders as a build.
+It rejects symlinks in source, content, output, build state, image cache and audit inputs.
+Run it without concurrent edits or builds. It does not write source, fetch remote assets or upload reports.
+
+## Compare two builds
+
+Save a successful report at the project root before changing the site.
+
+```sh
+bunx --no-install sttc audit --performance --json > before.json
+```
+
+Add an optional `performance.json` beside `package.json`. Omit any section you don't need.
+Leave out `baseline` to enforce limits without comparing builds.
+
+```json
+{
+  "baseline": "before.json",
+  "defaults": { "html": 50000, "cssGzip": 16000, "jsGzip": 20000, "media": 900000 },
+  "routes": { "/work/example/": { "media": 1500000 } }
+}
+```
+
+After the edit, run the audit again. Redirect to a different file if saving this report.
+Shell redirection truncates the destination before STTC reads it.
+
+- Limits are inclusive, nonnegative safe integers in bytes. Use `html`, `css`, `js`, `media`, `htmlGzip`, `cssGzip` or `jsGzip`.
+- Use exact built paths including the trailing slash. Defaults cover every route, including unlisted pages and `/404/`. Each override replaces only the named metrics.
+- Use a project-root baseline filename ending in `.json` with letters, digits, dots, underscores or hyphens. The audit checks the successful v1 envelope, unique routes and files, and recomputes totals from the listed sizes. It cannot verify the provenance or completeness of a hand-edited inventory.
+- Missing evidence, unknown settings, empty rules, duplicate keys, unmatched paths and exceeded limits fail the audit. Build and check ignore this file.
+
+## Read the result
+
+With `--json`, require exit zero and a [version 1 success](./cli-output.md) for `audit`.
+Each entry in `performance.routes` gives the route `path`, summed `bytes`, contributing `files` and `unknown` origins or unresolved reference types.
+A budget failure exits 1 and retains the measurements. A failed build returns diagnostics without stale measurements.
+
+With a baseline, `performance.comparison` lists `added` and `removed` paths and one entry in `deltas` per common route.
+Each metric is current minus baseline bytes. Positive numbers show increases. Changes alone do not fail the audit.
+
+## What counts
+
+Each decoded local path counts once per route, ignoring query and fragment. File paths start at the output root.
+HTML includes inline code and data URLs. External stylesheets and scripts contribute separate raw bytes and individual Bun gzip sizes.
+Media uses raw bytes and includes fonts, icons, posters and CSS URLs.
+The audit follows static HTML references, preloads, responsive candidates and CSS imports, including same-origin absolute URLs.
+Missing local files fail the audit.
+
+- `shared` means at least two routes reference the file. Each pays its full size.
+- `deferred` means every observed reference uses lazy loading, script defer or module semantics. Preloads count as eager.
+- `responsive` marks a candidate in `srcset` or `imagesrcset`. The sum includes all candidates, fallbacks and conditional CSS resources, a conservative upper bound for selection among those files.
+
+This inventory measures local files. Network transfer, cache hits, browser selection and LCP remain unknown.
+The scanner does not execute JavaScript, traverse module imports, inspect embedded documents or model every CSS escape and image function.
+External origins are listed without fetching their paths. Use browser traces for actual requests and timing.
