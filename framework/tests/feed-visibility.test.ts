@@ -825,6 +825,7 @@ test.each([
   ['<ul><li>Chrome</li>{{body}}<li>Footer</li></ul>', '{{slot}}', items, '- 12\n- 34'],
   ['<menu><li>Chrome</li>{{body}}<li>Footer</li></menu>', '{{slot}}', items, '- 12\n- 34'],
   [article, '<menu>{{slot}}</menu>', items, '- 12\n- 34'],
+  ['<li>{{body}}</li>', '{{slot}}', 'Keep<span hidden>OMIT</span>', 'Keep'],
   ['<menu>{{body}}</menu>', '{{slot}}', '<li>12<li hidden>OMIT<li>34', '- 12\n- 34'],
   ['<menu>{{body}}</menu>', '<p>{{slot}}</p>', 'Keep<span hidden>OMIT</span>', 'Keep'],
   ['<menu><li>Chrome</li>{{body}}</menu>', '{{slot}}', 'Keep<span hidden>OMIT</span>', 'Keep'],
@@ -857,7 +858,73 @@ test.each([
   )
 })
 
+test.each(['blockquote', 'dialog open', 'search', 'hgroup', 'div', 'p'])(
+  'adjacent %s blocks stay separate in slots and component output',
+  async (tag) => {
+    const block = (value: string) => `<${tag}>${value}</${tag.split(' ')[0]}>`
+    const source = `<Copy>${block('12')}${block('34')}</Copy>`
+    await withSite(
+      {
+        ...files,
+        'src/templates/post.html': article,
+        'src/components/Copy.html': '{{slot}}',
+        'src/components/Quotes.html': block('{{first}}') + block('{{second}}'),
+        'content/posts/story.md': post(source.replace('</Copy>', '<span hidden>OMIT</span></Copy>')),
+        'content/posts/plain.md': post(source, '', '2026-02-01'),
+        'content/posts/quotes.md': post(
+          '<Quotes first="Annual plan" second="Monthly plan" />\n\n<Note>OMIT</Note>',
+          '',
+          '2026-01-01',
+        ),
+      },
+      async (site) => {
+        await site.build()
+        expect(JSON.parse(await site.dist('feed.json'))).toMatchObject({
+          items: [
+            { content_text: '12\n\n34' },
+            { content_text: source + '\n' },
+            { content_text: 'Annual plan\n\nMonthly plan' },
+          ],
+        })
+        expect(await site.dist('insights/story/index.md')).toBe('12\n\n34\n')
+        expect(await site.dist('routes/insights/quotes.md')).toBe('Annual plan\n\nMonthly plan\n')
+        expect(await site.dist('llms-full.txt')).toContain('Annual plan\n\nMonthly plan')
+      },
+    )
+  },
+)
+
+const replacement = 'str.replaceAll("&#32;&#32;", "&#32;")'
+const literal = 'str.replaceAll("  ", " ")'
+const planLink = '<a aria-label="Plans" href="/">&nbsp;</a>'
+
 test.each([
+  ['<fieldset><legend>12</legend>34</fieldset>', '12\n34'],
+  ['<p hidden><legend>OMIT</legend></p>Keep', 'Keep'],
+  ['<ul><li><menu>12</menu><menu>34</menu></li></ul>', '- 12 34'],
+  ['<menu>12</menu><menu>34</menu>', '12\n\n34'],
+  ['<ol><li>12</li>34</ol><ul>56<li>78</li></ul>', '1. 12\n34\n\n56\n- 78'],
+  ['<ol start="5"><li>12</li>Between<li>34</li></ol>', '5. 12\nBetween\n6. 34'],
+  ['<menu><li>12</li>34</menu><menu><li>56</li>78</menu>', '- 12\n34\n\n- 56\n78'],
+  ['<ol><li><search>12</search><dialog open>34</dialog></li></ol>', '1. 12 34'],
+  ['<table><tr><td><blockquote>12</blockquote><hgroup>34</hgroup></td></tr></table>', '| 12 34 |\n| --- |'],
+  ['<a href="/"><dialog open>12</dialog><search>34</search></a>', '[12 34](/)'],
+  ['<pre>12<dialog open>34</dialog></pre>', '```\n12\n34\n```'],
+  ['<span>12</span><dialog>OMIT</dialog><span>34</span>', '1234'],
+  [planLink, '[ ](/)'],
+  [`12${planLink}34`, '12[ ](/)34'],
+  ['12<a href="/"><span>&nbsp;</span></a>34', '12[ ](/)34'],
+  ['12<a href="/">&nbsp;34</a>', '12[ 34](/)'],
+  ['12<strong>&nbsp;34</strong>', '12** 34**'],
+  ['<em>12&#32;</em>34', '*12 *34'],
+  [`<code>${replacement}</code>`, '`' + literal + '`'],
+  [`<pre><code>${replacement}</code></pre>`, '```\n' + literal + '\n```'],
+  ['<code>&Tab;&amp;#32;&#x20;&#32;</code>', '`\t&#32;  `'],
+  ['<code>&#32;&#32;</code>', '`  `'],
+  ['<pre><code>&#32;&#32;</code></pre>', '```\n  \n```'],
+  ['<table><tr><td>&nbsp;12&#32;&#32;34&#124;</td></tr></table>', '|  12  34\\| |\n| --- |'],
+  ['&copy<span hidden>OMIT</span>cat', '©cat'],
+  ['&#65<span hidden>OMIT</span>9;', 'A9;'],
   ['&#<span hidden>OMIT</span>169;', '&#169;'],
   ['&<span hidden>OMIT</span>copy;', '&copy;'],
   ['&#x<dialog>OMIT</dialog>A9;', '&#xA9;'],
@@ -868,13 +935,13 @@ test.each([
   ['<pre>&#<span hidden>OMIT</span>169; &amp;copy;</pre>', '```\n&#169; &copy;\n```'],
   ['<table><tr><td>&#<span hidden>OMIT</span>124;</td><td>&#124;</td></tr></table>', '| &#124; | \\| |\n| --- | --- |'],
   ['<a href="/?a=1&amp;b=2">&<span hidden>OMIT</span>copy;</a>', '[&copy;](/?a=1&b=2)'],
-])('omitting markup cannot create a character reference in %s', async (body, expected) => {
+])('converted feed and route Markdown preserve boundaries and references in %s', async (body, expected) => {
   await withSite(
     {
       ...files,
       'src/components/Copy.html': '{{slot}}',
       'src/templates/post.html': article,
-      'content/posts/story.md': post(`<Copy>${body}</Copy>`),
+      'content/posts/story.md': post(`<Copy>${body}<span hidden>OMIT</span></Copy>`),
     },
     async (site) => {
       await site.build()

@@ -6,24 +6,32 @@ const BLOCK_TAGS = new Set([
   'address',
   'article',
   'aside',
+  'blockquote',
   'details',
+  'dialog',
   'div',
+  'dl',
   'fieldset',
   'figcaption',
   'figure',
   'footer',
   'form',
   'header',
+  'hgroup',
+  'li',
   'main',
+  'menu',
   'nav',
+  'ol',
   'p',
+  'search',
   'section',
   'ul',
 ])
 /** Tags that end a word when their content is joined into one item, cell, or label. */
 const BREAK_TAGS = new Set([
   ...BLOCK_TAGS,
-  ...'blockquote br caption dd dl dt h1 h2 h3 h4 h5 h6 hr legend li ol summary table td th tr'.split(' '),
+  ...'br caption dd dt h1 h2 h3 h4 h5 h6 hr legend summary table td th tr'.split(' '),
 ])
 const VOID_TAGS = new Set([
   'area',
@@ -40,10 +48,7 @@ const VOID_TAGS = new Set([
   'track',
   'wbr',
 ])
-const ENDS_PARAGRAPH = new Set([
-  ...BLOCK_TAGS,
-  ...'blockquote dd dialog dl dt h1 h2 h3 h4 h5 h6 hgroup hr li menu ol pre search table'.split(' '),
-])
+const ENDS_PARAGRAPH = new Set([...BLOCK_TAGS, ...'dd dt h1 h2 h3 h4 h5 h6 hr pre table'.split(' ')])
 
 function omitted(name: string, attrs: string) {
   if (name === 'head' || name === 'svg' || name === 'template') return true
@@ -64,7 +69,7 @@ const RANK = new Map(
     ['em', 'i'],
     ['table'],
     ['ul', 'ol', 'menu'],
-    ['li', 'dt', 'dd'],
+    ['dt', 'dd'],
     ['summary'],
     ['h1', 'h2', 'h3', 'h4', 'h5', 'h6'],
   ].flatMap((names, rank) => names.map((name) => [name, rank] as const)),
@@ -284,11 +289,18 @@ function line(value: string) {
   return text(restore(value).replace(/[\t\r\n]+/g, ' '))
 }
 
-/** Decode each leaf before joining it to its neighbors. A reference cannot cross an HTML tag. */
+/** Keep encoded spaces through formatting. Quote literal ampersands and terminate references
+ * within each leaf so joining text across omitted tags cannot create or extend a reference. */
 function renderedText(element: Element, value: string) {
-  const decoded = decodeEntities(value)
+  let out = ''
+  let from = 0
+  const decoded = decodeEntities(value, (start, end) => {
+    out += value.slice(from, start).replaceAll('&', '&amp;') + value.slice(start, end)
+    if (value[end - 1] !== ';') out += ';'
+    from = end
+  })
   if (element.copy && !element.copy.visible && decoded.trim()) element.copy.visible = true
-  return decoded
+  return out + value.slice(from).replaceAll('&', '&amp;')
 }
 
 /** Collect a formatted subtree once, where ownership changes from template to post. */
@@ -300,13 +312,14 @@ function formatted(parent: Element, child: Element, value: string) {
 function preText(element: Element): string {
   if (element.name === 'br') return '\n'
   const inner = renderAll(element, null)
-  return BLOCK_TAGS.has(element.name) ? `\n${inner}\n` : inner
+  return BREAK_TAGS.has(element.name) ? `\n${inner}\n` : inner
 }
 
 function pre(element: Element) {
   const body = preText(element)
     .replace(/^(?:[ \t\r]*\n)+/, '')
     .trimEnd()
+  if (element.copy && body) element.copy.visible = true
   return `\n\`\`\`${keep(`\n${body}\n`)}\`\`\`\n`
 }
 
@@ -355,22 +368,34 @@ function tableRows(rows: string[][]) {
     .join('\n')}\n`
 }
 
-/** Escapes each pipe that has no backslash of its own, encoded ones included. */
+/** Escape encoded pipes too, then protect literal ampersands from the document's final decode. */
 function tableCell(value: string) {
-  return line(value).replace(/(?<!\\)((?:\\\\)*)\|/g, '$1\\|')
+  return decodeEntities(line(value))
+    .replace(/(?<!\\)((?:\\\\)*)\|/g, '$1\\|')
+    .replaceAll('&', '&amp;')
 }
 
 function list(element: Element, rank: number, nested: boolean) {
+  // Keep loose content beside items without counting it toward ordered list numbers.
+  const children = element.children.filter((child) => typeof child !== 'string' || child.trim())
+  const direct = children.some((child) => typeof child !== 'string' && child.name === 'li')
+  if (!direct && (element.name === 'menu' || children.some((child) => typeof child === 'string' || !child.name)))
+    return `\n${renderAll(element, FLOW, nested)}\n`
+  const entries = direct ? children : find(element, ['li'])
   const start = readAttr(element.attrs, 'start') ?? ''
-  const first = /^\d+$/.test(start) ? Number(start) : 1
-  const items = find(element, ['li']).map((item, index, siblings) => {
-    const marker = element.name === 'ol' ? `${first + index}. ` : '- '
+  let number = /^\d+$/.test(start) ? Number(start) : 1
+  const items = entries.map((item, index) => {
+    if (typeof item === 'string') return renderedText(element, item)
+    if (item.name !== 'li') return formatted(element, item, render(item, FLOW, nested) + '\n').trimEnd()
+    const marker = element.name === 'ol' ? `${number++}. ` : '- '
     // Every line of a nested list starts with a kept space; it lines up with this item's text.
     const body = text(renderAll(item, rank + 1, true))
     const line = marker + (body.includes('\n\0') ? body.replace(/\s*\n\0/g, `\n${'\0'.repeat(marker.length)}`) : body)
     if (item.copy && item.copy !== element.copy) {
       // A single item needs no template marker. Keep the actual numbering between sibling items.
-      const multiple = siblings[index - 1]?.copy === item.copy || siblings[index + 1]?.copy === item.copy
+      const neighbor = (other: Element | string | undefined) =>
+        typeof other !== 'string' && other?.name === 'li' && other.copy === item.copy
+      const multiple = neighbor(entries[index - 1]) || neighbor(entries[index + 1])
       item.copy.output += (multiple ? line : body) + '\n'
     }
     return line
@@ -385,38 +410,38 @@ function render(element: Element, limit: number, inList: boolean): string {
   const rank = element.closed ? (RANK.get(name) ?? FLOW) : FLOW
   if (rank < limit) {
     if (name === 'table') return table(element, rank)
-    if (name === 'menu') {
-      // Keep nested menus inline and preserve visible content outside list items.
-      if (inList || !element.children.some((child) => typeof child !== 'string' && child.name === 'li'))
-        return renderAll(element, limit, inList)
-      if (element.children.some((child) => (typeof child === 'string' ? child.trim() : child.name !== 'li')))
-        return renderAll(element, rank + 1)
-      return list(element, rank, false)
-    }
-    if (name === 'ul' || name === 'ol') return list(element, rank, inList)
+    if (name === 'menu' && inList) return ` ${renderAll(element, limit, inList)} `
+    if (name === 'ul' || name === 'ol' || name === 'menu') return list(element, rank, inList)
     if (name === 'img') {
       const src = readAttr(attrs, 'src')
       return src ? renderedText(element, element.postAlt ?? `![${readAttr(attrs, 'alt') ?? ''}](${src})`) : ''
     }
     const inner = renderAll(element, rank)
-    if (name === 'code') return `\`${text(inner)}\``
+    if (name === 'code') {
+      const code = text(inner)
+      if (element.copy && code) element.copy.visible = true
+      return `\`${code}\``
+    }
     if (name === 'a') {
       const label = text(inner)
       const url = readAttr(attrs, 'href')
-      return label && url ? `[${label}](${decodeEntities(url)})` : label
+      if (!label || !url) return label
+      // An encoded blank label still emits a link destination.
+      if (element.copy) element.copy.visible = true
+      return `[${label}](${url})`
     }
     if (name === 'strong' || name === 'b') return `**${text(inner)}**`
     if (name === 'em' || name === 'i') return `*${text(inner)}*`
     if (name === 'dt') return `\n**${text(inner)}**\n`
     if (name === 'dd') return `${text(inner)}\n`
     if (name === 'summary') return `\n### ${line(inner)}\n`
-    if (name !== 'li') return `\n${'#'.repeat(Number(name.slice(1)))} ${line(inner)}\n`
+    return `\n${'#'.repeat(Number(name.slice(1)))} ${line(inner)}\n`
   }
   const inner = renderAll(element, limit, inList)
   if (limit < FLOW) return BREAK_TAGS.has(name) ? ` ${inner} ` : inner
   if (name === 'br') return '\n'
   if (name === 'hr') return renderedText(element, '\n---\n')
-  if (!BLOCK_TAGS.has(name)) return inner
+  if (!(element.closed ? BREAK_TAGS : BLOCK_TAGS).has(name)) return inner
   return `\n${inner}${element.closed ? '\n' : ''}`
 }
 
@@ -450,7 +475,7 @@ export function htmlToMarkdown(html: string) {
 
 function markdown(output: string) {
   return restore(
-    output
+    decodeEntities(output)
       .replace(/\u00a0/g, ' ')
       .replace(/\r/g, '')
       .replace(/[ \t]+\n/g, '\n')
