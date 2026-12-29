@@ -65,7 +65,8 @@ in the same directory. Apply can also update `node_modules/.cache/sttc/`. Previe
 creates fresh output and a private image cache under `.sttc-preview-*/` after acquiring the
 build lock. It skips publication. Apply checks the previous `dist/` directory identity before publishing.
 
-Both modes check the stage and image cache before and after collection loaders run, including
+Both modes check the stage, image cache, component catalog and previous output tree
+before and after collection loaders run, including
 on each image pass and during `--launch` validation. Even if a loader throws, a changed entry
 blocks publication and leaves the affected trees for inspection.
 Loaders run trusted project code and can have their own side effects.

@@ -337,8 +337,10 @@ async function launchSite(source: string, valid = true) {
 
 test('packed launch validates unchanged loaders in preview, apply and ordinary check', async () => {
   const { cwd, page, home, published } = await launchSite('export default ()=>({})')
+  await Bun.write(join(cwd, catalog), 'stale')
   expect(report(cwd, 0, 'check', '--fix', '--launch', '--dry-run')).toMatchObject({ dryRun: true, fixes: [] })
   expect(await readFile(published, 'utf8')).toBe('published')
+  expect(await readFile(join(cwd, catalog), 'utf8')).toStartWith('# Component catalog')
   await Bun.write(page, home.replace('id="hero"', "id='hero'"))
   expect(report(cwd, 0, 'check', '--fix', '--launch')).toMatchObject({ dryRun: false, fixes: [{ file }, { file }] })
   expect(await readFile(page, 'utf8')).toBe(home)
@@ -351,7 +353,33 @@ for (const dryRun of [true, false]) {
   const mode = dryRun ? 'preview' : 'apply'
   const args = ['check', '--fix', ...(dryRun ? ['--dry-run'] : [])]
 
-  for (const target of ['output', 'cache', 'assets']) {
+  for (const dest of [catalog, 'dist/assets/held.html']) {
+    test(`packed ${mode} preserves a page moved into ${dest} by a loader`, async () => {
+      const { cwd, page } = await starter()
+      const home = await readFile(page, 'utf8')
+      if (!dryRun) await Bun.write(page, home.replace('id="hero"', "id='hero'"))
+      await Bun.write(join(cwd, 'dist/assets/old'), 'published')
+      await loader(
+        cwd,
+        `import {renameSync} from 'fs'
+        export default ()=>{renameSync('${file}','${dest}');return {}}`,
+      )
+      const result = run(cwd, ...args, '--json')
+      expect(await readFile(join(cwd, dest), 'utf8')).toBe(home)
+      expect(await readFile(join(cwd, 'dist/assets/old'), 'utf8')).toBe('published')
+      expect(result.code).toBe(1)
+      const value: unknown = JSON.parse(result.stdout)
+      expectSafeRefusal(value)
+      expect(value).toMatchObject({ dryRun, fixes: dryRun ? [] : [{ file }, { file }] })
+      expect(await readdir(join(cwd, '.snz'))).not.toContain('build.lock')
+      await rename(join(cwd, dest), page)
+      await loader(cwd, 'export default ()=>({})')
+      expect(report(cwd, 0, ...args)).toMatchObject({ fixes: [] })
+      expect(await readFile(page, 'utf8')).toBe(home)
+    })
+  }
+
+  for (const target of ['output', 'cache', 'assets', 'catalog', 'publication']) {
     test(`packed ${mode} refuses changes to ${target} during launch validation`, async () => {
       // Keep the placeholder OG for the failure case so cleanup also runs on a failed launch report.
       const { cwd, page, home, published } = await launchSite(
@@ -359,27 +387,33 @@ for (const dryRun of [true, false]) {
         export default ()=>{
           ${stagePaths(dryRun)}
           if (!fs.existsSync(output+'/index.html')) return {}
-          const dest = {output:output+'/unexpected.html', cache:cache+'/og.json', assets:output+'/assets'}.${target}
+          const dest = {
+            output:output+'/unexpected.html', cache:cache+'/og.json', assets:output+'/assets',
+            catalog:'.snz/components-catalog.md', publication:'dist/assets'
+          }.${target}
           fs.writeFileSync('late',dest)
-          if ('${target}'==='assets') {
+          if ('${target}'==='assets' || '${target}'==='publication') {
             fs.renameSync(dest,'original')
             fs.renameSync('replacement',dest)
-            throw new Error('PRIVATE')
+            if ('${target}'==='assets') throw new Error('PRIVATE')
+            return {}
           }
-          if ('${target}'==='cache') fs.unlinkSync(dest)
+          if ('${target}'!=='output') fs.unlinkSync(dest)
           fs.linkSync('${file}',dest)
           return {}
         }`,
         target !== 'assets',
       )
       if (!dryRun) await Bun.write(page, home.replace('id="hero"', "id='hero'"))
-      if (target === 'assets') await Bun.write(join(cwd, 'replacement/keep'), 'sentinel')
+      const directory = target === 'assets' || target === 'publication'
+      if (directory) await Bun.write(join(cwd, 'replacement/keep'), 'sentinel')
+      if (target === 'publication') await Bun.write(join(cwd, 'dist/assets/old'), 'old')
       const result = report(cwd, 1, ...args, '--launch')
       const dest = join(cwd, await readFile(join(cwd, 'late'), 'utf8'))
       expect(await readFile(page, 'utf8')).toBe(home)
       expect(await readFile(published, 'utf8')).toBe('published')
       expect(await readdir(join(cwd, '.snz'))).not.toContain('build.lock')
-      if (target === 'assets') expect(await readFile(join(dest, 'keep'), 'utf8')).toBe('sentinel')
+      if (directory) expect(await readFile(join(dest, 'keep'), 'utf8')).toBe('sentinel')
       else expect((await lstat(dest)).ino).toBe((await stat(page)).ino)
       expectSafeRefusal(result)
       expect(result).toMatchObject({ dryRun, fixes: dryRun ? [] : [{ file }, { file }] })
@@ -500,6 +534,27 @@ for (const dryRun of [true, false]) {
     })
   }
 }
+
+test('packed apply leaves an unrelated backup directory intact on first publication', async () => {
+  const { cwd } = await starter()
+  await loader(
+    cwd,
+    `import * as fs from 'fs'
+    export default ()=>{
+      const now = Date.now()
+      Date.now = ()=>now
+      const dir = 'dist.__prev-'+process.pid+'-'+now
+      fs.mkdirSync(dir)
+      fs.renameSync('keep',dir+'/keep')
+      fs.writeFileSync('moved',dir)
+      return {}
+    }`,
+  )
+  await Bun.write(join(cwd, 'keep'), 'sentinel')
+  expect(report(cwd, 0, 'check', '--fix')).toMatchObject({ fixes: [] })
+  const dir = await readFile(join(cwd, 'moved'), 'utf8')
+  expect(await readFile(join(cwd, dir, 'keep'), 'utf8')).toBe('sentinel')
+})
 
 test('packed repair refuses to publish over a directory replaced by a loader', async () => {
   const { cwd } = await starter()

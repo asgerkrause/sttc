@@ -438,14 +438,15 @@ function repairStage(context: BuildContext, dryRun: boolean) {
   mkdirSync(output)
   mkdirSync(cache, { recursive: true })
   const parents = root ? [root] : [modules, join(modules, '.cache')]
-  const roots = new Map([...parents, output, cache].map((path) => [path, directoryId(path)]))
+  const state = join(context.rootDir, '.snz')
+  const roots = new Map([...parents, output, cache, state].map((path) => [path, directoryId(path)]))
   // Publication moves the previous dist aside and deletes it on success.
   function publishedId() {
     if (!dryRun && lstatSync(context.distDir, { throwIfNoEntry: false })) return directoryId(context.distDir)
   }
   const published = publishedId()
   function changed(): never {
-    throw new UnsafeBuildPath('Repair output or image cache changed during the build.')
+    throw new UnsafeBuildPath('Repair paths changed during the build.')
   }
   function checkRoots() {
     for (const [path, id] of roots) if (directoryId(path) !== id) changed()
@@ -461,21 +462,23 @@ function repairStage(context: BuildContext, dryRun: boolean) {
   function scan(expected?: Map<string, string>) {
     checkRoots()
     const entries = expected ?? new Map<string, string>()
-    function visit(dir: string) {
-      for (const name of readdirSync(dir)) {
-        const path = join(dir, name)
-        const stat = lstatSync(path, { bigint: true })
-        if (!stat.isDirectory() && (!stat.isFile() || stat.nlink !== 1n)) changed()
-        const id = [stat.dev, stat.ino, stat.ctimeNs].join(':')
-        if (expected) {
-          if (expected.get(path) !== id) changed()
-          expected.delete(path)
-        } else entries.set(path, id)
-        if (stat.isDirectory()) visit(path)
+    function visit(path: string, optional = false) {
+      const stat = lstatSync(path, { bigint: true, throwIfNoEntry: false })
+      if (!stat && optional) return
+      if (!stat || (!stat.isDirectory() && (!stat.isFile() || stat.nlink !== 1n))) changed()
+      const id = [stat.dev, stat.ino, stat.ctimeNs].join(':')
+      if (expected) {
+        if (expected.get(path) !== id) changed()
+        expected.delete(path)
+      } else entries.set(path, id)
+      if (stat.isDirectory()) {
+        for (const name of readdirSync(path)) visit(join(path, name))
       }
     }
     visit(output)
     visit(cache)
+    visit(join(state, 'components-catalog.md'), true)
+    visit(context.distDir, true)
     if (expected?.size) changed()
     return entries
   }
@@ -532,7 +535,7 @@ async function publishStagedDist(context: BuildContext, stageDir: string) {
   if (backedUp) await rename(context.distDir, backupDir)
   try {
     await rename(stageDir, context.distDir)
-    return backupDir
+    return backedUp ? backupDir : null
   } catch (err) {
     if (backedUp) await rename(backupDir, context.distDir)
     throw err
@@ -677,7 +680,10 @@ async function checkedBuild(
     if (!preview) {
       stage?.checkPublication()
       if (changed) publishText(context.distDir, stageDir, changed.files)
-      else backupDir = await publishStagedDist(context, stageDir)
+      else {
+        backupDir = await publishStagedDist(context, stageDir)
+        stage = undefined // The stage has moved, even on first publication without a backup.
+      }
     }
     if (snapshot && process.send) {
       try {
@@ -704,7 +710,7 @@ async function checkedBuild(
     throw err
   } finally {
     try {
-      if (!backupDir) stage?.cleanup()
+      stage?.cleanup()
       if (normalStage)
         await rm(normalStage, { recursive: true, force: true }).catch((error: unknown) => {
           if (current) throw error
