@@ -25,8 +25,8 @@ export type MarkdownOptions = {
   /** Gets the source of each code span and fence, and returns what to print. */
   code?: (text: string) => string
   markLinks?: boolean
-  /** Source lines [start, end) for complete top-level Markdown, undefined for mixed blocks. */
-  onBlock?: (html: string, lines?: { start: number; end: number }) => void
+  /** Source lines [start, end) and whether the whole block is ordinary Markdown. */
+  onBlock?: (html: string, lines: { start: number; end: number }, ordinary: boolean) => void
 }
 
 /** One newline style and no byte order mark, so every later pattern can expect `\n`. */
@@ -120,10 +120,8 @@ function unsafeTag(name: string) {
 
 /** Generated prose must stay text when the reader would accept or reject a native tag. */
 export function escapeNativeExamples(text: string) {
-  return text.replace(
-    /(?<!\\)(\\*)<\/?([a-z][a-z0-9]*)(?=[\s/>])(?:\s*\/?>)?/gi,
-    (tag, slashes: string, name: string) =>
-      unsafeTag(name) || SAFE_HTML_RE.test(tag.slice(slashes.length)) ? slashes + '\\' + tag : tag,
+  return text.replace(/<\/?([a-z][a-z0-9]*)(?=[\s/>])(?:\s*\/?>)?/gi, (tag, name: string) =>
+    unsafeTag(name) || SAFE_HTML_RE.test(tag) ? '\\' + tag : tag,
   )
 }
 
@@ -547,12 +545,12 @@ function interruptsParagraph(lines: string[], i: number, open: string[]) {
   return componentLength(line, [], (token) => token.kind !== 'open') >= line.trimEnd().length
 }
 
-type BlockOptions = MarkdownOptions & { scan?: { components: Map<number, string>; continued: Set<number> } }
+type BlockOptions = MarkdownOptions & { scan?: { markup: Set<number>; continued: Set<number> } }
 
 /** Inspect block boundaries without rendering inline content or passing markup through.
  * The line numbers include enclosing quotes and lists and start at zero. */
 export function scanBlocks(source: string) {
-  const scan = { components: new Map<number, string>(), continued: new Set<number>() }
+  const scan = { markup: new Set<number>(), continued: new Set<number>() }
   tokenize(normalizeSource(source).split('\n'), { line: 0, scan })
   return scan
 }
@@ -638,17 +636,13 @@ function tokenize(source: string[], opts: BlockOptions, inItem = false, inList =
   const nested: BlockOptions = opts.onBlock
     ? {
         ...opts,
-        onBlock(_, lines) {
-          if (!lines) reusable = false
+        onBlock(_, _lines, ordinary) {
+          if (!ordinary) reusable = false
         },
       }
     : opts
   const add = (content: string, paragraph = false, ordinary = true) => {
-    if (opts.onBlock)
-      opts.onBlock(
-        content,
-        ordinary && reusable && !/<[A-Z]/.test(content) ? { start, end: Math.max(i, start + 1) } : undefined,
-      )
+    opts.onBlock?.(content, { start, end: Math.max(i, start + 1) }, ordinary && reusable && !/<[A-Z]/.test(content))
     blocks.push({ content, paragraph, spaced: spaced && blocks.length > 0 })
     spaced = false
   }
@@ -748,7 +742,8 @@ function tokenize(source: string[], opts: BlockOptions, inItem = false, inList =
       // `- <Your name>`, is text.
       const strict = inList || indent > 0
       if (!strict && SAFE_HTML_RE.test(html.trim())) {
-        add(html, false, false)
+        if (opts.scan) opts.scan.markup.add(at.line)
+        else add(html, false, false)
         i = end
         continue
       }
@@ -767,8 +762,9 @@ function tokenize(source: string[], opts: BlockOptions, inItem = false, inList =
       if (length) {
         const rest = html.slice(length)
         const block = rest.trim() ? html.slice(0, length) : html
-        if (opts.scan) opts.scan.components.set(at.line, block)
-        else {
+        if (opts.scan) {
+          if (!block.startsWith('</')) opts.scan.markup.add(at.line)
+        } else {
           assertSafePassthrough(block, at)
           add(block, false, false)
         }

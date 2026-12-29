@@ -309,16 +309,25 @@ function line(value: string) {
 
 /** Keep encoded spaces through formatting. Quote literal ampersands and terminate references
  * within each leaf so joining text across omitted tags cannot create or extend a reference. */
-function renderedText(element: Element, value: string) {
+function renderedText(element: Element, value: string, prose = true) {
+  // Quote literal inline punctuation before adding Markdown delimiters around it.
+  const literal = prose && element.copy && !element.copy.plain
+  const raw = (part: string) => (literal ? escapeProse(part) : part).replaceAll('&', '&amp;')
   let out = ''
   let from = 0
-  const decoded = decodeEntities(value, (start, end) => {
-    out += value.slice(from, start).replaceAll('&', '&amp;') + value.slice(start, end)
-    if (value[end - 1] !== ';') out += ';'
+  const decoded = decodeEntities(value, (start, end, character) => {
+    out += raw(value.slice(from, start))
+    const quoted = literal ? escapeProse(character) : character
+    if (quoted !== character) out += quoted
+    else out += value.slice(start, end) + (value[end - 1] === ';' ? '' : ';')
     from = end
   })
   if (element.copy && !element.copy.visible && decoded.trim()) element.copy.visible = true
-  return out + value.slice(from).replaceAll('&', '&amp;')
+  return out + raw(value.slice(from))
+}
+
+function escapeProse(value: string) {
+  return value.replace(/[\\`[\]*_]/g, '\\$&')
 }
 
 /** Read encoded indentation and ticks without letting the final decode interpret literal references. */
@@ -459,7 +468,11 @@ function render(element: Element, limit: number, inList: boolean): string {
     if (name === 'ul' || name === 'ol' || name === 'menu') return list(element, rank, inList)
     if (name === 'img') {
       const src = readAttr(attrs, 'src')
-      return src ? renderedText(element, element.postAlt ?? `![${readAttr(attrs, 'alt') ?? ''}](${src})`) : ''
+      if (!src) return ''
+      const alt = renderedText(element, element.postAlt ?? readAttr(attrs, 'alt') ?? '')
+      if (element.postAlt !== undefined) return alt
+      if (element.copy) element.copy.visible = true
+      return `![${alt}](${renderedText(element, src, false)})`
     }
     const inner = renderAll(element, rank)
     if (name === 'code') {
@@ -500,7 +513,7 @@ function render(element: Element, limit: number, inList: boolean): string {
 function renderAll(element: Element, limit: number | null, inList = false) {
   let out = ''
   for (const child of element.children) {
-    if (typeof child === 'string') out += renderedText(element, child)
+    if (typeof child === 'string') out += renderedText(element, child, limit !== null && limit !== RANK.get('code'))
     else {
       const value = limit === null ? preText(child, element) : render(child, limit, inList)
       const { copy, original } = child
@@ -535,7 +548,7 @@ function markup(html: string) {
 /** Recheck the complete feed as Markdown. An omission can leave a tag alone on a
  * line, pair it with a later closer, or move part of an inline span outside a quote. */
 function literalExamples(content: string) {
-  if (!/<[A-Z]/.test(content) && !content.includes(CODE_SPAN)) return content
+  if (!content.includes('<') && !content.includes(CODE_SPAN)) return content
   const parts = content.split(CODE_SPAN)
   let text = parts.map((part, i) => (i % 2 ? codeSpan(part) : part)).join('')
   let scan = scanBlocks(text)
@@ -557,10 +570,9 @@ function literalExamples(content: string) {
     }
   }
   // Escaping an outer call can reveal another block in its body.
-  while (scan.components.size) {
+  while (scan.markup.size) {
     const lines = text.split('\n')
-    for (const [index, block] of scan.components)
-      if (/^<[A-Z]/.test(block)) lines[index] = lines[index].replace('<', '\\<')
+    for (const index of scan.markup) lines[index] = lines[index].replace('<', '\\<')
     const next = lines.join('\n')
     if (next === text) break
     text = next
@@ -570,13 +582,10 @@ function literalExamples(content: string) {
 }
 
 /** Keep the author's separators only across uninterrupted runs of visible Markdown. */
-function postMarkdown(copy: PostCopy, source: string) {
-  const tail = generated(copy.output)
-  if (!copy.chunks.length) return tail
-  const lines = normalizeSource(source).split('\n')
+function joinBlocks(chunks: PostCopy['chunks'], lines: string[], tail = '') {
   let out = ''
   let end: number | undefined
-  for (const chunk of copy.chunks) {
+  for (const chunk of chunks) {
     const gap =
       end !== undefined && typeof chunk !== 'string' && chunk.start >= end ? lines.slice(end, chunk.start) : undefined
     if (out) out += gap && gap.every((line) => !line.trim()) ? '\n' + gap.map((line) => line + '\n').join('') : '\n\n'
@@ -586,6 +595,33 @@ function postMarkdown(copy: PostCopy, source: string) {
   return tail ? out + '\n\n' + tail : out
 }
 
+/** A template attribute prints the post HTML as text. Keep that spelling for plain
+ * paragraphs. Restore formatting only from complete blocks or exact passthroughs.
+ * A partial block can have unprinted source, such as a surplus table cell. */
+function escapedMarkdown(printed: string, original: PostBody['original'], source: string, rendered: boolean) {
+  if (!printed || printed !== markdown(original.map((block) => block.html).join('\n'))) return
+  const lines = normalizeSource(source).split('\n')
+  const chunks: PostCopy['chunks'] = []
+  let restoreSource = false
+  for (const block of original) {
+    const raw = lines.slice(block.start, block.end).join('\n')
+    const displayed = decodeEntities(block.html)
+    if (block.ordinary) {
+      // A preview alone displays the HTML itself. Keep that text unless its
+      // punctuation would be read as inline Markdown in the feed.
+      restoreSource ||= displayed !== `<p>${raw}</p>` && (rendered || escapeProse(displayed) !== displayed)
+      chunks.push(block)
+    } else if (raw === block.html) {
+      restoreSource ||= markup(displayed) !== markup(raw)
+      chunks.push(block)
+    } else {
+      restoreSource = true
+      chunks.push(escapeNativeExamples(escapeProse(markdown(block.html))))
+    }
+  }
+  return restoreSource ? joinBlocks(chunks, lines) : printed
+}
+
 /** Parse and render together with the template once. Only a copy that emits content can win. */
 export function feedMarkdown({ original, html, copies }: PostBody, source: string) {
   if (!copies.length) return ''
@@ -593,14 +629,17 @@ export function feedMarkdown({ original, html, copies }: PostBody, source: strin
   renderAll(parse(html, bodies), FLOW)
   for (const copy of bodies) {
     if (!copy.visible) continue
-    // A component attribute decodes references before printing the body as text.
-    // Reuse the source only for a complete copy whose decoding would change its markup.
     if (copy.plain && !copy.chunks.length) {
-      const printed = markdown(copy.output)
-      if (printed && printed === markdown(original))
-        return markup(printed) === markup(original) ? printed : source.trimEnd()
+      const printed = escapedMarkdown(
+        markdown(copy.output),
+        original,
+        source,
+        bodies.some((body) => !body.plain && body.visible),
+      )
+      if (printed) return printed
     }
-    const content = postMarkdown(copy, source)
+    const tail = generated(copy.output)
+    const content = copy.chunks.length ? joinBlocks(copy.chunks, normalizeSource(source).split('\n'), tail) : tail
     if (content) return copy.convert ? literalExamples(content) : source
   }
   return ''

@@ -86,7 +86,9 @@ If the template supplies a table or list, the feed keeps the post's cells, rows 
 
 When a component drops slot text, a conditional or empty loop skips an attribute placeholder, or discovery excludes part of the body, the feed keeps complete Markdown blocks that still match the visible post at their original boundaries. A quote, link title, escaped example or fenced code block beside a hidden component keeps its source formatting and normalized image paths. Adjacent unchanged blocks keep their original spacing.
 
-STTC converts generated, transformed or partly hidden blocks from the visible output. Formatting can change in these blocks. A loop's item and index names refer to that loop alone, even if they print the same text as the post. Visible table captions precede their rows in both the feed conversion and route Markdown. Hidden HTML is still public in the page source. Never put secrets there.
+STTC converts generated, transformed or partly hidden blocks from the visible output. Formatting can change in these blocks. The feed escapes literal punctuation separately from the links and code spans it generates. When a template prints the body as text, the feed can keep a complete code example in its original Markdown. A table with discarded cells contributes only its displayed portion. The feed describes what the template showed. Rebuilding it as a new post can apply the template a second time and produce different HTML.
+
+A loop's item and index names refer to that loop alone, even if they print the same text as the post. Visible table captions precede their rows in both the feed conversion and route Markdown. Hidden HTML is still public in the page source. Never put secrets there.
 
 Both Markdown copies and `llms-full.txt` omit elements with `hidden` and dialogs without `open`, including their descendants. Use `hidden` for a booking confirmation that appears only after submission. Closed `<details>` answers and `hidden="until-found"` text stay searchable. STTC keeps text marked only with `inert` or `aria-hidden` because readers may still see it. The build does not evaluate CSS or run page scripts.
 

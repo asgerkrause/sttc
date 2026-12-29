@@ -224,7 +224,7 @@ export type PostBlock = { start: number; end: number; html: string }
 
 /** Each copy of {{body}} that survived template and slot expansion, in the unmarked page body. */
 export type PostBody = {
-  original: string
+  original: (PostBlock & { ordinary: boolean })[]
   html: string
   boundary: string
   blocks: PostBlock[]
@@ -287,9 +287,9 @@ function postContent(parts: string[], attribute: boolean, blocks?: PostBlock[], 
       edge = edge === 'start' ? 'end' : 'start'
     }
   }
-  const decoded = decodeEntities(html, (start, end, length) => {
-    moveBefore(end, start, attribute ? start + length : end)
-    if (attribute) removed += end - start - length
+  const decoded = decodeEntities(html, (start, end, value) => {
+    moveBefore(end, start, attribute ? start + value.length : end)
+    if (attribute) removed += end - start - value.length
   })
   moveBefore(Infinity)
   return { html: attribute ? decoded : html, copies: copies.filter((copy) => copy.start < copy.end) }

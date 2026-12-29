@@ -1137,8 +1137,52 @@ test('mixed posts preserve complete Markdown blocks and separators with normaliz
 })
 
 const mixedSource = publicQuote + '\n\n' + secret
+test('feed interpretation keeps the displayed HTML of a standalone escaped preview', async () => {
+  await withSite(
+    {
+      ...examples,
+      'src/templates/post.html': '<Frame text="{{body}}" />',
+      'content/posts/story.md': post(mixedSource),
+    },
+    async (site) => {
+      await site.build()
+      expect(JSON.parse(await site.dist('feed.json')).items[0].content_text).toBe(render(mixedSource))
+    },
+  )
+})
+
 const literalNote = '&lt;Note&gt;Example&lt;/Note&gt;'
 const quotedNote = '\\<Note>Example</Note>'
+
+test.each([
+  ['> Use \\` before `<input>`\n> ' + secret, 'Use ` before <code>&lt;input&gt;</code>'],
+  ['- C:\\\\`foo()`\n- ' + secret, 'C:\\<code>foo()</code>'],
+  ['<Copy>&grave; and &bsol;<code>&lt;button&gt;</code></Copy>\n\n' + secret, '` and \\<code>&lt;button&gt;</code>'],
+  ['<Copy>handlers[0](event) <code>a\\b</code></Copy>\n\n' + secret, 'handlers[0](event) <code>a\\b</code>'],
+  ['> A \\*literal\\*\n> ' + secret, '<p>A *literal*</p>'],
+  [
+    '<Copy>[sample](/) and *word* beside <a href="/">Go</a>.</Copy>\n\n' + secret,
+    '[sample](/) and *word* beside <a href="/">Go</a>.',
+  ],
+  ['<kbd>\n' + secret, '<p>&lt;kbd&gt;</p>'],
+  ['<span>\n' + secret + '\n\nNext.', '<p>&lt;span&gt;</p>\n<p>Next.</p>'],
+  ['Earlier.\n\n</mark>\n' + secret, '<p>Earlier.</p>\n<p>&lt;/mark&gt;</p>'],
+  ['\\<cite>\n' + secret, '<p>&lt;cite&gt;</p>'],
+])('feed interpretation preserves literal prose in %s', async (input, expected) => {
+  const story = 'content/posts/story.md'
+  await withSite(
+    { ...files, 'src/components/Copy.html': '{{slot}}', 'src/templates/post.html': article, [story]: post(input) },
+    async (site) => {
+      await site.build()
+      const feed = JSON.parse(await site.dist('feed.json')).items[0].content_text
+      expect(feed).not.toContain('OMIT')
+      expect(render(feed)).toContain(expected)
+      await site.write({ [story]: post(feed) })
+      await site.build()
+      expect(await site.dist('insights/story/index.html')).toContain(`<article>${render(feed)}</article>`)
+    },
+  )
+})
 
 test.each([
   ['<Your name>\n' + secret, '\\<Your name>'],
@@ -1163,14 +1207,22 @@ test.each([
 })
 
 for (const layout of ['<Frame text="{{body}}" />', '<Image src="pic" alt="{{body}}" />']) {
-  test.each([
-    [literalNote, literalNote],
-    ['&lt;Missing /&gt;', '&lt;Missing /&gt;'],
-    ['<Note>First&lt;/Note&gt;Example</Note>Last', '<div hidden>First&lt;/Note&gt;Example</div>Last'],
-    ['&lt;span hidden&gt;Example&lt;/span&gt;', '&lt;span hidden&gt;Example&lt;/span&gt;'],
-    ['&#60;dialog&#62;Example&#60;/dialog&#62;', '&#60;dialog&#62;Example&#60;/dialog&#62;'],
-    ['&lt;input type=&quot;text&quot;&gt;', '&lt;input type=&quot;text&quot;&gt;'],
-  ])(`feed readback through ${layout} keeps %s in the same article`, async (input, expected) => {
+  test.each(
+    [
+      [literalNote, literalNote],
+      ['&lt;Missing /&gt;', '&lt;Missing /&gt;'],
+      ['<Note>First&lt;/Note&gt;Example</Note>Last', '<div hidden>First&lt;/Note&gt;Example</div>Last'],
+      ['&lt;span hidden&gt;Example&lt;/span&gt;', '&lt;span hidden&gt;Example&lt;/span&gt;'],
+      ['&#60;dialog&#62;Example&#60;/dialog&#62;', '&#60;dialog&#62;Example&#60;/dialog&#62;'],
+      ['&lt;input type=&quot;text&quot;&gt;', '&lt;input type=&quot;text&quot;&gt;'],
+    ]
+      .map(([input, expected]) => [`<Copy>${input}</Copy>`, expected])
+      .concat(
+        ['`handlers[0](event)`', '`foo()`', '```\nitems[0](arg)\n```', '> __Visible__', '- First\n- Second'].map(
+          (example) => ['<Copy>Foo</Copy>\n\n' + example, 'Foo\n' + render(example)],
+        ),
+      ),
+  )(`feed interpretation through ${layout} keeps %s in the same article`, async (input, expected) => {
     const story = 'content/posts/story.md'
     await withSite(
       {
@@ -1180,13 +1232,14 @@ for (const layout of ['<Frame text="{{body}}" />', '<Image src="pic" alt="{{body
         'src/components/Image.html': await Bun.file('templates/default/src/components/Image.html').text(),
         'src/images/pic.png': picture,
         'src/templates/post.html': layout + article,
-        [story]: post(`<Copy>${input}</Copy>`),
+        [story]: post(input),
       },
       async (site) => {
         await site.build()
         const original = `<article>${expected}</article>`
         expect(await site.dist('insights/story/index.html')).toContain(original)
         const feed = JSON.parse(await site.dist('feed.json')).items[0].content_text
+        expect(feed).toBe(input)
         await site.write({ [story]: post(feed) })
         await site.build()
         expect(await site.dist('insights/story/index.html')).toContain(original)
@@ -1387,6 +1440,41 @@ test.each([
 
 const discardedCells = '| A | B |\n| --- | --- |\n| 1 | 2 | OMIT |'
 const visibleCells = '| A | B |\n| --- | --- |\n| 1 | 2 |'
+
+test.each(['', article])(
+  'feed interpretation excludes discarded cells after an escaped preview and %s',
+  async (after) => {
+    const story = 'content/posts/story.md'
+    const example = '<Copy>&lt;Missing /&gt;</Copy>'
+    const code = '`handlers[0](event)`'
+    const layout = '<Frame text="{{body}}" />' + after
+    await withSite(
+      {
+        ...files,
+        'src/components/Copy.html': '{{slot}}',
+        'src/components/Frame.html': '<p>{{text}}</p>',
+        'src/templates/post.html': layout,
+        [story]: post(example + '\n\n' + discardedCells),
+      },
+      async (site) => {
+        for (const prefix of [example, example + '\n\n\n' + code]) {
+          await site.write({ [story]: post(prefix + '\n\n' + discardedCells) })
+          await site.build()
+          const published = await site.dist('feed.json')
+          expect(published).not.toContain('OMIT')
+          expect(await site.dist('insights/story/index.html')).not.toContain('OMIT')
+          const feed = JSON.parse(published).items[0].content_text
+          expect(feed).toBe(prefix + '\n\n' + render(visibleCells))
+          await site.write({ [story]: post(feed) })
+          await site.build()
+          const rebuilt = await site.dist('insights/story/index.html')
+          expect(rebuilt).toContain('&lt;Missing /&gt;')
+          if (after && prefix.includes(code)) expect(rebuilt).toContain('<code>handlers[0](event)</code>')
+        }
+      },
+    )
+  },
+)
 
 test.each([
   [article, publicQuote + '\n\n' + secret + '\n\n> **Same**', publicQuote + '\n\n> **Same**'],

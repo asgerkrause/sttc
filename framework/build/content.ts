@@ -214,6 +214,7 @@ function renderBody(
     return ref.path + mediaMark(refs.push(ref) - 1)
   })
   const blocks: (PostBlock & { offset: number })[] = []
+  const original: PostBody['original'] = []
   const withoutMediaMarks = (value: string) => (refs.length ? value.replace(/[\ufdd0-\ufdda]/g, '') : value)
   let offset = 0
   const resolve = (text: string, pick: (ref: MediaRef) => string) => {
@@ -235,9 +236,11 @@ function renderBody(
       markLinks,
       line,
       onBlock: /<[A-Z]/.test(marked)
-        ? (content, lines) => {
+        ? (content, lines, ordinary) => {
             const part = withoutMediaMarks(content)
-            if (lines) blocks.push({ ...lines, html: dropLines(part), offset })
+            const block = { ...lines, html: dropLines(part), offset, ordinary }
+            original.push(block)
+            if (ordinary) blocks.push(block)
             offset += part.length + 1
           }
         : undefined,
@@ -262,6 +265,7 @@ function renderBody(
   return {
     html: withoutMediaMarks(html),
     blocks,
+    original,
     markdown: resolve(marked, (ref) => (ref.inCode ? ref.written : ref.path)),
   }
 }
@@ -508,11 +512,14 @@ type ContentInput = {
 }
 
 /** Only the build needs to follow component-bearing post bodies through the template and its slots. */
-function postBody({ html, blocks }: ReturnType<typeof renderBody>, slug: string, posts?: Map<string, PostBody>) {
+function postBody(
+  { html, blocks, original }: ReturnType<typeof renderBody>,
+  slug: string,
+  posts?: Map<string, PostBody>,
+) {
   if (posts && /<[A-Z]/.test(html)) {
     for (const token of htmlTokens(html)) {
       if (!isComponentOpen(token)) continue
-      const original = dropLines(html)
       posts.set(slug, { original, html: '', boundary: lineMark(0), blocks, copies: [] })
       // Annotate the resolved HTML, keeping its link marks and normalized media paths intact.
       let marked = ''
@@ -524,7 +531,7 @@ function postBody({ html, blocks }: ReturnType<typeof renderBody>, slug: string,
       marked += html.slice(cursor)
       // Source lines start at one. Line zero travels with the inserted HTML, outside conditions and filters.
       const body = marked.trimEnd()
-      return safeHtml(original, lineMark(0) + body + lineMark(0) + marked.slice(body.length))
+      return safeHtml(dropLines(html), lineMark(0) + body + lineMark(0) + marked.slice(body.length))
     }
   }
   return safeHtml(dropLines(html), html)

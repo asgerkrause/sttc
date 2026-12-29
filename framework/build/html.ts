@@ -157,7 +157,7 @@ export function sliceHtmlText(value: string, start: number, end: number) {
 }
 
 /** Single-pass decoding. Report only consumed references, in source order with exclusive end offsets. */
-export function decodeEntities(value: string, onReference?: (start: number, end: number, length: number) => void) {
+export function decodeEntities(value: string, onReference?: (start: number, end: number, decoded: string) => void) {
   if (!value.includes('&')) return value
   return value.replace(
     ENTITY_RE,
@@ -177,7 +177,7 @@ export function decodeEntities(value: string, onReference?: (start: number, end:
       // ENTITY_RE consumes every following alphanumeric, so a shorter legacy prefix cannot be valid.
       else if (name && !continuesName(value[end])) decoded = LEGACY_ENTITIES.get(name)
       if (decoded === undefined) return full
-      onReference?.(offset, end, decoded.length)
+      onReference?.(offset, end, decoded)
       return decoded
     },
   )
