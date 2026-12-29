@@ -30,28 +30,44 @@ export async function checkDevReconnect(browser: Browser, root: string, repo: st
     const initial = await waitForBuild(url, 200)
     await writeFile(file, "<Missing title='broken' />")
     const stale = await waitForBuild(url, 500, initial.buildId)
-    await writeFile(file, original)
-    const repaired = await waitForBuild(url, 200, stale.buildId)
 
     const page = await browser.newPage()
     try {
-      // Deliver the old document after the repair, so its HMR client must catch up on connection.
-      await page.route(url, (route) => route.fulfill({ status: 500, contentType: 'text/html', body: stale.html }), {
-        times: 1,
-      })
+      // Load the real error page, but let its first stream miss the repair.
+      await page.addInitScript((build) => {
+        window.EventSource = new Proxy(EventSource, {
+          construct(Source, [url]) {
+            if (new URL(url, location.href).searchParams.get('build') !== build) return new Source(url)
+            const ready = new Promise<EventSource>((resolve) => {
+              addEventListener('repair', () => resolve(new Source(url)), { once: true })
+            })
+            return {
+              addEventListener(type: string, listener: EventListener) {
+                void ready.then((source) => source.addEventListener(type, listener))
+              },
+            }
+          },
+        })
+      }, stale.buildId)
+      const response = await page.goto(url, { timeout: 5000 })
+      assert.equal(response?.status(), 500)
+      const before = await page.evaluate(() => performance.timeOrigin)
+      await writeFile(file, original)
+      const repaired = await waitForBuild(url, 200, stale.buildId)
       const buildIds: (string | null)[] = []
-      const reconnected = page.waitForRequest(
-        (request) => {
-          const endpoint = new URL(request.url())
+      const reconnected = page.waitForResponse(
+        (response) => {
+          if (response.request().resourceType() !== 'eventsource') return false
+          const endpoint = new URL(response.url())
           if (endpoint.pathname !== '/__snz/events') return false
           buildIds.push(endpoint.searchParams.get('build'))
           return buildIds.length === 2
         },
         { timeout: 5000 },
       )
-      const [response] = await Promise.all([page.goto(url, { waitUntil: 'commit' }), reconnected])
+      await Promise.all([page.evaluate(() => dispatchEvent(new Event('repair'))), reconnected])
       assert.deepEqual(buildIds, [stale.buildId, repaired.buildId])
-      assert.equal(response?.status(), 500)
+      assert.notEqual(await page.evaluate(() => performance.timeOrigin), before)
       await page.getByRole('heading', { name: 'Docs', exact: true }).waitFor({ timeout: 5000 })
 
       const title = 'Saved docs'
@@ -89,7 +105,26 @@ async function checkLiveText(browser: Browser, repo: string) {
     const page = await browser.newPage()
     try {
       const url = dev.url + '/docs/'
-      await page.goto(url)
+      async function connect<T>(action: () => Promise<T>, status = 200) {
+        const [stream] = await Promise.all([
+          page.waitForResponse(
+            (response) =>
+              response.request().resourceType() === 'eventsource' &&
+              response.url().startsWith(dev.url + '/__snz/events?build='),
+            { timeout: 5000 },
+          ),
+          action(),
+        ])
+        const current = await waitForBuild(url, status)
+        assert.equal(new URL(stream.url()).searchParams.get('build'), current.buildId)
+        return current
+      }
+      const saveAndConnect = (text: string, options?: { extra?: string; row?: string; visible?: string }) =>
+        connect(async () => {
+          await save(text, options?.extra, options?.row)
+          await page.getByText(options?.visible ?? text, { exact: true }).waitFor({ timeout: 5000 })
+        })
+      await connect(() => page.goto(url))
       const origin = () => page.evaluate(() => performance.timeOrigin)
       const initial = await origin()
       const input = page.getByLabel('Draft')
@@ -98,12 +133,8 @@ async function checkLiveText(browser: Browser, repo: string) {
         document.querySelector('input')?.setSelectionRange(2, 6, 'backward')
         scrollTo(0, 300)
       })
-      const reconnect = page.waitForRequest((request) => request.url().includes('/__snz/events?build='))
-      await save('First &amp; second')
-      await page.getByText('First & second', { exact: true }).waitFor({ timeout: 5000 })
+      await saveAndConnect('First &amp; second', { visible: 'First & second' })
       assert.equal(await origin(), initial, 'a validated paragraph should patch')
-      const served = await waitForBuild(url, 200)
-      assert.equal(new URL((await reconnect).url()).searchParams.get('build'), served.buildId)
       assert.deepEqual(
         await page.evaluate(() => {
           const field = document.activeElement
@@ -130,8 +161,7 @@ async function checkLiveText(browser: Browser, repo: string) {
         const text = document.querySelector('p')?.firstChild
         if (text) getSelection()?.setBaseAndExtent(text, 5, text, 1)
       })
-      await save('Third version')
-      await page.getByText('Third version').waitFor({ timeout: 5000 })
+      await saveAndConnect('Third version')
       assert.equal(await origin(), initial)
       assert.deepEqual(await page.evaluate(() => [getSelection()?.anchorOffset, getSelection()?.focusOffset]), [5, 1])
       // Keep the visible row anchored when earlier copy wraps onto more lines.
@@ -141,66 +171,64 @@ async function checkLiveText(browser: Browser, repo: string) {
         scrollTo(0, 600)
       })
       const beforeWrap = await rowTop()
-      await save('Longer paragraph ' + 'above the viewport '.repeat(24))
-      await page.getByText('Longer paragraph', { exact: false }).waitFor({ timeout: 5000 })
+      const prior = await saveAndConnect('Longer paragraph ' + 'above the viewport '.repeat(24))
       assert.equal(await origin(), initial)
       assert.equal(await rowTop(), beforeWrap, 'a patch must preserve the reading position')
       // The response to a patch request must carry the advertised generation.
-      const prior = await waitForBuild(url, 200)
-      await page.route(url, (route) => route.fulfill({ contentType: 'text/html', body: prior.html }), { times: 1 })
-      await save('Stale response')
-      await page.getByText('Stale response').waitFor({ timeout: 5000 })
+      // Only wrap this document's next patch fetch. Chromium must handle the reload without routing.
+      const interceptPatch = (stale: string | null) =>
+        page.evaluate((html) => {
+          const tab: Window = window
+          const fetch = tab.fetch
+          sessionStorage.removeItem('patch')
+          tab.fetch = async (input, init) => {
+            if (input !== location.href || init?.cache !== 'no-store') return fetch(input, init)
+            tab.fetch = fetch
+            const response =
+              html === null
+                ? await fetch(input, init)
+                : new Response(html, { headers: { 'Content-Type': 'text/html' } })
+            sessionStorage.setItem('patch', await response.clone().text())
+            if (html === null) await new Promise((resolve) => addEventListener('pagehide', resolve, { once: true }))
+            return response
+          }
+        }, stale)
+      await interceptPatch(prior.html)
+      const current = await saveAndConnect('Stale response')
+      assert.notEqual(current.buildId, prior.buildId)
       assert.notEqual(await origin(), initial)
+      assert.equal(await page.evaluate(() => sessionStorage.getItem('patch')), prior.html)
 
       // Hold a valid response while a newer publication overtakes it.
-      const held = Promise.withResolvers<void>()
-      const release = Promise.withResolvers<void>()
       const previous = await origin()
-      await page.route(
-        url,
-        async (route) => {
-          const response = await route.fetch()
-          held.resolve()
-          await release.promise
-          await route.fulfill({ response }).catch(() => {})
-        },
-        { times: 1 },
-      )
-      try {
-        await save('Overtaken')
-        const timer = setTimeout(() => held.reject(new Error('missing patch request')), 5000)
-        await held.promise.finally(() => clearTimeout(timer))
-        await page.getByText('Stale response').waitFor({ timeout: 5000 })
-        await save('Latest')
-        await page.getByText('Latest').waitFor({ timeout: 5000 })
-        assert.notEqual(await origin(), previous)
-      } finally {
-        release.resolve()
-      }
+      await interceptPatch(null)
+      await save('Overtaken')
+      await page.waitForFunction(() => sessionStorage.getItem('patch'), undefined, { timeout: 5000 })
+      assert.equal(await page.evaluate(() => sessionStorage.getItem('patch')), (await waitForBuild(url, 200)).html)
+      await page.getByText('Stale response').waitFor({ timeout: 5000 })
+      await saveAndConnect('Latest')
+      assert.notEqual(await origin(), previous)
       const latest = await origin()
       await page.evaluate(() => document.querySelector('p')?.append(' drift'))
-      await save('After drift')
-      await page.getByText('After drift').waitFor({ timeout: 5000 })
+      await saveAndConnect('After drift')
       assert.notEqual(await origin(), latest)
-      await save('/__snz/hmr')
-      await page.getByRole('heading', { name: /HMR client leaked/ }).waitFor({ timeout: 5000 })
+      await connect(async () => {
+        await save('/__snz/hmr')
+        await page.getByRole('heading', { name: /HMR client leaked/ }).waitFor({ timeout: 5000 })
+      }, 500)
       assert.ok((await readFile(join(root, 'dist/docs/index.html'), 'utf8')).includes('After drift'))
-      await save('Recovered')
-      await page.getByText('Recovered').waitFor({ timeout: 5000 })
+      await saveAndConnect('Recovered')
       const recovered = await origin()
-      await save('Two changes', '', 'Updated row')
-      await page.getByText('Two changes').waitFor({ timeout: 5000 })
+      await saveAndConnect('Two changes', { row: 'Updated row' })
       assert.notEqual(await origin(), recovered, 'two changed text nodes require a reload')
       assert.equal(await page.locator('#row').textContent(), 'Updated row')
       for (const extra of [
         '<span data-snz-component="One Two">Mount</span>',
         '<script>document.title = "Mounted"</script>',
       ]) {
-        await save('Before', extra)
-        await page.getByText('Before', { exact: true }).waitFor({ timeout: 5000 })
+        await saveAndConnect('Before', { extra })
         const before = await origin()
-        await save('Unsafe', extra)
-        await page.getByText('Unsafe', { exact: true }).waitFor({ timeout: 5000 })
+        await saveAndConnect('Unsafe', { extra })
         assert.notEqual(await origin(), before, extra)
       }
       console.log('PASS validated /docs/ text preserves input, selection, scroll and fresh DOM parity')
