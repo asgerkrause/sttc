@@ -85,14 +85,15 @@ function pageFacts(html: string) {
       const graph = object(token.body)
       if (graph) graphs.push(graph)
     }
-    if (name === 'link' && attr('rel') === 'canonical') {
+    if (name === 'link' && /(?:^|[\t\n\f\r ])canonical(?:[\t\n\f\r ]|$)/i.test(attr('rel'))) {
       fields.set('canonical', [...(fields.get('canonical') ?? []), attr('href').trim()])
     }
     if (name !== 'meta') continue
-    const key = attr('name')
+    const key = attr('name').toLowerCase()
     const property = attr('property')
     const value = attr('content').trim()
-    if (key === 'robots' && /(?:^|[\s,])noindex(?:[\s,]|$)/i.test(value)) unlisted = true
+    // A parameter such as max-image-preview: none is not a standalone directive.
+    if (key === 'robots' && /(?:^|[\s,])(?:noindex|none)(?:[\s,]|$)/i.test(value.replace(/:\s+/g, ':'))) unlisted = true
     if (key === 'description' || key.startsWith('twitter:')) fields.set(key, [...(fields.get(key) ?? []), value])
     if (property.startsWith('og:') || property.startsWith('article:'))
       fields.set(property, [...(fields.get(property) ?? []), value])
@@ -109,11 +110,30 @@ function pageFacts(html: string) {
         })
         .transform(head)
     : head
-  const { title, description } = extractHtmlMetadata(activeHead)
+  const { title } = extractHtmlMetadata(activeHead)
+  const description = fields.get('description')?.[0] ?? ''
   const titleCount = [...htmlTokens(activeHead)].filter(
     (token) => token.kind === 'open' && token.name.toLowerCase() === 'title',
   ).length
   return { title, description, fields, graphs, unlisted, titleCount, routeHead, mains }
+}
+
+// applyRouteHead indents each line unless it replaces an existing SEO block.
+// Undo that step before link deduplication, and only if the destination stayed the same.
+function originalHeadLinks(head: string, canonical: string) {
+  if (!/<a\s/i.test(head) || !/<title data-snz-head>[^<]*<\/title>\n  <meta/.test(head)) return head
+  return new HTMLRewriter()
+    .on('a[href]', {
+      element(el) {
+        const href = el.getAttribute('href') ?? ''
+        const authored = href.replaceAll('\n  ', '\n')
+        if (href === authored) return
+        const target = URL.parse(decodeEntities(href), canonical)
+        if (target && target.href === URL.parse(decodeEntities(authored), canonical)?.href)
+          el.setAttribute('href', authored)
+      },
+    })
+    .transform(head)
 }
 
 function expectedFields(
@@ -315,7 +335,7 @@ export function auditDiscovery(dist: string, slugs: string[], site: SiteConfig) 
     const { mains, routeHead, fields, graphs, titleCount } = page
     const main = mains[slot] ?? mains.find((item) => !item.excluded) ?? mains[0]
     // Links and microdata stay in the route inventory even when the shell excludes its Markdown.
-    const { internalLinks, schemas } = extractHtmlMetadata(routeHead + (main?.body ?? ''))
+    const { internalLinks, schemas } = extractHtmlMetadata(originalHeadLinks(routeHead, canonical) + (main?.body ?? ''))
     const markdown = (main && !main.excluded ? main.markdown : '') + '\n'
     const metadata = routeJsonPathFromSlug(slug).slice(1)
     const data = object(load(metadata))

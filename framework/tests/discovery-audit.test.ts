@@ -424,3 +424,64 @@ test('unrelated metadata cannot replace document directives or social fields', (
       }
     },
   ))
+
+test('document directives match whole names, robots directives and canonical rel tokens regardless of case', () =>
+  withSite({}, async (site) => {
+    const { context, audit } = await checked(site.dir)
+    const page = join(context.distDir, 'index.html')
+    const html = await site.dist('index.html')
+    const membership = 'Incorrect public membership'
+    for (const [tag, message] of [
+      ['<meta name="ROBOTS" content="noindex">', membership],
+      ['<meta name="Robots" content="NOINDEX, follow">', membership],
+      ['<meta name="robots" content="none">', membership],
+      ['<meta name="robots" content="follow, NoNe">', membership],
+      ['<link rel="Canonical" href="https://example.com/other/">', 'Missing or inconsistent canonical'],
+      ['<link rel="alternate\tCANONICAL next" href="https://example.com/other/">', 'Missing or inconsistent canonical'],
+      ['<meta name="Description" content="Other description">', 'Missing or inconsistent description'],
+    ]) {
+      await writeFile(page, html.replace('</head>', tag + '</head>'))
+      expect((await runChecks({ context })).errors).toEqual([])
+      expect(audit()).toContainEqual(expect.objectContaining({ route: '/', message }))
+    }
+    await writeFile(
+      page,
+      html
+        .replace('name="description"', 'name="Description"')
+        .replace('rel="canonical"', 'rel="alternate Canonical"')
+        .replace(
+          '</head>',
+          `<meta name="Robots" content="max-image-preview:none, noindexing, nonesuch">
+          <meta name="robots" content="max-image-preview: none">
+          <meta property="ROBOTS" content="NONE">
+          <link rel="noncanonical alternate" href="https://example.com/other/"></head>`,
+        ),
+    )
+    expect(audit()).toEqual([])
+  }))
+
+test('route head links retain authored whitespace and report a changed destination', () =>
+  withSite(
+    {
+      'src/pages/a.html': `<head><template><a href="/\n">Home</a><a href="/\n  ">Home</a></template></head>
+        <a href="/\n">Home</a>`,
+    },
+    async (site) => {
+      const { context, audit } = await checked(site.dir)
+      expect(audit()).toEqual([])
+      const html = await site.dist('a/index.html')
+      expect(html).toContain('href="/\n  "')
+      const page = join(context.distDir, 'a/index.html')
+      await writeFile(page, html.replace('href="/\n  "', 'href="/a/\n  "'))
+      expect((await runChecks({ context })).errors).toEqual([])
+      expect(audit().map(({ file }) => file)).toEqual(['dist/routes/a.json', 'dist/site.manifest.json'])
+      // Spaces before a query are part of the path. Removing them would hide the changed destination.
+      await writeFile(page, html.replace('href="/\n  "', 'href="/\n  ?q"'))
+      expect(audit().map(({ file }) => file)).toEqual(['dist/routes/a.json', 'dist/site.manifest.json'])
+      await site.write({
+        'src/shell.html':
+          '<html><head><title>Old</title><script type="application/ld+json">{}</script></head><body><main></main></body></html>',
+      })
+      expect((await checked(site.dir)).audit()).toEqual([])
+    },
+  ))
