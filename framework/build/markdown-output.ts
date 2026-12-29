@@ -1,5 +1,5 @@
 import type { PostBody } from './compose'
-import { decodeEntities } from './html'
+import { decodeEntities, sliceHtmlText } from './html'
 import { htmlTokens, readAttr, readAttrs, type HtmlToken } from './tags'
 
 const BLOCK_TAGS = new Set([
@@ -181,7 +181,7 @@ function parse(html: string, copies?: PostCopy[]) {
     }
     const end = index + child.length
     while (copy && copy.start < end) {
-      const part = child.slice(Math.max(0, copy.start - index), copy.end - index)
+      const part = sliceHtmlText(child, Math.max(0, copy.start - index), copy.end - index)
       if (part && (copy.started || decodeEntities(part).trim())) {
         if (image) {
           // Keep the post's text in the alt only if the image itself survives conversion.

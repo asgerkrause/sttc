@@ -862,3 +862,87 @@ test.each([
     },
   )
 })
+
+const partial = '<Copy>copy; Annual plan</Copy>'
+const longer = partial + '\n\nVisible prose.\n\n<Note>OMIT</Note>'
+const ampArticle = '<article>&{{body}}</article>'
+
+test.each([
+  [partial, ampArticle, '© Annual plan', 'Annual plan'],
+  [longer, ampArticle + example, '© Annual plan\n\nVisible prose.', 'Annual plan\n\nVisible prose.'],
+  [longer, '<div hidden>&{{body}}</div>', '', ''],
+  ['<Copy>Annual plan &cop</Copy>', '{{body}}y;', 'Annual plan ©', 'Annual plan'],
+  ['<Copy>copy; <em>Annual</em> plan &cop</Copy>', '&{{body}}y;', '© *Annual* plan ©', '*Annual* plan'],
+  ['<Copy>69; Plan &#1</Copy>', '&#1{{body}}69;', '© Plan ©', 'Plan'],
+  ['<Copy>F600; Plan &#x1F</Copy>', '&#x1{{body}}600;', '😀 Plan 😀', 'Plan'],
+  ['<Copy>128 Plan</Copy>', '&#{{body}}', '€ Plan', 'Plan'],
+  ['<Copy>copy Plan &copy</Copy>', '&{{body}};', '© Plan ©', 'Plan'],
+  ['<Copy>copy; Plan &copy</Copy>', '&{{body}}=', '© Plan &copy=', 'Plan &copy'],
+  ['<Copy>copy; Plan &copy</Copy>', '&{{body}}cat', '© Plan &copycat', 'Plan &copy'],
+  ['<Copy>copy; Plan &copy</Copy>', '&{{body}}.', '© Plan ©.', 'Plan ©'],
+  ['<Copy>copy; Plan &</Copy>', '&{{body}}{{body}}copy;', '© Plan © Plan ©', 'Plan'],
+  ['<Copy>6</Copy>', '&#{{body}}{{body}}{{body}};' + example, 'ʚ', '<copy>6</copy>'],
+  ['<Copy>copy; Plan &cop</Copy>', `<img ${imageSource} alt="&{{body}}y;">`, '![© Plan ©]', 'Plan'],
+  ['<Copy>Plan &copy</Copy>', `<img ${imageSource} alt="{{body}}=">`, '![Plan &copy=]', 'Plan &copy'],
+  ['<Copy>copycat; Plan</Copy>', '&{{body}}', '&copycat; Plan', '<Copy>copycat; Plan</Copy>\n'],
+  ['<Copy>copy=1 Plan</Copy>', '&{{body}}', '&copy=1 Plan', '<Copy>copy=1 Plan</Copy>\n'],
+  ['<Copy>bogus; Plan</Copy>', '&{{body}}', '&bogus; Plan', '<Copy>bogus; Plan</Copy>\n'],
+  ['<Copy>z; Plan</Copy>', '&#x{{body}}', '&#xz; Plan', '<Copy>z; Plan</Copy>\n'],
+  ['<Copy>Plan</Copy>', '&#{{body}}', '&#Plan', '<Copy>Plan</Copy>\n'],
+  [longer, '<article>&amp;{{body}}</article>', '&copy; Annual plan', 'copy; Annual plan\n\nVisible prose.'],
+])('only the shared reference is removed from %s in %s', async (body, layout, visible, expected) => {
+  await withSite(
+    {
+      ...files,
+      'src/components/Copy.html': '{{slot}}',
+      'src/templates/post.html': layout,
+      'content/posts/story.md': post(body),
+    },
+    async (site) => {
+      await site.build()
+      expect(JSON.parse(await site.dist('feed.json'))).toMatchObject({ items: [{ content_text: expected }] })
+      const markdown = await site.dist('insights/story/index.md')
+      if (visible) expect(markdown).toContain(visible)
+      else expect(markdown.trim()).toBe('')
+      expect(await site.dist('routes/insights/story.md')).toBe(markdown)
+      expect(await site.dist('llms-full.txt')).toContain(markdown.trim())
+    },
+  )
+})
+
+const clippedSlug = '-annual-plan-copy'
+const withEntities = `&#x1f600;&NotEqualTilde; ${copyright} {{body}}`
+
+test.each([
+  [`<p>${copyright}</p>`, clippedSlug],
+  [`<Frame text="${copyright}" />`, clippedSlug],
+  [`<Frame text="${withEntities}" />`, clippedSlug],
+  [`<Lower text="${withEntities}" />`, clippedSlug],
+  [`<Slug text="${copyright}" />`, 'annual-plan-copy'],
+  [`<Poster text="${withEntities}" />`, clippedSlug],
+  [`<Image src="pic" alt="${withEntities}" />`, clippedSlug],
+  [`<img ${imageSource} alt="${copyright}">`, clippedSlug],
+])('the first copy retains text after the shared reference in %s', async (layout, expected) => {
+  await withSite(
+    {
+      ...files,
+      'src/components/Copy.html': '{{slot}}',
+      'src/components/Frame.html': '<p>{{text}}</p>',
+      'src/components/Lower.html': '<Frame text="{{text | lower}}" />',
+      'src/components/Slug.html': '<p>{{text | slug}}</p>',
+      'src/components/Poster.html': `<img ${imageSource} alt="Poster: {{text}}">`,
+      'src/components/Image.html': await Bun.file('templates/default/src/components/Image.html').text(),
+      'src/images/pic.png': picture,
+      'src/templates/post.html': layout + '<dialog>{{body}}</dialog>',
+      'content/posts/story.md': post('<Copy>Annual plan</Copy>'),
+    },
+    async (site) => {
+      await site.build()
+      expect(JSON.parse(await site.dist('feed.json'))).toMatchObject({ items: [{ content_text: expected }] })
+      const markdown = await site.dist('insights/story/index.md')
+      expect(markdown).toContain(expected)
+      expect(await site.dist('routes/insights/story.md')).toBe(markdown)
+      expect(await site.dist('llms-full.txt')).toContain(markdown.trim())
+    },
+  )
+})

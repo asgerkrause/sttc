@@ -226,31 +226,60 @@ function postCall(call: ComponentMatch, post?: PostBody) {
   return opening.includes(post.boundary) ? { ...call, attrs: parseAttrs(opening) } : call
 }
 
-/** A character reference built jointly by the template and post (`&{{body | slug}};`)
- * has no independent post text. Other copies in the same value still have their own boundaries. */
-function independentCopy(parts: string[], i: number) {
-  const before = parts[i - 1]
-  const part = parts[i]
-  // An adjacent copy can extend a semicolonless name: &copy decodes, &copycopy stays literal.
-  const after = parts[i + 1] || parts[i + 2] || ''
-  if (!before.includes('&') && !part.includes('&')) return true
-  return decodeEntities(before + part + after) === decodeEntities(before) + decodeEntities(part) + decodeEntities(after)
+/** Odd parts are post copies when every boundary has a partner. Attributes use decoded offsets,
+ * while Markdown needs the original HTML. A reference shared with the template belongs to neither. */
+function postContent(parts: string[], attribute: boolean) {
+  const copies: PostBody['copies'] = []
+  const paired = parts.length % 2 === 1
+  let html = ''
+  for (const [i, part] of parts.entries()) {
+    const start = html.length
+    html += dropLines(part)
+    if (paired && i % 2 === 1 && html.length > start)
+      copies.push({ start, end: html.length, convert: part.includes(lineMark(0)) })
+  }
+  if (!html.includes('&') || (!attribute && !copies.length)) return { html, copies }
+
+  // Walk the ordered boundaries and references together. Move a cut inside a reference
+  // inward to exclude just that character, even if it straddles several copies.
+  let index = 0
+  let edge: 'start' | 'end' = 'start'
+  let removed = 0
+  const moveBefore = (end: number, start = end, replacementEnd = end) => {
+    while (copies[index]?.[edge] < end) {
+      const copy = copies[index]
+      if (copy[edge] > start) {
+        copy[edge] = edge === 'start' ? replacementEnd : start
+        copy.convert = true
+      }
+      copy[edge] -= removed
+      if (edge === 'end') index++
+      edge = edge === 'start' ? 'end' : 'start'
+    }
+  }
+  const decoded = decodeEntities(html, (start, end, length) => {
+    moveBefore(end, start, attribute ? start + length : end)
+    if (attribute) removed += end - start - length
+  })
+  moveBefore(Infinity)
+  return { html: attribute ? decoded : html, copies: copies.filter((copy) => copy.start < copy.end) }
 }
 
-/** Decode the whole attribute once with marks around just the independently printed copies. */
-function postAttribute(raw: string, boundary: string, clean = decodeEntities(dropLines(raw))) {
-  const parts = raw.split(boundary).map(dropLines)
-  if (parts.length % 2 === 0) return clean
-  const marked = parts.map((part, i) =>
-    i % 2 && independentCopy(parts, i) ? boundary + lineMark(0) + part + boundary : part,
-  )
-  const value = decodeEntities(marked.join(''))
-  return dropLines(value) === clean ? value : clean
+function postAttribute(raw: string, boundary: string) {
+  const { html, copies } = postContent(raw.split(boundary), true)
+  const parts: string[] = []
+  let cursor = 0
+  for (const { start, end } of copies) {
+    parts.push(html.slice(cursor, start), html.slice(start, end))
+    cursor = end
+  }
+  parts.push(html.slice(cursor))
+  return parts
 }
 
 /** A filtered slot or an escaped attribute prints plain text. Reattach only its own body boundaries. */
 function postBinding(raw: string, boundary: string, convert: string, slot: boolean): TemplateBinding {
-  const parts = (slot ? raw : postAttribute(raw, boundary)).split(boundary).map(dropLines)
+  const parts = slot ? raw.split(boundary).map(dropLines) : postAttribute(raw, boundary)
   return {
     insert(text, print, filtered) {
       // An unfiltered slot already carries the marks in its inserted HTML.
@@ -540,8 +569,14 @@ export function createComposer(
       // Carry the post through the compiler's own escaping, keeping conditions and filters mark-free.
       const post = currentRoute.getStore()?.post
       const raw = call.attrs.alt
-      const image =
-        post && raw?.includes(post.boundary) ? { ...attrs, alt: postAttribute(raw, post.boundary, attrs.alt) } : attrs
+      let image = attrs
+      if (post && raw?.includes(post.boundary)) {
+        const { boundary } = post
+        const alt = postAttribute(raw, boundary)
+          .map((part, i) => (i % 2 ? boundary + lineMark(0) + part + boundary : part))
+          .join('')
+        image = { ...attrs, alt }
+      }
       const resolved = resolveImageAttrs(getImageMeta(), image)
       return { ...resolved, alt: attrs.alt, imgMain: safeHtml(dropLines(resolved.imgMain), resolved.imgMain) }
     }
@@ -773,16 +808,10 @@ export function createComposer(
     }
     let composed = await compose(pruneUnsetFields(signed, file), file, [])
     if (post) {
-      // Only the route's boundaries were signed. Odd parts are bodies if every boundary has a partner.
       const parts = composed.split(post.boundary)
-      const paired = parts.length % 2 === 1
-      const clean = parts.map(dropLines)
-      for (const [i, part] of clean.entries()) {
-        const start = post.html.length
-        post.html += part
-        if (paired && i % 2 === 1 && independentCopy(clean, i))
-          post.copies.push({ start, end: post.html.length, convert: parts[i].includes(lineMark(0)) })
-      }
+      const body = postContent(parts, false)
+      post.html = body.html
+      post.copies = body.copies
       composed = parts.join('').replaceAll(lineMark(0), '')
     }
     // A slot can move a link into a comment or text. Match only tags the checker sees after expansion.
