@@ -888,5 +888,5 @@ export async function runBuildCli(command: 'build' | 'check' = 'build', current?
 
 if (import.meta.main) {
   const success = await runBuildCli()
-  if (success && process.argv.includes('--dev-snapshot')) process.send?.(true)
+  if (success !== undefined && process.argv.includes('--dev-snapshot')) process.send?.(success)
 }

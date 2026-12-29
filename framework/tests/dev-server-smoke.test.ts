@@ -398,6 +398,76 @@ describe.concurrent('dev server smoke', () => {
     for (const name of files) expect(await Bun.file(join(dir, name)).text()).toBe('old ' + name)
   })
 
+  test.each(['page', 'component'])(
+    'serves an external repair after a %s error',
+    async (kind) => {
+      const dir = await makeDevProject()
+      const component = join(dir, 'src/components/Note.html')
+      const page = join(dir, 'src/pages/docs.html')
+      await writeFile(component, '<p>Note</p>')
+      await writeFile(page, '<Note />')
+      const base = await spawnDev(dir).ready
+      const events = await buildEvents(base)
+      await writeFile(kind === 'page' ? page : component, '<a href="/gone/">Broken link</a>')
+      expect(await events.next()).toContain('event: build-error')
+      expect((await text(base + '/docs/')).response.status).toBe(500)
+      const repair = Bun.spawn([process.execPath, join(packageRoot, 'build/index.ts'), '--allow-broken-links'], {
+        cwd: dir,
+        stdout: 'ignore',
+        stderr: 'inherit',
+      })
+      expect(await repair.exited).toBe(0)
+      const docs = await text(base + '/docs/')
+      expect(docs.response.status).toBe(200)
+      expect(docs.body).toContain('Broken link')
+      const router = docs.body.match(/src="(\/assets\/js\/router\.[a-f0-9]+\.js)"/)
+      if (!router) throw new Error('Missing router')
+      expect((await text(base + router[1])).response.status).toBe(200)
+      await events.close()
+    },
+    40_000,
+  )
+
+  test.each(['before', 'after'])(
+    'survives a child exiting %s ready',
+    async (when) => {
+      const dir = await makeDevProject()
+      const framework = await copyRenderer()
+      const server = join(framework, 'dev.ts')
+      const ready = "process.send('ready')"
+      const source = await Bun.file(server).text()
+      const before = when === 'before'
+      // Stall the parent so permission hits a closed pipe before Bun observes the death.
+      const permission = "await send('p')"
+      await writeFile(
+        server,
+        before
+          ? source.replace(ready, "if (await Bun.file('.die').exists()) process.exit(0)\n" + ready)
+          : source.replace(
+              permission,
+              "if (await Bun.file('.die').exists()) { process.kill(proc.pid, 'SIGKILL'); Bun.sleepSync(80) }\n" +
+                permission,
+            ),
+      )
+      const page = join(dir, 'src/pages/docs.html')
+      await writeFile(page, '<p>Original</p>')
+      const base = await spawnDev(dir, { framework }).ready
+      const events = await buildEvents(base)
+      await writeFile(join(dir, '.die'), '')
+      await writeFile(page, '<p>Updated</p>')
+      expect(await events.next()).toContain(before ? 'event: build-error' : 'event: reload')
+      const docs = await text(base + '/docs/')
+      expect(docs.response.status).toBe(200)
+      expect(docs.body).toContain(before ? '<p>Original</p>' : '<p>Updated</p>')
+      await rm(join(dir, '.die'))
+      await writeFile(page, '<p>Next</p>')
+      expect(await events.next()).toContain('event: reload')
+      expect((await text(base + '/docs/')).body).toContain('<p>Next</p>')
+      await events.close()
+    },
+    40_000,
+  )
+
   test.each(['exit 0', 'exit 1', 'SIGKILL', 'failed repair', 'silent repair'])(
     'holds requests through a publisher death between Markdown and HTML (%s)',
     async (fault) => {

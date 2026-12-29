@@ -48,7 +48,7 @@ function pageEdit(files: Map<string, string>) {
 
 let snapshot = ''
 let publishing: Promise<void> | undefined
-let failed = false
+let unreportedFailure = false
 
 // A fresh child owns the lock. Only page edits may stage during the editor's save window.
 function preparePage() {
@@ -76,11 +76,19 @@ function preparePage() {
     ready.resolve(false)
     completed.resolve(undefined)
   })
-  function publish() {
-    permitted = true
-    proc.stdin.write('p')
+  async function send(input?: string) {
+    permitted = input === 'p'
+    try {
+      if (input) proc.stdin.write(input)
+      if (input && !permitted) await proc.stdin.flush()
+      else await proc.stdin.end()
+    } catch {
+      // The child can die between any two pipe operations. Settle via its exit,
+      // including when it is still waiting for the rest of a failed write.
+      if (proc.exitCode === null && !proc.signalCode) proc.kill('SIGKILL')
+    }
   }
-  return { proc, ready: ready.promise, completed: completed.promise, publish }
+  return { proc, ready: ready.promise, completed: completed.promise, send }
 }
 
 // A prepared process has never built the project. One JSON line starts staging.
@@ -99,14 +107,13 @@ async function runBuild(current?: () => Promise<boolean>, source?: string) {
   let pageRoot: number | undefined
   let success = false
   if (current) {
-    const { proc, ready, completed, publish } =
+    const { proc, ready, completed, send } =
       pending && pending.proc.exitCode === null && !pending.proc.signalCode ? pending : preparePage()
     const request = source && previous ? `{"source":${JSON.stringify(source)},"snapshot":${previous}}` : 'null'
-    proc.stdin.write(request + '\n')
-    await proc.stdin.flush()
+    await send(request + '\n')
     if (await ready) {
       if (!(await current())) {
-        proc.stdin.end()
+        await send()
         await proc.exited
         return false
       }
@@ -115,11 +122,11 @@ async function runBuild(current?: () => Promise<boolean>, source?: string) {
       const gate = Promise.withResolvers<void>()
       publishing = gate.promise
       try {
-        publish()
-        proc.stdin.end()
+        await send('p')
         const result = await completed
         // Even exit(0) can follow a partial replacement. Keep requests gated through repair.
         if (result === undefined) return await runBuild()
+        unreportedFailure = false
         if (result !== false) {
           snapshot = result
           success = true
@@ -130,27 +137,27 @@ async function runBuild(current?: () => Promise<boolean>, source?: string) {
       }
     }
   } else {
-    pending?.proc.stdin.end()
+    if (pending) await pending.send()
     let fresh = ''
-    let confirmed = false
+    let confirmed: boolean | undefined
     const code = await spawn([process.execPath, join(packageRoot, 'build', 'index.ts'), '--dev-snapshot'], {
       cwd: root,
       ipc(message: unknown) {
         if (typeof message === 'string') fresh = message
-        if (message === true) confirmed = true
+        if (typeof message === 'boolean') confirmed = message
       },
       stdout: 'inherit',
       stderr: 'inherit',
       env: { ...process.env, SNZ_DEV: '1' },
     }).exited
-    success = confirmed && code === 0
+    success = confirmed === true && code === 0
+    unreportedFailure = !success && confirmed !== false
     if (success) snapshot = fresh
   }
   const from = buildId
   const incremental = snapshot && pageRoot && pageRoot === distInode()
   buildId = crypto.randomUUID()
-  failed = !success
-  if (failed) {
+  if (!success) {
     console.error('Build failed')
     broadcast('build-error')
   } else {
@@ -405,7 +412,7 @@ async function handleRequest(req: Request) {
   if (publishing) await publishing
   const requestedBuild = buildId // Capture before reading files across a possible rebuild.
   const errorPage = Bun.file(join(dist, '__build-error.html'))
-  if (failed && !(await errorPage.exists())) {
+  if (unreportedFailure && !(await errorPage.exists())) {
     return htmlResponse('<body>Build failed. Save a file to retry.</body>', requestedBuild, 500)
   }
   const found = await findDistFile(dist, path)
