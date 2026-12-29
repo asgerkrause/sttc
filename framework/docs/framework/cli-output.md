@@ -2,6 +2,24 @@
 
 `sttc --help`, `sttc help check` and `bun run new --help` print the command guide and exit zero without building or writing. Help takes precedence over `--json` and `--force`. An unsupported option such as `--lauch` fails before a build starts. With `--json`, build, check and doctor report the argument error in the same version 1 format.
 
+## Discover the installed CLI
+
+Run `sttc commands --json` from any directory. STTC needs no site or populated cache and writes no files. Bun may cache transpiled modules in your home directory. Set `BUN_RUNTIME_TRANSPILER_CACHE_PATH=0` to disable that cache. Without `--json`, `sttc commands` prints the human guide.
+
+Read the exit status and parse all of stdout as one newline-terminated JSON object. Require exit zero, `version: 1`, `command: "commands"`, `outcome: "success"`, empty `errors`, and a `warnings` array. Reject missing or malformed fields, extra documents and unknown protocol versions. The string `packageVersion` identifies the installed STTC release independently of the protocol.
+
+Each entry in the `commands` array describes one invocation. Match the complete `name`, including subcommands such as `new collection`. Read `syntax` for required arguments and option values, `flags` for supported option names, `files` for side effects and `example` for a concrete invocation. The doctor entry has this `output` field.
+
+```json
+{"default":"text","json":{"version":1,"command":"check"}}
+```
+
+Request `--json` only when `output.json` exists. Validate the returned version and command against that pair. Global `-h` and `--help` print text even with `--json`. Unknown commands and commands without JSON support retain text errors.
+
+Machine errors include a stable `code`. Use `INVALID_ARGUMENT` for rejected CLI arguments, `BUILD_ERROR` for reported build or check errors and `UNEXPECTED_ERROR` for other caught exceptions. Warnings use `WARNING`. These categories preserve existing messages and source coordinates. Older v1 producers may omit codes.
+
+## Build and check results
+
 `sttc build --json` and `sttc check --json` write exactly one JSON object and a newline to stdout on successful completion or caught failure. Human output remains the default. No global console methods are replaced.
 
 ```json

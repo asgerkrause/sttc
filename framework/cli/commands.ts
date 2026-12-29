@@ -1,0 +1,145 @@
+import { version } from '../../package.json'
+import { jsonVersion } from '../build/errors'
+
+const buildFlags = ['--json', '--profile', '--launch', '--allow-broken-links']
+const checkFlags = [...buildFlags, '--skip-build']
+const buildFiles = 'Rebuilds dist/ and updates .snz/.'
+const checkFiles = buildFiles + ' With --skip-build only reads existing output.'
+
+type Command = {
+  name: string
+  entry?: string
+  argument?: string
+  options?: string[]
+  files: string
+  example: string
+  json?: 'commands' | 'build' | 'check'
+}
+
+// The scaffold and skill parsers own their arguments. Describe each runnable form separately.
+const definitions: Command[] = [
+  { name: 'commands', options: ['--json'], files: 'None', example: 'commands --json', json: 'commands' },
+  { name: 'help', argument: '[command]', files: 'None', example: 'help check' },
+  {
+    name: 'create',
+    argument: '<directory>',
+    files: 'Copies the starter into an empty or new directory.',
+    example: 'create my-site',
+  },
+  { name: 'dev', entry: 'dev.ts', files: buildFiles + ' Watches for edits and serves the site.', example: 'dev' },
+  { name: 'preview', entry: 'preview.ts', files: 'Serves existing dist/ without writing.', example: 'preview' },
+  {
+    name: 'new route',
+    argument: '<slug>',
+    options: ['--force'],
+    files: 'Writes src/pages/<slug>.html.',
+    example: 'new route pricing',
+  },
+  {
+    name: 'new component',
+    argument: '<Name>',
+    options: ['--force', '--demo'],
+    files: 'Writes src/components/<Name>.html. --demo can append to src/pages/styles.html.',
+    example: 'new component Hero --demo',
+  },
+  {
+    name: 'new cms',
+    options: ['--force'],
+    files: 'Writes .pages.yml, content scaffolding, an image placeholder and the post template.',
+    example: 'new cms',
+  },
+  {
+    name: 'new post',
+    argument: '<slug>',
+    options: ['--force'],
+    files: 'Writes content/posts/<slug>.md.',
+    example: 'new post hello-world',
+  },
+  {
+    name: 'new collection',
+    argument: '<name>',
+    options: ['--force', '--route <pattern>', '--template <name>', '--label <label>'],
+    files: 'Updates content/collections.json and .pages.yml. Writes content/<name>/ and a template in src/templates/.',
+    example: 'new collection projects --route work/{slug} --template project --label Projects',
+  },
+  {
+    name: 'skills sync',
+    options: ['--check'],
+    files: 'Installs managed .agents/skills/ files. --check only reads.',
+    example: 'skills sync --check',
+  },
+  {
+    name: 'build',
+    entry: 'build/index.ts',
+    options: buildFlags,
+    files: buildFiles,
+    example: 'build --json --profile',
+    json: 'build',
+  },
+  {
+    name: 'check',
+    entry: 'build/check.ts',
+    options: checkFlags,
+    files: checkFiles,
+    example: 'check --json --launch',
+    json: 'check',
+  },
+  {
+    name: 'doctor',
+    entry: 'build/check.ts',
+    options: checkFlags,
+    files: checkFiles,
+    example: 'doctor --json',
+    json: 'check',
+  },
+]
+
+const descriptions = definitions.map(({ name, argument, options = [], files, example, json, entry }) => ({
+  name,
+  entry,
+  files: options.includes('--force') ? files + ' --force permits replacement.' : files,
+  syntax: ['sttc', name, argument, ...options.map((option) => `[${option}]`)].filter(Boolean).join(' '),
+  flags: options.map((option) => option.split(' ')[0]),
+  example: 'sttc ' + example,
+  output: { default: 'text', json: json && { version: jsonVersion, command: json } },
+}))
+
+export const commands = new Map(
+  descriptions.filter((item) => item.name !== 'help' && !item.name.includes(' ')).map((item) => [item.name, item]),
+)
+
+export function printCommands() {
+  console.log(
+    JSON.stringify({
+      version: jsonVersion,
+      command: 'commands',
+      outcome: 'success',
+      errors: [],
+      warnings: [],
+      packageVersion: version,
+      commands: descriptions.map(({ entry: _entry, ...description }) => description),
+    }),
+  )
+}
+
+export const guide = `Usage: sttc <command> [options]
+
+  sttc commands --json        List installed commands and output contracts
+  sttc create <directory>     Create a site in an empty directory
+  sttc dev                    Build and reload on save
+  sttc preview                Serve the last build in dist/
+  sttc new route pricing      Add src/pages/pricing.html
+  sttc new component Hero [--demo]
+  sttc new cms
+  sttc new post hello-world
+  sttc new collection projects [--route work/{slug}] [--template project] [--label Projects]
+  sttc skills sync [--check]  Install or check project skills
+
+  sttc build  [${buildFlags.join('] [')}]
+  sttc check  [${checkFlags.join('] [')}]
+  sttc doctor                 Same options as check
+
+Pass --force to new only to replace existing source files.
+Check rebuilds by default. --skip-build inspects existing output, which can be stale.
+For launch, run bun run typecheck and bun run check --json --launch.
+For a site walkthrough, see .agents/skills/snz-marketing/SKILL.md.`
