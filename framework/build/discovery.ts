@@ -37,8 +37,14 @@ export type RouteRecord = {
   unlisted?: boolean
   /** Composed route HTML used to derive the public Markdown representation. */
   renderedHtml?: string
+  /** Body alone when the whole head came from the renderer. Authored head markup needs the full parser. */
+  renderedBody?: string
   /** Content front-matter modified date, else date, as ISO; authored routes have none. */
   lastModified?: string
+}
+
+export function routeMarkdown(route: RouteRecord) {
+  return htmlToMarkdown(route.renderedBody ?? route.renderedHtml ?? '')
 }
 
 export const MANIFEST_SCHEMA_VERSION = 2
@@ -257,7 +263,7 @@ export async function writeDiscovery(distDir: string, input: DiscoveryInput) {
     mkdirSync(join(jsonPath, '..'), { recursive: true })
     mkdirSync(join(publicMarkdownPath, '..'), { recursive: true })
     const representation = routeRepresentation(site, route.slug)
-    const markdown = htmlToMarkdown(route.renderedHtml ?? '')
+    const markdown = routeMarkdown(route)
     const markdownFile = `${markdown}\n`
     markdownBySlug.set(route.slug, markdown)
     await writeFile(markdownPath, markdownFile)
@@ -359,7 +365,7 @@ async function writeLlmsTxt(
   const full = [...lines]
   for (const route of routes) {
     full.push(llmsHeading(site, route))
-    full.push(markdownBySlug.get(route.slug) ?? htmlToMarkdown(route.renderedHtml ?? ''), '')
+    full.push(markdownBySlug.get(route.slug) ?? routeMarkdown(route), '')
   }
   await writeFile(join(distDir, 'llms-full.txt'), full.join('\n'))
 }

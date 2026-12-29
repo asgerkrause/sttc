@@ -161,6 +161,7 @@ function applyRouteHead(shellHtml: string, markedHead: string) {
 }
 
 function moveRouteCssLinksLast(html: string) {
+  if (!html.includes('data-snz-route-css')) return html
   const routeLinks: string[] = []
   const withoutRouteLinks = html.replace(
     /\n?\s*<link rel="stylesheet" href="\/assets\/css\/routes\/[^"]+" data-snz-route-css data-snz-head>/g,
@@ -286,7 +287,11 @@ function writeStaticRoutes(
   for (const record of records) {
     const { head, body } = splitRouteHtml(record.renderedHtml ?? '')
     const routeHead = enrichRouteHead(head, site, record, extrasBySlug.get(record.slug) ?? [], titlesBySlug)
-    const markedHead = markRouteHead(routeHead, record.slug, dependencies)
+    // Generated attributes escape angle brackets and JSON-LD escapes "<". Inspection still needs every token.
+    const markedHead =
+      record.renderedBody !== undefined && !dependencies
+        ? routeHead.replace(/<(?:title|meta|link|script)\b[^>]*>/g, (tag) => tag.slice(0, -1) + ' data-snz-head>')
+        : markRouteHead(routeHead, record.slug, dependencies)
     const top = markStaticRoute(moveRouteCssLinksLast(applyRouteHead(shell.before, markedHead)), record.slug)
     let html = `${top}\n${body}\n  ${shell.after}`
     if (staticRoutes) {
