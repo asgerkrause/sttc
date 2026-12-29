@@ -45,7 +45,7 @@ try {
   )
   assert.deepEqual(parity[1], parity[0])
   console.log(
-    'PASS: layout and screenshots match. Keyboard rejection, retry and one conversion passed. Copy, overflow, motion and duplicate conversion faults rejected.',
+    'PASS: layout and screenshots match. Keyboard rejection, retry and one conversion passed. Copy, overflow, motion, missing focus outline and duplicate conversion faults rejected.',
   )
 } finally {
   await browser.close()

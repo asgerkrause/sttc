@@ -50,6 +50,16 @@ async function conversions(page: Page, expected: number) {
   return count
 }
 
+async function keyboardFocus(page: Page, selector: string) {
+  const target = page.locator(selector + ':focus-visible')
+  assert.equal(await target.count(), 1, 'keyboard focus on ' + selector)
+  const outline = await target.evaluate((el) => {
+    const style = getComputedStyle(el)
+    return [style.outlineStyle, style.outlineWidth, style.outlineColor]
+  })
+  assert.deepEqual(outline, ['solid', '3px', 'rgb(119, 57, 218)'], 'focus outline on ' + selector)
+}
+
 async function book(page: Page, origin: string) {
   const requests: [string, string | null][] = []
   const retry = Promise.withResolvers<void>()
@@ -61,12 +71,12 @@ async function book(page: Page, origin: string) {
   })
   for (const selector of ['a[href="/"]', 'a[href="/orbit/"]', 'input', 'button']) {
     await page.keyboard.press('Tab')
-    assert.ok(await page.locator(selector + ':focus-visible').count(), selector)
+    await keyboardFocus(page, selector)
     if (selector === 'input') await page.keyboard.type('visitor@example.invalid')
   }
   await page.keyboard.press('Enter')
   await page.getByText('Could not book. Try again.', { exact: true }).waitFor()
-  assert.ok(await page.locator('button:focus-visible').count())
+  await keyboardFocus(page, 'button')
   await conversions(page, 0)
   const pending = page.waitForRequest(origin + '/booking')
   await page.keyboard.press('Enter')
@@ -78,7 +88,7 @@ async function book(page: Page, origin: string) {
     retry.resolve()
   }
   await page.getByText('Call booked.', { exact: true }).waitFor()
-  assert.ok(await page.locator('output:focus-visible').count())
+  await keyboardFocus(page, 'output')
   assert.ok(await page.getByRole('button', { name: 'Book a call' }).isDisabled())
   await page.keyboard.press('Enter')
   await page.evaluate(() => document.forms[0].requestSubmit())
@@ -156,6 +166,8 @@ export async function inspect(browser: Browser, dir: string, label: string) {
         })
         assert.deepEqual(errors, [])
         if (width === 390 && path === '/') {
+          await page.addStyleTag({ content: ':focus-visible { outline: none }' })
+          await assert.rejects(keyboardFocus(page, 'output'), /focus outline on output/)
           await page.evaluate(() => window.dispatchEvent(new Event('studio:booked')))
           await assert.rejects(conversions(page, 1), /booking conversions/)
           await page.addStyleTag({ content: 'img {animation: arrive 2s both}' })
