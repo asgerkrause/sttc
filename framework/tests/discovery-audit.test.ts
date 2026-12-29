@@ -7,6 +7,7 @@ import { runChecks } from '../build/check'
 import { auditDiscovery } from '../build/discovery-audit'
 import { build } from '../build/index'
 import { loadSiteConfig } from '../build/site-config'
+import { withSite } from './site'
 
 async function fixture(run: (root: string) => Promise<void>) {
   const root = await mkdtemp(join(tmpdir(), 'sttc-discovery-audit-'))
@@ -290,6 +291,93 @@ test('route head metadata includes template links and schemas but only counts do
       expect.objectContaining({ route: '/hidden/index.md/about/', message: 'Missing or duplicate title' }),
     )
   }))
+
+test('shell exclusions apply to both Markdown copies and the aggregate, but keep route metadata', () =>
+  withSite({ 'src/pages/index.html': '<p>PRIVATE</p><a href="/">Home</a>' }, async (site) => {
+    const { audit, context } = await checked(site.dir)
+    const html = await site.dist('index.html')
+    const page = join(context.distDir, 'index.html')
+    for (const attr of ['hidden="until-found"', 'inert', 'aria-hidden="true"']) {
+      await writeFile(page, html.replace('<main>', '<main ' + attr + '>'))
+      expect(audit()).toEqual([])
+    }
+    const copies = ['index.md', 'routes/index.md', 'llms-full.txt']
+    for (const [opening, after] of [
+      ['<main hidden>', ''],
+      ['<main data-snz-no-markdown>', ''],
+      ['<div hidden><main>', '</div>'],
+      ['<div data-snz-no-markdown><div><main>', '</div></div>'],
+      ['<dialog><main>', '</dialog>'],
+      ['<main hidden>', '<main>Shell only</main>'],
+    ]) {
+      await writeFile(page, html.replace('<main>', opening).replace('</main>', '</main>' + after))
+      expect((await runChecks({ context })).errors).toEqual([])
+      const findings = audit()
+      expect(findings.map(({ file }) => file)).toEqual(copies.map((file) => 'dist/' + file))
+      expect(JSON.stringify(findings)).not.toContain('PRIVATE')
+    }
+    const markdown = await site.dist('index.md')
+    for (const file of copies)
+      await writeFile(join(context.distDir, file), (await site.dist(file)).replace(markdown, '\n'))
+    expect(audit()).toEqual([])
+  }))
+
+test('shell preloads cannot replace the route main or contribute their links', () =>
+  withSite(
+    {
+      'src/site.json': JSON.stringify({
+        name: 'Site',
+        url: 'https://example.com',
+        description: 'Info',
+        runtime: 'none',
+        scroll: 'native',
+      }),
+      'src/shell.html':
+        '<html><head></head><body><main hidden>Preload</main><main></MAIN><main hidden>Later</main></body></html>',
+      'src/pages/about.html': '<p>About</p><a href="/">Home</a>',
+    },
+    async (site) => {
+      const { audit } = await checked(site.dir)
+      expect(audit()).toEqual([])
+      await site.write({
+        'src/shell.html':
+          '<html><head></head><body><main hidden>\n<nav><a href="/">Preload</a></nav>\n  </main><main></main></body></html>',
+      })
+      expect((await checked(site.dir)).audit()).toEqual([])
+    },
+  ))
+
+test('a complete route link quoted in a description never counts as a listing', () => {
+  const link = '- [Site](https://example.com/index.md): Info'
+  return withSite(
+    {
+      'src/site.json': JSON.stringify({ name: 'Site', url: 'https://example.com', description: 'Info' }),
+      'src/pages/a.html': `<head><SEO title="A" description="Also see ${link}" /></head><h1>A</h1>`,
+      'src/pages/b.html': `<head><SEO title="B" description="Example:\n${link}" /></head><h1>B</h1>`,
+      'src/pages/c.html': `<head><SEO title="Site](https://example.com/index.md): Info\nMore" /></head><h1>C</h1>`,
+    },
+    async (site) => {
+      const { audit, context } = await checked(site.dir)
+      expect(audit()).toEqual([])
+      const index = await site.dist('llms.txt')
+      const last = '\n' + link + '\n\n## Optional'
+      expect(index).toContain(last)
+      for (const replacement of ['\n\n## Optional', '\n' + link + last]) {
+        await writeFile(join(context.distDir, 'llms.txt'), index.replace(last, replacement))
+        expect(audit()).toContainEqual(
+          expect.objectContaining({ file: 'dist/llms.txt', route: '/', message: 'Incorrect route listing' }),
+        )
+      }
+      await writeFile(
+        join(context.distDir, 'llms.txt'),
+        index.replace('## Pages\n\n', '').replace('\n\n## Optional', '\n## Optional'),
+      )
+      expect(audit()).toContainEqual(
+        expect.objectContaining({ file: 'dist/llms.txt', message: 'Unexpected discovery index content' }),
+      )
+    },
+  )
+})
 
 test('public Markdown and JSON files cannot contain excluded descendants', () =>
   fixture(async (root) => {
