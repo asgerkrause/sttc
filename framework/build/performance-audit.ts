@@ -85,20 +85,51 @@ function hasImports(script: string) {
   }
 }
 
+const svgUrlAttributes = [
+  'mask',
+  'filter',
+  'clip-path',
+  'fill',
+  'stroke',
+  'marker-start',
+  'marker-mid',
+  'marker-end',
+  'cursor',
+]
+
 function htmlReferences(html: string) {
   let picture: Reference[] | undefined
   let modules = false
   let srcdoc = false
+  let speculation = false
+  const contexts: string[] = []
   const refs: Reference[] = []
   let base: string | undefined
   for (const token of htmlTokens(html)) {
     const name = token.name.toLowerCase()
+    const svg = name === 'svg' || contexts.at(-1) === 'svg'
+    if ((name === 'svg' || name === 'foreignobject') && !token.selfClosing) {
+      if (token.kind === 'open') contexts.push(name)
+      else if (token.kind === 'close' && contexts.at(-1) === name) contexts.pop()
+    }
     if (name === 'picture') picture = token.kind === 'open' ? [] : undefined
     if (token.kind !== 'open' && token.kind !== 'raw') continue
     const attr = (key: string) => decodeEntities(readAttr(token.attrs, key) ?? '').trim()
     if (name === 'base' && readAttr(token.attrs, 'href') !== undefined) base ??= attr('href')
     if (name === 'style') refs.push(...cssReferences(token.body))
     if (attr('style')) refs.push(...cssReferences(attr('style')))
+    if (svg && token.attrs) {
+      for (const key of svgUrlAttributes) {
+        const value = attr(key)
+        if (value) refs.push(...cssReferences(value))
+      }
+    }
+    if (
+      ['body', 'table', 'col', 'colgroup', 'thead', 'tbody', 'tfoot', 'tr', 'th', 'td'].includes(name) &&
+      attr('background')
+    )
+      refs.push({ url: attr('background'), kind: 'media' })
+    if (name === 'script' && attr('type').toLowerCase() === 'speculationrules') speculation = true
     const lazy = attr('loading').toLowerCase() === 'lazy'
     if (name === 'img' && picture) for (const source of picture) source.deferred = lazy
     if (
@@ -154,7 +185,7 @@ function htmlReferences(html: string) {
       }
     }
   }
-  return { refs, base, modules, srcdoc }
+  return { refs, base, modules, srcdoc, speculation }
 }
 
 function totals(files: Contribution[]) {
@@ -188,7 +219,15 @@ export function measure(slugs: string[], site: string) {
   const origin = new URL(site).origin
   const cache = new Map<
     string,
-    { raw: number; gzip?: number; refs: Reference[]; base?: string; modules?: boolean; srcdoc?: boolean }
+    {
+      raw: number
+      gzip?: number
+      refs: Reference[]
+      base?: string
+      modules?: boolean
+      srcdoc?: boolean
+      speculation?: boolean
+    }
   >()
   const first = new Map<string, Contribution>()
   const outputs = new Map<string, ReturnType<typeof outputFile>>()
@@ -271,6 +310,7 @@ export function measure(slugs: string[], site: string) {
           }
           cache.set(key, asset)
         }
+        if (asset.speculation) unknown.add('speculative navigation: speculationrules')
         if (asset.srcdoc) unknown.add('embedded dependencies: iframe srcdoc')
         if (asset.modules) unknown.add('module dependencies: ' + local)
         const shared = first.get(local)

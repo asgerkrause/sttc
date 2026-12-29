@@ -48,6 +48,9 @@ Each metric is current minus baseline bytes. Positive numbers show increases. Ch
 Each decoded local path counts once per route, ignoring query and fragment. File paths start at the output root. A directory URL with or without a trailing slash counts the same `index.html` file.
 HTML includes inline code and data URLs. External stylesheets and scripts contribute separate raw bytes and individual Bun gzip sizes.
 Media uses raw bytes and includes fonts, icons, posters, CSS URLs, SVG image and use references, object, embed and frame documents.
+Inline SVG contributes `url()` references in masks, filters, clip paths, fills, strokes, `marker-start`, `marker-mid`, `marker-end` and cursors.
+The `marker` shorthand counts in CSS only. HTML inside `foreignObject` can contain another inline SVG with its own presentation attributes.
+Colors and document fragments such as `url(#mask)` add no files. Legacy HTML `background` URLs count on the body, tables, columns (`col`), column groups (`colgroup`), row groups, rows and cells.
 The audit follows static HTML references, preloads, prefetch hints, responsive candidates and CSS imports, including same-origin absolute URLs.
 Missing route HTML or files under `/assets/` fail the audit. Other absent same-origin paths appear as `host path` in `unknown`, since the host can serve them.
 The standard scroll bootstrap adds the emitted Lenis script and stylesheet to the inventory even when reduced motion can skip both.
@@ -57,6 +60,10 @@ The standard scroll bootstrap adds the emitted Lenis script and stylesheet to th
 - `responsive` marks a candidate in `srcset`, `imagesrcset`, `image-set()` or `-webkit-image-set()`. The sum includes all candidates, fallbacks and conditional CSS resources, a conservative upper bound for selection among those files.
 
 This inventory measures local files. Network transfer, cache hits, browser selection and LCP remain unknown.
+An inline `<script type="speculationrules">` adds `speculative navigation: speculationrules` to `unknown`.
+The browser can prefetch or prerender another page immediately or after interaction, as with the starter’s moderate prefetch.
+The audit counts the rules in HTML and leaves speculative destinations out of that route’s totals.
+It flags the script even if no request occurs. Rules supplied by response headers or injected at runtime are invisible to the scanner.
 The scanner does not execute JavaScript, traverse module imports, inspect embedded documents or model every CSS escape and image function.
 The route’s `unknown` list flags scripts with possible module dependencies and embedded documents whose own dependencies remain unmeasured, including inline `srcdoc` and embedded data URLs. These flags are conservative, including dynamic import syntax in comments or strings.
 External origins are listed without fetching their paths. Use browser traces for actual requests and timing.

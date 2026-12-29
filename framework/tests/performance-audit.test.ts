@@ -341,3 +341,93 @@ test('counts CSS image-set strings and URLs but skips type strings and ordinary 
     },
   })
 })
+
+test('budgets SVG presentation URLs and table backgrounds once, ignoring colors and fragments', async () => {
+  const dir = await fixture()
+  for (const name of ['mask', 'filter', 'clip', 'paint', 'marker'])
+    await Bun.write(join(dir, 'src/files', name + '.svg'), '12345')
+  await Bun.write(
+    join(dir, 'src/pages/index.html'),
+    `<svg mask="url(/assets/files/mask.svg#m)">
+      <g filter="blur(1px) URL(&quot;/assets/files/filter.svg#f&quot;)" clip-path="url('assets/files/clip.svg#c')">
+        <path fill="url(/assets/files/paint.svg#a) red" stroke="url(/assets/files/paint.svg#b)"
+          marker-end="url(/assets/files/marker.svg#arrow)"/>
+        <path fill="#fff" stroke="blue" mask="url(#inline)" filter="none"/>
+      </g>
+    </svg>
+    <div background="/assets/ignored" filter="url(/assets/ignored)"></div>
+    <table background="/assets/files/c.png"><tr><td background="/assets/files/b.png">Cell</td></tr></table>`,
+  )
+  await Bun.write(join(dir, 'performance.json'), '{"routes":{"/":{"media":31}}}')
+  const result: unknown = JSON.parse(audit(dir, 1))
+  expect(result).toMatchObject({
+    errors: [{ message: '/ media: 32 bytes exceeds limit 31' }],
+    performance: {
+      routes: expect.arrayContaining([
+        expect.objectContaining({ path: '/', bytes: expect.objectContaining({ media: 32 }), unknown: [] }),
+      ]),
+    },
+  })
+})
+
+test('flags speculative navigation without charging the linked document or interpreting other JSON', async () => {
+  const dir = await fixture()
+  const shell = join(dir, 'src/shell.html')
+  const template = await Bun.file(shell).text()
+  for (const type of ['speculationrules', 'application/json']) {
+    await Bun.write(
+      shell,
+      template.replace(
+        '</head>',
+        `<script type="${type}">{"prefetch":[{"urls":["/work/example/"],"eagerness":"immediate"}]}</script></head>`,
+      ),
+    )
+    const result: unknown = JSON.parse(audit(dir))
+    expect(result).toMatchObject({
+      performance: {
+        routes: expect.arrayContaining([
+          expect.objectContaining({
+            path: '/',
+            bytes: expect.objectContaining({ media: 3 }),
+            unknown: type === 'speculationrules' ? ['speculative navigation: speculationrules'] : [],
+          }),
+        ]),
+      },
+    })
+  }
+})
+
+test('charges column and column group backgrounds once each', async () => {
+  const dir = await fixture()
+  await Bun.write(join(dir, 'src/files/group.png'), '12345')
+  await Bun.write(
+    join(dir, 'src/pages/index.html'),
+    `<table><colgroup background="/assets/files/group.png"><col background="/assets/files/c.png">
+      <col background="/assets/files/c.png"></colgroup><tr><td>A</td><td>B</td></tr></table>`,
+  )
+  await Bun.write(join(dir, 'performance.json'), '{"routes":{"/":{"media":11}}}')
+  expect(audit(dir, 1)).toContain('/ media: 12 bytes exceeds limit 11')
+})
+
+test('tracks SVG context through foreignObject and counts marker shorthand only in CSS', async () => {
+  const dir = await fixture()
+  for (const name of ['outer', 'inner', 'css', 'after']) await Bun.write(join(dir, 'src/files', name + '.svg'), '12345')
+  await Bun.write(
+    join(dir, 'src/pages/index.html'),
+    `<svg><foreignObject mask="url(/assets/files/outer.svg#m)">
+      <div mask="url(/assets/ignored)">
+        <svg><path marker-start="url(/assets/files/inner.svg#m)" marker="url(/assets/ignored)"/></svg>
+        <p fill="url(/assets/ignored)">HTML</p>
+      </div>
+    </foreignObject>
+    <path marker-mid="url(/assets/files/after.svg#m)" style="marker:url(/assets/files/css.svg#m)"/></svg>`,
+  )
+  const result: unknown = JSON.parse(audit(dir))
+  expect(result).toMatchObject({
+    performance: {
+      routes: expect.arrayContaining([
+        expect.objectContaining({ path: '/', bytes: expect.objectContaining({ media: 23 }), unknown: [] }),
+      ]),
+    },
+  })
+})
