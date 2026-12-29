@@ -286,10 +286,13 @@ function line(value: string) {
 
 /** Only content emitted by Markdown can claim a copy. Empty formatting alone does not count. */
 function renderedText(element: Element, value: string) {
-  if (element.copy) {
-    element.copy.output += value
-    if (!element.copy.visible && decodeEntities(value).trim()) element.copy.visible = true
-  }
+  if (element.copy && !element.copy.visible && decodeEntities(value).trim()) element.copy.visible = true
+  return value
+}
+
+/** Collect a formatted subtree once, where ownership changes from template to post. */
+function formatted(parent: Element, child: Element, value: string) {
+  if (child.copy && child.copy !== parent.copy) child.copy.output += value
   return value
 }
 
@@ -310,17 +313,42 @@ function table(element: Element, rank: number) {
   const parts = find(element, ['caption', 'tr'])
   const captions = parts
     .filter((part) => part.name === 'caption')
-    .map((caption) => `\n${renderAll(caption, FLOW)}\n`)
+    .map((caption) => formatted(element, caption, `\n${renderAll(caption, FLOW)}\n`))
     .join('')
+  // The template can supply the table, or even the row. Group only the post's cells
+  // before calculating column widths, so template headings and columns stay out.
+  const copies = new Map<PostCopy, string[][]>()
   const rows = parts
     .filter((part) => part.name === 'tr')
-    .map((row) => find(row, ['th', 'td']).map((cell) => tableCell(renderAll(cell, rank))))
+    .map((row) => {
+      let previous: PostCopy | undefined
+      return find(row, ['th', 'td']).map((cell) => {
+        const value = tableCell(renderAll(cell, rank))
+        const { copy } = cell
+        if (copy && copy !== element.copy) {
+          const group = copies.get(copy) ?? []
+          if (previous !== copy) group.push([])
+          group[group.length - 1].push(value)
+          copies.set(copy, group)
+        }
+        previous = copy
+        return value
+      })
+    })
     .filter((row) => row.length)
-  if (!rows.length) return captions
+  for (const [copy, group] of copies) {
+    // A lone cell needs no table supplied by the template.
+    copy.output += group.length === 1 && group[0].length === 1 ? `\n${group[0][0]}\n` : tableRows(group)
+  }
+  return captions + tableRows(rows)
+}
+
+function tableRows(rows: string[][]) {
+  if (!rows.length) return ''
   const width = Math.max(...rows.map((row) => row.length))
   const normalized = rows.map((row) => [...row, ...Array(width - row.length).fill('')])
   const header = normalized[0]
-  return `${captions}\n| ${header.join(' | ')} |\n| ${header.map(() => '---').join(' | ')} |\n${normalized
+  return `\n| ${header.join(' | ')} |\n| ${header.map(() => '---').join(' | ')} |\n${normalized
     .slice(1)
     .map((row) => `| ${row.join(' | ')} |`)
     .join('\n')}\n`
@@ -336,11 +364,17 @@ function tableCell(value: string) {
 function list(element: Element, rank: number, nested: boolean) {
   const start = readAttr(element.attrs, 'start') ?? ''
   const first = /^\d+$/.test(start) ? Number(start) : 1
-  const items = find(element, ['li']).map((item, index) => {
+  const items = find(element, ['li']).map((item, index, siblings) => {
     const marker = element.name === 'ol' ? `${first + index}. ` : '- '
     // Every line of a nested list starts with a kept space; it lines up with this item's text.
     const body = text(renderAll(item, rank + 1, true))
-    return marker + (body.includes('\n\0') ? body.replace(/\s*\n\0/g, `\n${'\0'.repeat(marker.length)}`) : body)
+    const line = marker + (body.includes('\n\0') ? body.replace(/\s*\n\0/g, `\n${'\0'.repeat(marker.length)}`) : body)
+    if (item.copy && item.copy !== element.copy) {
+      // A single item needs no template marker. Keep the actual numbering between sibling items.
+      const multiple = siblings[index - 1]?.copy === item.copy || siblings[index + 1]?.copy === item.copy
+      item.copy.output += (multiple ? line : body) + '\n'
+    }
+    return line
   })
   const lines = `\n${items.join('\n')}\n`
   return nested ? lines.replace(/\n(?=.)(?!```)/g, '\n\0') : lines
@@ -384,14 +418,7 @@ function renderAll(element: Element, limit: number | null, inList = false) {
   let out = ''
   for (const child of element.children) {
     if (typeof child === 'string') out += renderedText(element, child)
-    else {
-      // Keep the formatted subtree in place of its individual emissions, without template wrappers.
-      const { copy } = child
-      const before = copy?.output ?? ''
-      const value = limit === null ? preText(child) : render(child, limit, inList)
-      if (copy) copy.output = before + value
-      out += value
-    }
+    else out += formatted(element, child, limit === null ? preText(child) : render(child, limit, inList))
   }
   return out
 }

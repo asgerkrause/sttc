@@ -226,26 +226,31 @@ function postCall(call: ComponentMatch, post?: PostBody) {
   return opening.includes(post.boundary) ? { ...call, attrs: parseAttrs(opening) } : call
 }
 
-/** Keep each post copy inside the generated alt. A character reference built jointly by the
- * template and post (`&{{body | slug}};`) has no independent post text to keep. */
-function postImageAlt(raw: string, boundary: string, clean: string) {
+/** A character reference built jointly by the template and post (`&{{body | slug}};`)
+ * has no independent post text. Other copies in the same value still have their own boundaries. */
+function independentCopy(parts: string[], i: number) {
+  const before = parts[i - 1]
+  const part = parts[i]
+  // An adjacent copy can extend a semicolonless name: &copy decodes, &copycopy stays literal.
+  const after = parts[i + 1] || parts[i + 2] || ''
+  if (!before.includes('&') && !part.includes('&')) return true
+  return decodeEntities(before + part + after) === decodeEntities(before) + decodeEntities(part) + decodeEntities(after)
+}
+
+/** Decode the whole attribute once with marks around just the independently printed copies. */
+function postAttribute(raw: string, boundary: string, clean = decodeEntities(dropLines(raw))) {
   const parts = raw.split(boundary).map(dropLines)
   if (parts.length % 2 === 0) return clean
-  const marked = parts.map((part, i) => {
-    if (i % 2 === 0) return part
-    const before = parts[i - 1]
-    const after = parts[i + 1]
-    const separate = decodeEntities(before) + decodeEntities(part) + decodeEntities(after)
-    if (decodeEntities(before + part + after) !== separate) return part
-    return boundary + lineMark(0) + part + boundary
-  })
-  const alt = decodeEntities(marked.join(''))
-  return dropLines(alt) === clean ? alt : clean
+  const marked = parts.map((part, i) =>
+    i % 2 && independentCopy(parts, i) ? boundary + lineMark(0) + part + boundary : part,
+  )
+  const value = decodeEntities(marked.join(''))
+  return dropLines(value) === clean ? value : clean
 }
 
 /** A filtered slot or an escaped attribute prints plain text. Reattach only its own body boundaries. */
 function postBinding(raw: string, boundary: string, convert: string, slot: boolean): TemplateBinding {
-  const parts = raw.split(boundary).map((part) => (slot ? dropLines(part) : decodeEntities(dropLines(part))))
+  const parts = (slot ? raw : postAttribute(raw, boundary)).split(boundary).map(dropLines)
   return {
     insert(text, print, filtered) {
       // An unfiltered slot already carries the marks in its inserted HTML.
@@ -536,7 +541,7 @@ export function createComposer(
       const post = currentRoute.getStore()?.post
       const raw = call.attrs.alt
       const image =
-        post && raw?.includes(post.boundary) ? { ...attrs, alt: postImageAlt(raw, post.boundary, attrs.alt) } : attrs
+        post && raw?.includes(post.boundary) ? { ...attrs, alt: postAttribute(raw, post.boundary, attrs.alt) } : attrs
       const resolved = resolveImageAttrs(getImageMeta(), image)
       return { ...resolved, alt: attrs.alt, imgMain: safeHtml(dropLines(resolved.imgMain), resolved.imgMain) }
     }
@@ -771,11 +776,12 @@ export function createComposer(
       // Only the route's boundaries were signed. Odd parts are bodies if every boundary has a partner.
       const parts = composed.split(post.boundary)
       const paired = parts.length % 2 === 1
-      for (const [i, part] of parts.entries()) {
+      const clean = parts.map(dropLines)
+      for (const [i, part] of clean.entries()) {
         const start = post.html.length
-        post.html += dropLines(part)
-        if (paired && i % 2 === 1)
-          post.copies.push({ start, end: post.html.length, convert: part.includes(lineMark(0)) })
+        post.html += part
+        if (paired && i % 2 === 1 && independentCopy(clean, i))
+          post.copies.push({ start, end: post.html.length, convert: parts[i].includes(lineMark(0)) })
       }
       composed = parts.join('').replaceAll(lineMark(0), '')
     }

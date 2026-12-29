@@ -776,3 +776,89 @@ test('an image contributes only where Markdown actually renders it', async () =>
     },
   )
 })
+
+const cells = '<td>12</td><td>34</td><td hidden>OMIT</td>'
+const items = '<li>12</li><li>34</li><li hidden>OMIT</li>'
+const totals = '| 12 | 34 |\n| --- | --- |'
+const grid = '<table><thead><tr><th>Chrome</th><th>Total</th></tr></thead><tbody>{{body}}</tbody></table>'
+
+test.each([
+  [grid, '<tr>{{slot}}</tr>', cells, totals],
+  [grid, '<tr><td>12</td><td hidden>{{slot}}</td></tr>', 'OMIT', '12'],
+  ['<table><tr><th>Chrome</th>{{body}}<td>Footer</td></tr></table>', '{{slot}}', cells, totals],
+  [article, '<table><tr>{{slot}}</tr></table>', cells, totals],
+  [
+    '<table>{{body}}</table>',
+    '<caption>Plans</caption><tbody><tr>{{slot}}</tr><tr><td><strong>56</strong></td><td>A&#124;B</td></tr></tbody>',
+    cells,
+    'Plans\n\n' + totals + '\n| **56** | A\\|B |',
+  ],
+  [grid.replace('{{body}}', '{{body}}{{body}}'), '<tr>{{slot}}</tr>', cells, totals],
+  ['<ul><li>Chrome</li>{{body}}<li>Footer</li></ul>', '{{slot}}', items, '- 12\n- 34'],
+  ['<ol start="5"><li>Chrome</li>{{body}}</ol>', '{{slot}}', items, '6. 12\n7. 34'],
+  [article, '<ul>{{slot}}</ul>', items, '- 12\n- 34'],
+  ['<ul>{{body}}</ul>', '<li>Keep<span hidden>{{slot}}</span></li>', 'OMIT', 'Keep'],
+  [
+    '<ul><li>Chrome<ul>{{body}}</ul></li></ul>',
+    '{{slot}}',
+    '<li><strong>12</strong><ul><li>Nested</li></ul></li><li>34</li><li hidden>OMIT</li>',
+    '- **12**\n  - Nested\n- 34',
+  ],
+])('post cells and items retain their separators in %s with %s', async (layout, component, body, expected) => {
+  await withSite(
+    {
+      ...files,
+      'src/components/Totals.html': component,
+      'src/templates/post.html': layout,
+      'content/posts/story.md': post(`<Totals>${body}</Totals>`),
+    },
+    async (site) => {
+      await site.build()
+      expect(JSON.parse(await site.dist('feed.json'))).toMatchObject({ items: [{ content_text: expected }] })
+      const markdown = await site.dist('insights/story/index.md')
+      expect(markdown).not.toContain('OMIT')
+      expect(await site.dist('routes/insights/story.md')).toBe(markdown)
+      expect(await site.dist('llms-full.txt')).toContain(markdown.trim())
+    },
+  )
+})
+
+const copyright = '&{{body | slug}};'
+
+test.each([
+  [`<Frame text="${copyright} {{body}}" />`, '<Copy />', '© <Copy />'],
+  [`<Frame text="{{body}} ${copyright}" />`, '<Copy />', '<Copy /> ©'],
+  [`<Poster text="${copyright} {{body}}" />`, '<Copy />', '![© <Copy />]'],
+  [`<Relay text="${copyright}{{body}}${copyright}" />`, '<copy />', '©<copy />©'],
+  [`<Frame text="${copyright}{{body | lower}}{{body}}" />`, '<copy />', '©<copy /><Copy />'],
+  [`<Frame text="${copyright}{{body | slug}}" />`, 'copy', '©copy'],
+  [`<Frame text="${copyright}&{{body | slug}}{{body | slug}}; {{body}}" />`, 'copy', '©&copycopy; <Copy />'],
+  ['<Frame text="&{{body | slug}} {{body}}" />', '<Copy />', '© <Copy />'],
+  [`<Frame text="${copyright}" />`, '', '©'],
+  [`<p>${copyright}{{body | lower}}</p>`, '<copy />', '©<copy />'],
+  [`<img ${imageSource} alt="${copyright} {{body}}">`, 'Annual plan', '![© Annual plan]'],
+  [`<dialog><Frame text="${copyright} {{body}}" /></dialog>`, '', ''],
+  ['<Frame text="&copy; {{body}}" />', '<Copy />', '© <Copy />'],
+  ['<Frame text="&amp;{{body | slug}}; {{body}}" />', 'copy', '&copy; <Copy />'],
+])('a shared entity leaves independent post copies intact in %s', async (layout, expected, visible) => {
+  await withSite(
+    {
+      ...files,
+      'src/components/Copy.html': 'Annual plan',
+      'src/components/Frame.html': '<p>{{text}}</p>',
+      'src/components/Poster.html': `<img ${imageSource} alt="{{text}}">`,
+      'src/components/Relay.html': '<Frame text="{{text | lower}}" />',
+      'src/templates/post.html': layout + '<dialog>{{body}}</dialog>',
+      'content/posts/story.md': post('<Copy />'),
+    },
+    async (site) => {
+      await site.build()
+      expect(JSON.parse(await site.dist('feed.json'))).toMatchObject({ items: [{ content_text: expected }] })
+      const markdown = await site.dist('insights/story/index.md')
+      if (visible) expect(markdown).toContain(visible)
+      else expect(markdown.trim()).toBe('')
+      expect(await site.dist('routes/insights/story.md')).toBe(markdown)
+      expect(await site.dist('llms-full.txt')).toContain(markdown.trim())
+    },
+  )
+})
