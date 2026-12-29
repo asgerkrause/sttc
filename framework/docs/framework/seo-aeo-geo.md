@@ -80,7 +80,7 @@ The build writes these for public routes. A 404 route is also written to `dist/4
 
 JSON Feed keeps source Markdown with normalized image paths. Posts without components keep that source even if the template hides the body. Escaped markup and code examples count as ordinary Markdown.
 
-For posts with components, the feed uses the first visible copy of `{{body}}` from the page render. It excludes the surrounding template. If the template skips, discards or hides every copy, `content_text` is empty. If a component prints the body as escaped or filtered text, the feed keeps the displayed text.
+For posts with components, the feed uses the first visible copy of `{{body}}` from the page render. It excludes the surrounding template. If the template skips, discards or hides every copy, `content_text` is empty. If a component prints the body as escaped or filtered text, the feed keeps the displayed text. When the template places the body in a visible image's `alt` attribute, the feed keeps only the post's part of that text.
 
 STTC converts the visible body to Markdown when a component drops slot text, a conditional or empty loop skips an attribute placeholder, or discovery excludes part of the body. A loop's item and index names refer to that loop alone, even if they print the same text as the post. Formatting can change. Visible table captions precede their rows in both the feed conversion and route Markdown. Hidden HTML is still public in the page source. Never put secrets there.
 

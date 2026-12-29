@@ -107,12 +107,26 @@ function readTag(html: string, { kind, name, attrs, index, end }: HtmlToken) {
   const tag = MARKUP_TAG_RE.exec(html)?.[0]
   if (!tag) return { attrs, end }
   return {
-    attrs: tag.slice(0, -1).replace(MARKUP_VALUE_RE, (value) => (value.includes('<') ? '""' : value)),
+    // Keep the offsets of later attributes when blanking a markup value.
+    attrs: tag
+      .slice(0, -1)
+      .replace(MARKUP_VALUE_RE, (value) => (value.includes('<') ? '""'.padEnd(value.length) : value)),
     end: MARKUP_TAG_RE.lastIndex,
   }
 }
 
 type PostSelection = { copies: PostBody['copies']; visible?: PostBody['copies'][number]; convert: boolean }
+
+// The attribute grammar from tags.ts with capture offsets. Equal values in title or data-alt
+// cannot establish which part of the first alt belongs to the post.
+const IMAGE_ATTR_RE = /([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>][^\s>]*)))?/dg
+
+function imageAltRange(attrs: string) {
+  if (!readAttr(attrs, 'src')) return
+  for (const match of attrs.matchAll(IMAGE_ATTR_RE)) {
+    if (match[1].toLowerCase() === 'alt') return match.indices?.[2] ?? match.indices?.[3] ?? match.indices?.[4]
+  }
+}
 
 function parse(html: string, post?: PostSelection) {
   const root: Element = { name: '', attrs: '', children: [], closed: true }
@@ -135,10 +149,18 @@ function parse(html: string, post?: PostSelection) {
         if (!child || (!post.visible && !child.trim())) return
         // In a text element like textarea, the rendered tags themselves are visible examples.
         if (child.includes('<') && !kept.has(parent)) post.convert = true
-      } else {
-        if (index < span.start) return
-        kept.add(child)
-      }
+      } else if (index < span.start) {
+        // A template image can put the post in its alt. Select just the overlapping text,
+        // without the template's prefix or URL. Code and preformatted text omit images.
+        if (child.name !== 'img' || span.start >= at) return
+        if (open.some(({ name }) => name === 'code' || name === 'pre')) return
+        const alt = imageAltRange(child.attrs)
+        if (alt) {
+          add(child.attrs.slice(...alt), index + 1 + child.name.length + alt[0])
+          if (post.visible) post.convert = true
+        }
+        return
+      } else kept.add(child)
       // The first visible node may follow a hidden prefix, even when the template opened the hidden element.
       if (!post.visible && (span.convert || html.slice(span.start, index).trim())) post.convert = true
       post.visible = span

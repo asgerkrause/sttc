@@ -518,3 +518,73 @@ test('a skipped loop shadows only its own placeholders', async () => {
     },
   )
 })
+
+const imageSource = 'src="https://example.com/hero.jpg"'
+const poster = `<img ${imageSource} alt="Poster: {{slot}}">`
+const posterPost = {
+  ...files,
+  'src/components/Text.html': '{{slot}}',
+  'src/components/Badge.html': '<span class="test">Badge</span>',
+  'src/templates/post.html': '<Poster>{{body}}</Poster>',
+  'content/posts/story.md': post('<Text>Annual plan</Text>'),
+}
+
+test.each([
+  [poster, 'Annual plan'],
+  [`<figure>${poster}<figcaption>Template caption</figcaption></figure>`, 'Annual plan'],
+  [`<img title="Annual plan" ALT = '🌅 {{slot}} — 2026' ${imageSource}>`, 'Annual plan'],
+  [`<img ${imageSource} title="{{slot | lower}}" alt="Annual plan {{slot}} {{slot}}">`, 'Annual plan'],
+  [`<img ${imageSource} title="<Badge />" alt="Poster: {{slot}}">`, 'Annual plan'],
+  [`<img ${imageSource} alt={{slot | slug}}>`, 'text-annual-plan-text'],
+  [`<dialog>${poster}</dialog><aside hidden="until-found">${poster}</aside>`, 'Annual plan'],
+])('the feed includes only the post text inside the image alt in %s', async (layout, expected) => {
+  await withSite({ ...posterPost, 'src/components/Poster.html': layout }, async (site) => {
+    await site.build()
+    expect(JSON.parse(await site.dist('feed.json'))).toMatchObject({ items: [{ content_text: expected }] })
+    const markdown = await site.dist('insights/story/index.md')
+    expect(markdown).toContain(expected)
+    expect(markdown).toContain('https://example.com/hero.jpg')
+    expect(await site.dist('routes/insights/story.md')).toBe(markdown)
+    expect(await site.dist('llms-full.txt')).toContain(markdown.trim())
+  })
+})
+
+test('escaped image alternative text is decoded once after selecting the post range', async () => {
+  await withSite(
+    {
+      ...posterPost,
+      'src/templates/post.html': '<Poster text="{{body}}" />',
+      'src/components/Poster.html': `<figure><img ${imageSource} alt="Plan &amp; {{text}} — 2026"></figure>`,
+      'content/posts/story.md': post('<Text>A &amp;amp; B</Text>'),
+    },
+    async (site) => {
+      await site.build()
+      expect(await site.dist('insights/story/index.md')).toContain('![Plan & <Text>A &amp; B</Text> — 2026]')
+      expect(JSON.parse(await site.dist('feed.json'))).toMatchObject({
+        items: [{ content_text: '<Text>A &amp; B</Text>' }],
+      })
+    },
+  )
+})
+
+test.each([
+  poster.replace('<img ', '<img hidden '),
+  poster.replace('<img ', '<img data-snz-no-markdown '),
+  `<figure hidden>${poster}</figure>`,
+  `<figure data-snz-no-markdown>${poster}</figure>`,
+  `<dialog>${poster}</dialog>`,
+  `<pre>${poster}</pre>`,
+  `<code>${poster}</code>`,
+  '<input type="hidden" value="{{slot}}">',
+  '<img src="https://example.com/{{slot | slug}}.jpg" alt="Template">',
+  `<img ${imageSource} title="{{slot}}" alt="Annual plan">`,
+  `<img ${imageSource} data-alt="{{slot}}" alt="Annual plan">`,
+  `<img ${imageSource} title='alt="{{slot}}"' alt="Annual plan">`,
+  `<img ${imageSource} alt="Template" alt="{{slot}}">`,
+  '<img alt="{{slot}}">',
+])('undiscoverable alt and unrelated attributes stay out of the feed in %s', async (layout) => {
+  await withSite({ ...posterPost, 'src/components/Poster.html': layout }, async (site) => {
+    await site.build()
+    expect(JSON.parse(await site.dist('feed.json'))).toMatchObject({ items: [{ content_text: '' }] })
+  })
+})
