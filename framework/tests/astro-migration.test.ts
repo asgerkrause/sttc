@@ -33,6 +33,7 @@ test('reject whole near misses, including content outside main and active markup
     page('<a href="javascript:go()">Go</a>'),
     page('<a href="/../">Go</a>'),
     page('<h1>Hi</p>'),
+    page('<h1>A</h1><b>Lost</b>'),
     page('<p>{{slot}}</p>'),
     page().replace('<main>', '<aside>Lost</aside><main>'),
     page().replace('</head>', '<meta name="author" content="A"></head>'),
@@ -137,3 +138,39 @@ test('do not follow source symlinks or convert broken inputs and their dependent
   await expect(migrateAstro(source, { target, write: true })).rejects.toThrow('No supported pages')
   expect(readdirSync(root).sort()).toEqual(['outside.astro', 'source'])
 })
+
+for (const body of [
+  '<h2>Price</h2><h2>Price</h2>',
+  '<h1>C</h1><h2>C++</h2>',
+  '<h1>Wrapped\n heading</h1>',
+  '<a href="/">A</a>\n<a href="/">B</a>',
+]) {
+  test('manual when a starter would fail or change text: ' + body, async () => {
+    const { source } = fixture()
+    await Bun.write(join(source, 'src/pages/index.astro'), page(body))
+    expect((await migrateAstro(source))[0].reason).toBeTruthy()
+  })
+}
+
+for (const ext of ['markdown', 'mdown', 'mkdn', 'mkd', 'mdwn']) {
+  test('Markdown conflict .' + ext, async () => {
+    const { source } = fixture()
+    await Bun.write(join(source, 'src/pages/about.astro'), page())
+    await Bun.write(join(source, 'src/pages/about.' + ext), '# About')
+    for (const entry of await migrateAstro(source)) expect(entry.reason).toContain('conflict')
+  })
+}
+
+for (const link of ['src/pages/about.md', 'public/about.html', 'src/pages/about', 'public/about', 'public']) {
+  test('claim symlink paths without reading targets: ' + link, async () => {
+    const { source, root } = fixture()
+    await Bun.write(join(source, 'src/pages/about.astro'), page())
+    await Bun.write(join(source, 'src/pages/about-us.astro'), page())
+    if (link.startsWith('public/')) mkdirSync(join(source, 'public'))
+    if (link === 'public' || link === 'public/about')
+      await Bun.write(join(source, 'src/pages/about/news.astro'), page())
+    symlinkSync(join(root, 'missing'), join(source, link))
+    const files = await migrateAstro(source)
+    expect(files.filter((f) => !f.reason).map((f) => f.route)).toEqual(link === 'public' ? [] : ['/about-us/'])
+  })
+}

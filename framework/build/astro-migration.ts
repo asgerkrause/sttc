@@ -1,5 +1,7 @@
 import { lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative, resolve, sep } from 'node:path'
+import { BuildError } from './errors'
+import { ensureHeadingIds } from './heading-ids'
 
 type Entry = { path: string; route?: string; reason?: string }
 type Page = { html: string; links: string[] }
@@ -30,6 +32,7 @@ function convert(text: string): Page | string {
     )
   if (!document || !document[1].trim()) return 'Expected literal html, head with title, body and main only'
   const [, title, body] = document
+  if (/<\/a>[ \t]*[\r\n]\s*<a /.test(body)) return 'Line breaks between links can change visible spacing'
   const block = /(?:<(h[1-6]|p)>([^<>&]+)<\/\1>|<a href="(\/(?:[a-z0-9-]+\/)*)">([^<>&]+)<\/a>)\s*/y
   const links: string[] = []
   let offset = body.search(/\S/)
@@ -38,6 +41,7 @@ function convert(text: string): Page | string {
     block.lastIndex = offset
     const match = block.exec(body)
     if (!match || !(match[2] ?? match[4]).trim()) return 'Expected plain headings, paragraphs or local links'
+    if (/[\r\n]/.test(match[2] ?? match[4])) return 'Review multiline text for whitespace changes'
     if (match[3]) links.push(match[3])
     offset = block.lastIndex
   }
@@ -47,8 +51,11 @@ function convert(text: string): Page | string {
 function readPage(path: string) {
   const bytes = readFileSync(path)
   try {
-    return convert(new TextDecoder('utf-8', { fatal: true }).decode(bytes))
+    const result = convert(new TextDecoder('utf-8', { fatal: true }).decode(bytes))
+    if (typeof result !== 'string') ensureHeadingIds(result.html, path)
+    return result
   } catch (error) {
+    if (error instanceof BuildError) return 'Resolve duplicate heading IDs'
     if (error instanceof TypeError) return 'Invalid UTF-8 page'
     throw error
   }
@@ -58,6 +65,7 @@ function inspect(root: string) {
   const files: Entry[] = []
   const pages = new Map<string, Page>()
   const owners = new Map<string, Entry>()
+  const linkedDirectories: string[] = []
   function visit(dir: string) {
     const items = readdirSync(join(root, dir), { withFileTypes: true })
     for (const item of items.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
@@ -71,13 +79,16 @@ function inspect(root: string) {
       files.push(entry)
       if (!item.isFile()) {
         entry.reason = 'Skipped symlink or special file'
-        continue
+        if (!item.isSymbolicLink()) continue
+        // A link may hide an entire route tree. Never stat its target.
+        const prefix = /^(?:src\/pages|public)(\/.*)?$/.exec(path)
+        if (prefix) linkedDirectories.push((prefix[1] ?? '') + '/')
       }
-      const candidate = /^src\/pages\/(.+)\.(astro|md|mdx|html|js|ts)$/.exec(path)
+      const candidate = /^src\/pages\/(.+)\.(astro|md|mdx|markdown|mdown|mkdn|mkd|mdwn|html|js|ts)$/.exec(path)
       const asset = /^public\/(.+)\.html$/.exec(path)
       const stem = candidate?.[1] ?? asset?.[1]
       if (!stem) {
-        entry.reason = manual(path)
+        entry.reason ??= manual(path)
         continue
       }
       if (!/^[a-z0-9-]+(?:\/[a-z0-9-]+)*$/.test(stem)) {
@@ -94,6 +105,7 @@ function inspect(root: string) {
         continue
       }
       owners.set(route, entry)
+      if (!item.isFile()) continue
       if (candidate?.[2] !== 'astro') entry.reason = manual(path)
       else if (
         slug.endsWith('/index') ||
@@ -108,6 +120,10 @@ function inspect(root: string) {
     }
   }
   visit('')
+  for (const [route, owner] of owners) {
+    const prefix = linkedDirectories.find((dir) => route.startsWith(dir))
+    if (prefix && pages.delete(route)) owner.reason = 'Possible route conflict under symlink at ' + prefix
+  }
   // A page can depend on a page that itself needs manual work.
   let count
   do {

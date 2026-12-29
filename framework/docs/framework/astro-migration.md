@@ -43,7 +43,10 @@ Only plain text in headings, paragraphs and standalone links is supported.
 Links need a double-quoted root-relative directory path to another supported
 route or the page itself. Frontmatter, expressions, entities, nested markup,
 additional attributes, styles, scripts, conflicts and ambiguous paths leave
-the entire page manual. A link to a manual page makes its callers manual too.
+the entire page manual. So do duplicate generated heading IDs, multiline block
+text and line breaks between adjacent links. Symlinks can hide conflicting pages,
+so matching routes and descendants stay manual without reading the targets.
+A link to a manual page makes its callers manual too.
 
 ## Write a rehearsal
 
@@ -71,4 +74,4 @@ The script prints that directory, verifies both builds' HTML paths and compares
 two pages in Chromium. It checks titles, heading levels and text, link destinations
 and labels, and visible body text with whitespace collapsed. It changes each
 of those measurements in the browser to prove drift fails comparison. The
-dynamic archive stays manual. This check covers content, not visual parity.
+dynamic archive, adjacent links on separate lines and wrapped heading stay manual. This check covers content, not visual parity.

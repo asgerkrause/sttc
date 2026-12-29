@@ -40,7 +40,9 @@ async function inspect(browser: Browser, root: string) {
     .sort()
   assert.deepEqual(
     routes,
-    root === astro ? ['/', '/archive/', '/work/tides/'] : ['/', '/404.html', '/404/', '/work/tides/'].sort(),
+    root === astro
+      ? ['/', '/archive/', '/links/', '/work/tides/', '/wrapped/']
+      : ['/', '/404.html', '/404/', '/work/tides/'].sort(),
   )
   const server = preview(dist)
   const page = await browser.newPage()
@@ -74,7 +76,13 @@ async function inspect(browser: Browser, root: string) {
 }
 
 // Only this checked-in example ever runs through Astro.
-for (const file of ['src/pages/index.astro', 'src/pages/archive.astro', 'src/pages/work/tides.astro']) {
+for (const file of [
+  'src/pages/index.astro',
+  'src/pages/archive.astro',
+  'src/pages/links.astro',
+  'src/pages/wrapped.astro',
+  'src/pages/work/tides.astro',
+]) {
   cpSync(join(import.meta.dir, 'fixture', file), join(astro, file))
 }
 const files = await migrateAstro(astro, { target: sttc, write: true })
@@ -84,7 +92,7 @@ assert.deepEqual(
 )
 assert.deepEqual(
   files.filter((f) => f.reason).map((f) => f.path),
-  ['src/pages/archive.astro'],
+  ['src/pages/archive.astro', 'src/pages/links.astro', 'src/pages/wrapped.astro'],
 )
 for (const name of ['package.json', 'bun.lock'])
   cpSync(join(import.meta.dir, '../marketing/sites/astro', name), join(scratch, name))
