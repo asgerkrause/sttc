@@ -130,10 +130,13 @@ const inspection = cmd === 'inspect' || cmd === 'impact'
 if (command && !inspection) {
   for (const arg of rest) if (arg !== '--' && !command.flags.includes(arg)) invalid(arg)
 }
-if (cmd === 'audit') {
+const fix = cmd === 'check' && rest.includes('--fix')
+if (cmd === 'check' && rest.includes('--dry-run') && !fix) invalid('--dry-run')
+if (fix && rest.includes('--skip-build')) invalid('--skip-build')
+if (fix || cmd === 'audit') {
   const duplicate = rest.find((flag, i) => rest.indexOf(flag) !== i)
   if (duplicate) invalid(duplicate)
-  if (!rest.includes('--performance')) invalid('--performance', true)
+  if (cmd === 'audit' && !rest.includes('--performance')) invalid('--performance', true)
 }
 if (cmd === 'commands') {
   if (rest.includes('--json')) printCommands()
@@ -142,10 +145,10 @@ if (cmd === 'commands') {
 }
 const entry = command?.entry ?? delegated.get(cmd)
 if (!entry) usage()
-if (inspection || cmd === 'types' || cmd === 'audit') {
+if (fix || inspection || cmd === 'types' || cmd === 'audit') {
   // Trusted collection loaders may write to stdout. Only forward the command's result.
   const proc = spawn([process.execPath, join(frameworkRoot, entry), ...(inspection ? args : rest)], {
-    stdout: inspection || rest.includes('--json') ? 'ignore' : 'inherit',
+    stdout: fix || inspection || rest.includes('--json') ? 'ignore' : 'inherit',
     stderr: 'inherit',
     ipc(message: unknown) {
       if (typeof message === 'string') console.log(message)

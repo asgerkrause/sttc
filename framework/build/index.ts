@@ -1,5 +1,15 @@
-import { mkdirSync, readFileSync, writeFileSync } from 'fs'
-import { mkdir, readFile, rename, rm, stat, writeFile } from 'fs/promises'
+import {
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmdirSync,
+  rmSync,
+  unlinkSync,
+  writeFileSync,
+} from 'fs'
+import { mkdir, readFile, rename, rm, writeFile } from 'fs/promises'
 import { join } from 'path'
 import { createComposer, runtimeRequired, staticMarkup, staticNavigation } from './compose'
 import { DependencyCapture } from './dependencies'
@@ -62,7 +72,7 @@ import {
   type ContentRoute,
 } from './content'
 import { writeFeeds } from './feeds'
-import { diagnostic, printJsonResult, BuildError, type BuildErrorFrame } from './errors'
+import { diagnostic, printJsonResult, BuildError, UnsafeBuildPath, type BuildErrorFrame } from './errors'
 import { copyAssetsTo, copyTree } from './assets'
 import { autoGenerateIndexes } from './generated-routes'
 import { extractTemplateData } from './template-data'
@@ -312,47 +322,199 @@ export type BuildOptions = BuildContextOptions & {
   context?: BuildContext
 }
 
+function unsafeLock(): never {
+  throw new UnsafeBuildPath('Unsafe or changed build lock.', {
+    file: '.snz/build.lock',
+    hint: 'Check the state directory and lock contents before retrying.',
+  })
+}
+
+function directoryId(path: string) {
+  const stat = lstatSync(path, { bigint: true })
+  if (!stat.isDirectory()) unsafeLock()
+  return [stat.dev, stat.ino, stat.birthtimeNs].join(':')
+}
+
+function ownerAlive(value: string) {
+  try {
+    process.kill(Number(value), 0)
+    return true
+  } catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === 'ESRCH') return false
+    throw error
+  }
+}
+
 async function acquireBuildLock(context: BuildContext) {
   const stateDir = join(context.rootDir, '.snz')
   const lockDir = join(stateDir, 'build.lock')
-  await mkdir(stateDir, { recursive: true })
+  const pid = join(lockDir, 'pid')
+  mkdirSync(stateDir, { recursive: true })
+  const state = directoryId(stateDir)
   const deadline = Date.now() + 30_000
 
+  function checkState() {
+    if (directoryId(stateDir) !== state) unsafeLock()
+  }
+
+  function owner() {
+    const stat = lstatSync(pid, { bigint: true, throwIfNoEntry: false })
+    if (!stat) return
+    if (!stat.isFile() || stat.nlink !== 1n || stat.size > 10n) unsafeLock()
+    const value = readFileSync(pid, 'utf8')
+    if (!/^[1-9]\d*$/.test(value) || Number(value) > 2147483647) unsafeLock()
+    return { value, id: [stat.dev, stat.ino, stat.ctimeNs].join(':') }
+  }
+
+  // Never recursively remove a path provided by the project. Even a stale
+  // lock may contain only its original pid file, or be empty after a crash.
+  function guard(lock: string, expected: ReturnType<typeof owner>) {
+    function checkDirectory() {
+      checkState()
+      if (directoryId(lockDir) !== lock) unsafeLock()
+    }
+    function check() {
+      checkDirectory()
+      if (readdirSync(lockDir).some((name) => name !== 'pid')) unsafeLock()
+      const current = owner()
+      if (current?.id !== expected?.id || current?.value !== expected?.value) unsafeLock()
+    }
+    function release() {
+      check()
+      if (expected) unlinkSync(pid)
+      checkDirectory()
+      rmdirSync(lockDir)
+    }
+    return { check, release }
+  }
+
+  let waitingOn: string | undefined
   while (Date.now() < deadline) {
+    checkState()
     try {
-      await mkdir(lockDir)
-      await Bun.write(join(lockDir, 'pid'), String(process.pid))
-      return async () => {
-        await rm(lockDir, { recursive: true, force: true })
-      }
+      mkdirSync(lockDir)
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
-      const owner = Number(await readFile(join(lockDir, 'pid'), 'utf8').catch(() => ''))
-      let alive = Number.isInteger(owner) && owner > 0
-      if (alive) {
-        try {
-          process.kill(owner, 0)
-        } catch {
-          alive = false
+      if (!(error instanceof Error && 'code' in error && error.code === 'EEXIST')) throw error
+      try {
+        const lock = directoryId(lockDir)
+        const age = Date.now() - lstatSync(lockDir).mtimeMs
+        if (age >= 2_000) {
+          const entry = owner()
+          if (!entry || !ownerAlive(entry.value)) {
+            if (waitingOn && waitingOn !== lock) unsafeLock()
+            guard(lock, entry).release()
+            continue
+          }
         }
-      }
-      const age =
-        Date.now() -
-        (await stat(lockDir)
-          .then((entry) => entry.mtimeMs)
-          .catch(() => 0))
-      if (!alive && age >= 2_000) {
-        await rm(lockDir, { recursive: true, force: true })
-        continue
+        waitingOn ??= lock
+      } catch (cause) {
+        // The current owner can release between our reads.
+        if (!(cause instanceof Error && 'code' in cause && cause.code === 'ENOENT')) throw cause
       }
       await Bun.sleep(25)
+      continue
     }
+    const lock = directoryId(lockDir)
+    guard(lock, undefined).check()
+    writeFileSync(pid, String(process.pid), { flag: 'wx' })
+    const entry = owner()
+    if (entry?.value !== String(process.pid)) unsafeLock()
+    return guard(lock, entry)
   }
 
   throw new BuildError('Timed out waiting for another build to finish.', {
     file: '.snz/build.lock',
     hint: 'Wait for the active build, or remove a stale .snz/build.lock after confirming no build process is running.',
   })
+}
+
+// Only repair builds need to detect project loaders changing their writable trees.
+// A preview owns both trees. Apply publishes its stage and keeps the project image cache.
+function repairStage(context: BuildContext, dryRun: boolean) {
+  const root = dryRun ? mkdtempSync(join(context.rootDir, '.sttc-preview-')) : undefined
+  const output = root ? join(root, 'output') : stagedDistDir(context)
+  const modules = join(context.rootDir, 'node_modules')
+  const cache = root ? join(root, 'cache') : join(modules, '.cache', 'sttc')
+  mkdirSync(output)
+  mkdirSync(cache, { recursive: true })
+  const parents = root ? [root] : [modules, join(modules, '.cache')]
+  const state = join(context.rootDir, '.snz')
+  const roots = new Map([...parents, output, cache, state].map((path) => [path, directoryId(path)]))
+  // Publication moves the previous dist aside and deletes it on success.
+  function publishedId() {
+    if (!dryRun && lstatSync(context.distDir, { throwIfNoEntry: false })) return directoryId(context.distDir)
+  }
+  const published = publishedId()
+  function changed(): never {
+    throw new UnsafeBuildPath('Repair paths changed during the build.')
+  }
+  function checkRoots() {
+    for (const [path, id] of roots) if (directoryId(path) !== id) changed()
+  }
+  function remove(path: string) {
+    checkRoots()
+    rmSync(path, { recursive: true })
+    roots.delete(path)
+  }
+
+  // No renderer writes occur during collection compilation. Check each entry before
+  // descending, so a replacement directory is neither traversed nor removed.
+  function scan(expected?: Map<string, string>) {
+    checkRoots()
+    const entries = expected ?? new Map<string, string>()
+    function visit(path: string, optional = false) {
+      const stat = lstatSync(path, { bigint: true, throwIfNoEntry: false })
+      if (!stat && optional) return
+      if (!stat || (!stat.isDirectory() && (!stat.isFile() || stat.nlink !== 1n))) changed()
+      const id = [stat.dev, stat.ino, stat.ctimeNs].join(':')
+      if (expected) {
+        if (expected.get(path) !== id) changed()
+        expected.delete(path)
+      } else entries.set(path, id)
+      if (stat.isDirectory()) {
+        for (const name of readdirSync(path)) visit(join(path, name))
+      }
+    }
+    visit(output)
+    visit(cache)
+    visit(join(state, 'components-catalog.md'), true)
+    visit(context.distDir, true)
+    if (expected?.size) changed()
+    return entries
+  }
+
+  let owned = true
+  return {
+    context: {
+      ...context,
+      get distDir() {
+        checkRoots()
+        return output
+      },
+      imageCacheRoot: cache,
+      beforeLoad() {
+        owned = false
+        const entries = scan()
+        return () => {
+          scan(entries)
+          owned = true
+        }
+      },
+    },
+    checkPublication() {
+      checkRoots()
+      if (publishedId() !== published) changed()
+    },
+    cleanup() {
+      if (!owned) return
+      remove(output)
+      if (root) {
+        remove(cache)
+        checkRoots()
+        rmdirSync(root)
+      }
+    },
+  }
 }
 
 function stagedDistDir(context: BuildContext) {
@@ -373,7 +535,7 @@ async function publishStagedDist(context: BuildContext, stageDir: string) {
   if (backedUp) await rename(context.distDir, backupDir)
   try {
     await rename(stageDir, context.distDir)
-    return backupDir
+    return backedUp ? backupDir : null
   } catch (err) {
     if (backedUp) await rename(backupDir, context.distDir)
     throw err
@@ -408,6 +570,12 @@ export async function build(options: BuildOptions = {}): Promise<BuildResult> {
   return checkedBuild(options)
 }
 
+/** Internal repair only. Revalidate after any lock wait, before staging or cache writes. */
+type Repair = { validate: () => void; dryRun: boolean }
+export function buildForRepair(options: BuildOptions, repair: Repair) {
+  return checkedBuild(options, undefined, undefined, undefined, repair)
+}
+
 /** Internal inspection only. A failed check never returns dependency evidence. */
 export async function buildWithDependencies(options: BuildOptions = {}) {
   const context = options.context ?? createBuildContext(options)
@@ -424,20 +592,33 @@ async function checkedBuild(
   current?: () => Promise<boolean>,
   edit?: Edit,
   inspection?: { current: DependencyCapture; siteUrl: string },
+  repair?: Repair,
 ): Promise<BuildResult> {
   const context = options.context ?? createBuildContext(options)
   const logger = options.logger ?? console
   const totalStarted = performance.now()
   const lockStarted = performance.now()
-  const releaseBuildLock = await acquireBuildLock(context)
+  const lock = await acquireBuildLock(context)
   const lockMs = Math.round(performance.now() - lockStarted)
-  const stageDir = stagedDistDir(context)
-  const stageContext = withDistDir(context, stageDir)
+  const preview = repair?.dryRun
+  let stage: ReturnType<typeof repairStage> | undefined
+  let normalStage: string | undefined
   let backupDir: string | null = null
   let result: BuildResult
 
   try {
-    await rm(stageDir, { recursive: true, force: true })
+    lock.check()
+    repair?.validate()
+    let stageContext
+    if (repair) {
+      stage = repairStage(context, repair.dryRun)
+      stageContext = stage.context
+    } else {
+      normalStage = stagedDistDir(context)
+      await rm(normalStage, { recursive: true, force: true })
+      stageContext = withDistDir(context, normalStage)
+    }
+    const stageDir = stageContext.distDir
     const capture =
       process.send &&
       (current || process.argv.includes('--dev-snapshot')) &&
@@ -463,19 +644,29 @@ async function checkedBuild(
       result = { timings: {}, routes: [changed.slug], totalMs: 0 }
       report = changed.report
     } else {
-      await seedBuildCache(context.distDir, stageDir, context.rootDir)
+      if (!preview) await seedBuildCache(context.distDir, stageDir, context.rootDir)
       const linkSources = new Map<string, BuildErrorFrame | null>()
-      result = await buildInto(stageContext, logger, linkSources, undefined, capture ? remember : undefined, inspection)
+      result = await buildInto(
+        stageContext,
+        logger,
+        linkSources,
+        lock.check,
+        undefined,
+        capture ? remember : undefined,
+        inspection,
+      )
 
       // A dev request can arrive during validation. Never serve a build that may still fail checks.
       t = performance.now()
+      // Launch checks run loaders again and catch their errors. Verify ownership outside that catch.
+      const afterLaunch = context.flags.launch ? stage?.context.beforeLoad() : undefined
       report = await runChecks({
         context: stageContext,
         allowBrokenLinks: context.flags.allowBrokenLinks,
         launch: context.flags.launch,
         validatedBuildInputs: true,
         linkSources,
-      })
+      }).finally(afterLaunch)
       const publicPath = (message: string) => message.replaceAll(stageDir, () => context.distDir)
       report.errors = report.errors.map(publicPath)
       report.warnings = report.warnings.map(publicPath)
@@ -485,15 +676,22 @@ async function checkedBuild(
     result.timings.check = Math.round(performance.now() - t)
     t = performance.now()
     if (current && !(await current())) throw superseded
-    if (changed) publishText(context.distDir, stageDir, changed.files)
-    else backupDir = await publishStagedDist(context, stageDir)
+    lock.check()
+    if (!preview) {
+      stage?.checkPublication()
+      if (changed) publishText(context.distDir, stageDir, changed.files)
+      else {
+        backupDir = await publishStagedDist(context, stageDir)
+        stage = undefined // The stage has moved, even on first publication without a backup.
+      }
+    }
     if (snapshot && process.send) {
       try {
         snapshot.output = changed ? changed.stamp(changed.files) : outputStamp(context.distDir)()
         process.send(JSON.stringify(snapshot))
       } catch {}
     }
-    result.timings.publish = Math.round(performance.now() - t)
+    if (!preview) result.timings.publish = Math.round(performance.now() - t)
     result.totalMs = Math.round(performance.now() - totalStarted)
     if (process.argv.includes('--profile')) {
       logger.log(
@@ -511,18 +709,23 @@ async function checkedBuild(
     if (backupDir) await restorePublishedDist(context, backupDir)
     throw err
   } finally {
-    await rm(stageDir, { recursive: true, force: true })
-      .catch((error: unknown) => {
-        if (current) throw error
-      })
-      .finally(releaseBuildLock)
+    try {
+      stage?.cleanup()
+      if (normalStage)
+        await rm(normalStage, { recursive: true, force: true }).catch((error: unknown) => {
+          if (current) throw error
+        })
+    } finally {
+      lock.release()
+    }
   }
 }
 
 async function buildInto(
-  context: BuildContext,
+  context: BuildContext & { imageCacheRoot?: string; beforeLoad?: () => () => void },
   logger: BuildLogger,
   linkSources: Map<string, BuildErrorFrame | null>,
+  checkLock: () => void,
   encodePlan?: Record<string, ImageEncodeOptions>,
   capture?: (snapshot: Snapshot) => void,
   inspection?: { current: DependencyCapture; siteUrl: string },
@@ -586,7 +789,7 @@ async function buildInto(
   const imageRoots = await imageSourceRoots(context.rootDir)
   const imagesDist = join(context.distDir, 'assets', 'images')
   // Build cache, not public output. Vercel keeps node_modules between builds, so this survives deploys.
-  const imageCacheRoot = join(context.rootDir, 'node_modules', '.cache', 'sttc')
+  const imageCacheRoot = context.imageCacheRoot ?? join(context.rootDir, 'node_modules', '.cache', 'sttc')
   const assetsDist = join(context.distDir, 'assets')
   await mkdir(imagesDist, { recursive: true })
   await assertUniqueImageNames(...imageRoots)
@@ -670,13 +873,14 @@ async function buildInto(
   })
   scriptBlocks.push(...routeScripts.flat())
 
+  const afterLoad = context.beforeLoad?.()
   const contentRoutes = await compileContentFrom({
     rootDir: context.rootDir,
     srcDir: context.srcDir,
     siteUrl: site.url,
     markLinks: true,
     dependencies,
-  })
+  }).finally(afterLoad)
   const contentByslug = new Map<string, ContentRoute>()
   const contentStart = sourceRoutes.length
   for (const route of contentRoutes) {
@@ -723,7 +927,7 @@ async function buildInto(
     }
     linkSources.clear()
     if (inspection) inspection.current = new DependencyCapture(context.rootDir)
-    const result = await buildInto(context, logger, linkSources, imageOptions, capture, inspection)
+    const result = await buildInto(context, logger, linkSources, checkLock, imageOptions, capture, inspection)
     result.timings['image-plan'] = Math.round(performance.now() - t0 - result.totalMs)
     return result
   }
@@ -757,6 +961,7 @@ async function buildInto(
   await writeRobots(context.distDir, site.url, site.robots?.groups)
   await writeFeeds(context.distDir, site, posts)
 
+  checkLock()
   await writeComponentsReadme(context.rootDir, templates, schemas)
 
   const routeExtrasBySlug = new Map(

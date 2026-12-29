@@ -1,8 +1,10 @@
 // Auto-generates the project-local component catalog from inline schemas.
 
-import { mkdir, readFile, writeFile } from 'fs/promises'
+import { closeSync, constants, lstatSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'fs'
+import { mkdir } from 'fs/promises'
 import { join } from 'path'
 import type { ComponentSchema, SchemaAttr } from './compose'
+import { UnsafeBuildPath } from './errors'
 
 export async function writeComponentsReadme(
   root: string,
@@ -122,9 +124,41 @@ export async function writeComponentsReadme(
   const docsDir = join(root, '.snz')
   const path = join(docsDir, 'components-catalog.md')
   await mkdir(docsDir, { recursive: true })
-  const prev = await readFile(path, 'utf8').catch(() => null)
-  if (prev !== next) {
-    await writeFile(path, next)
+
+  // Collection loaders run after preflight. Never read or truncate a catalog alias.
+  function checkCatalog() {
+    const dir = lstatSync(docsDir)
+    const file = dir.isDirectory() && lstatSync(path, { throwIfNoEntry: false })
+    if (file === false || (file && (!file.isFile() || file.nlink !== 1))) {
+      throw new UnsafeBuildPath('Unsafe component catalog.', {
+        file: '.snz/components-catalog.md',
+        hint: 'Check that .snz is a directory and the catalog is a regular file without links.',
+      })
+    }
+    return file
+  }
+  const previous = checkCatalog()
+  if (previous) {
+    const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW)
+    try {
+      if (readFileSync(fd, 'utf8') === next) return
+    } finally {
+      closeSync(fd)
+    }
+  }
+  const temp = path + '.' + crypto.randomUUID() + '.tmp'
+  const fd = openSync(temp, 'wx', previous ? previous.mode & 0o777 : 0o666)
+  try {
+    try {
+      writeFileSync(fd, next)
+    } finally {
+      closeSync(fd)
+    }
+    checkCatalog()
+    renameSync(temp, path)
+  } catch (error) {
+    unlinkSync(temp)
+    throw error
   }
 }
 

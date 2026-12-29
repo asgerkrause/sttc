@@ -18,6 +18,76 @@ Request `--json` only when `output.json` exists. Validate the returned version a
 
 Machine errors include a stable `code`. Use `INVALID_ARGUMENT` for rejected CLI arguments, `BUILD_ERROR` for reported build or check errors and `UNEXPECTED_ERROR` for other caught exceptions. Warnings use `WARNING`. These categories preserve existing messages and source coordinates. Older v1 producers may omit codes.
 
+## Preview and repair component quotes
+
+Use a trusted site with no other writers. Verify project paths first, including the
+[state and cache directories](#recover-after-a-refusal-or-interruption).
+Preview with `sttc check --fix --dry-run --json`. If preview proposes edits, review
+each one and verify that the files and paths are unchanged before applying with
+`sttc check --fix --json`.
+
+Preview runs a fresh check against temporary output. It leaves source and existing `dist/` alone.
+A proposed edit means the page still fails, so preview exits 1. Apply checks the current source
+again, replaces only the proposed single quote delimiters with double quotes, then runs a fresh
+check. Each invocation plans independently.
+A successful check publishes `dist/` unless previewing. Failure leaves published output alone.
+If another error remains, apply exits 1 and reports the edits already made. It stops after one call.
+Repair redacts diagnostic details, including warnings, because they can contain source values.
+
+Version 1 `check` results in repair mode add `dryRun` and `fixes`. Each entry identifies one
+delimiter in the original file. Lines and columns start at 1. Offsets start at 0. Columns and
+offsets count UTF-16 code units, including a leading BOM. An empty array means no proposed
+or applied changes. Without `--json`, read the same positions as `file:line:column`.
+
+```json
+{"file":"src/pages/index.html","line":5,"column":13,"offset":161,"replacement":"\""}
+```
+
+Only a fresh parser error on a single, known, top-level component in an authored page qualifies.
+Repeated calls, nested components, dynamic attributes, ambiguous HTML and unsupported markup
+require manual correction. Ordinary HTML attributes stay as written. Repair rejects linked paths,
+nonregular or multiply linked page files, invalid UTF-8 and unsafe modes. It checks the original
+bytes and file identity again before replacing the page by rename in its own directory.
+This preserves BOM, line endings and permission bits. Replacement creates a new inode and may
+drop extended metadata. Interruption can leave a temporary file or directory,
+or an applied edit without a final report. Inspect the source for edits already made.
+
+The build lock coordinates STTC builds. Each repair build checks paths again after acquiring it.
+STTC checks the state and lock directories before removing a lock. Cleanup removes only the
+verified PID file and an empty lock directory. Unexpected contents require manual inspection.
+These checks and the following filesystem operations are separate. A concurrent writer can still
+swap paths or change files between them, including just before the page rename. Stop other writers
+before running repair.
+
+Both modes can update `.snz/`. After collection loaders run, STTC refuses a linked or
+nonregular `.snz/components-catalog.md`. It replaces a changed catalog by renaming a file
+in the same directory. Apply can also update `node_modules/.cache/sttc/`. Preview
+creates fresh output and a private image cache under `.sttc-preview-*/` after acquiring the
+build lock. It skips publication. Apply checks the previous `dist/` directory identity before publishing.
+
+Both modes check the stage, image cache, component catalog and previous output tree
+before and after collection loaders run, including
+on each image pass and during `--launch` validation. Even if a loader throws, a changed entry
+blocks publication and leaves the affected trees for inspection.
+Loaders run trusted project code and can have their own side effects.
+Their stdout is suppressed. Repair cannot be combined with `--skip-build`.
+`--dry-run` requires `--fix`. Neither option applies to `doctor` or `build`.
+
+### Recover after a refusal or interruption
+
+**Stop before another build or check.** Ordinary checks rebuild by default. A linked cache
+file can redirect a write into an authored page or published output.
+
+1. Stop other writers. Disable any loader that changed these paths. Disabling it leaves existing links in place.
+2. Inspect `src/`, `content/`, `dist/`, `.snz/`, `node_modules/.cache/sttc/`, `.sttc-preview-*/`
+   and `dist.__next-*/` for unexpected symlinks, hard links and replacements. Check parent directories,
+   permissions and file identities without following links.
+3. Confirm which entry belongs to the generated cache or stage. Unlink only that entry,
+   preserving its target. Never truncate a linked file or delete an unverified directory.
+   If ownership is uncertain, leave the files in place and resolve it with the project owner.
+4. Verify source and published bytes against a trusted copy. Only after the paths are safe,
+   preview again and review any remaining edits.
+
 ## Route owners and file impact
 
 Use [inspection](./dependencies.md) only in a trusted project. Both commands run loaders and publish a fresh checked production build to `dist/`. They accept one optional `--json` flag. They never accept `--skip-build` or `--allow-broken-links`.
@@ -26,7 +96,7 @@ Use [inspection](./dependencies.md) only in a trusted project. Both commands run
 - `sttc inspect /work/ --json` limits `routes` to one owner and includes its file's `impact` unless generated.
 - `sttc impact src/shell.html --json` returns `impact` with the queried `file` and [lookup fields](./dependencies.md#read-the-result). Its `routes` lists owners of direct and potential consumers. Check `shell` and `global` separately even when `routes` is empty.
 
-Version 1 successes include `effects` for the file or the whole site, site-wide `uncertainImages` and a `next` instruction. Loader stdout is suppressed. Run `sttc build` for detailed warnings. On any failure discard previous evidence. A caught error exits 1 and omits the report. Build diagnostics may contain local paths.
+Version 1 successes include `effects` for the file or the whole site, site-wide `uncertainImages` and a `next` instruction. Loader stdout is suppressed. On any failure discard previous evidence. A caught error exits 1 and omits the report. Build diagnostics may contain local paths.
 
 ## Astro migration
 
@@ -61,6 +131,8 @@ Read `performance.routes` for local file bytes and `performance.comparison` for 
 A limit violation exits 1 with diagnostics and measurements. See [performance budgets](./performance-audit.md).
 
 ## Build and check results
+
+After a refusal or interruption, [verify project paths](#recover-after-a-refusal-or-interruption) before any build or check.
 
 `sttc build --json` and `sttc check --json` write exactly one JSON object and a newline to stdout on successful completion or caught failure. Human output remains the default. No global console methods are replaced.
 

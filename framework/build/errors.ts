@@ -69,6 +69,16 @@ export class BuildError extends Error {
   }
 }
 
+// Repair can report the failure category without forwarding paths or loader messages.
+export class UnsafeBuildPath extends BuildError {
+  constructor(message = 'Unsafe or changed repair input.', ctx?: BuildErrorContext) {
+    super(message, ctx)
+  }
+}
+
+export const repairSafety =
+  'Inspect source, dist/, .snz/, node_modules/.cache/sttc/ and staging directories for unexpected links before any build or check.'
+
 export function lineOf(source: string, index: number) {
   let line = 1
   for (let i = 0; i < index && i < source.length; i++) if (source[i] === '\n') line++
@@ -105,6 +115,7 @@ export function jsonResult(
   profile?: { timings: Record<string, number>; totalMs: number },
   outputs?: string[],
   performance?: import('./performance-audit').PerformanceReport,
+  repair?: { dryRun: boolean; fixes: import('./check-fix').QuoteFix[] },
 ) {
   return JSON.stringify({
     version: jsonVersion,
@@ -121,6 +132,7 @@ export function jsonResult(
     profile,
     outputs,
     performance,
+    ...repair,
   })
 }
 

@@ -1358,7 +1358,10 @@ if (import.meta.main) {
   const allowBrokenLinks = process.argv.includes('--allow-broken-links')
   const launch = process.argv.includes('--launch')
   const json = process.argv.includes('--json')
-  if (json) {
+  if (process.argv.includes('--fix')) {
+    const { runCheckFix } = await import('./check-fix')
+    await runCheckFix(json, process.argv.includes('--dry-run'))
+  } else if (json) {
     if (!skipBuild) {
       const { runBuildCli } = await import('./index')
       await runBuildCli('check')
