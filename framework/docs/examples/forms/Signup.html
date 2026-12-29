@@ -1,0 +1,62 @@
+<!--
+  @desc Sign up for stories or book a reading.
+  @attr booking Include the reading session picker and use the booking endpoint.
+-->
+<form class="s signup" method="post" action="{#if booking}/booking-request{:else}/signup{/if}">
+  <h2>{#if booking}Book a reading{:else}Get the next story{/if}</h2>
+  <label>Email address (required)
+    <input name="email" type="email" autocomplete="email" required>
+  </label>
+  {#if booking}
+  <label>Session (required)
+    <select name="session" required>
+      <option value="">Choose a session</option>
+      <option value="morning">Morning</option>
+      <option value="evening">Evening</option>
+    </select>
+  </label>
+  {/if}
+  <button type="submit" disabled>{#if booking}Book a seat{:else}Subscribe{/if}</button>
+  <p role="status" aria-live="polite" tabindex="-1"></p>
+  <noscript>Enable JavaScript to submit this form.</noscript>
+</form>
+
+<style>
+  .signup { max-width: 40ch; }
+  .signup :is(input, select) { display: block; width: 100%; }
+  .signup button { background: var(--text); color: var(--canvas); outline-color: var(--text); text-align: center; }
+</style>
+
+<script>
+const button = el.querySelector('button')
+const status = el.querySelector('[role="status"]')
+const fields = el.querySelectorAll('input, select')
+const kind = el.elements.namedItem('session') ? 'booking' : 'signup'
+async function submit(event) {
+  event.preventDefault()
+  if (button.disabled) return
+  const body = new URLSearchParams(new FormData(el))
+  button.disabled = true
+  for (const field of fields) field.disabled = true
+  status.textContent = 'Sending…'
+  let message = 'Could not confirm. Try again.'
+  try {
+    const response = await fetch(el.action, { method: 'POST', body, redirect: 'error' })
+    if (response.status === 422) message = 'Check your details and try again.'
+    if (response.status !== 201 || (await response.json()).confirmed !== kind) throw new Error('Missing receipt')
+  } catch {
+    for (const field of fields) field.disabled = false
+    status.textContent = message
+    button.textContent = 'Try again'
+    button.disabled = false
+    button.focus()
+    return
+  }
+  status.textContent = kind === 'booking' ? 'Booking confirmed.' : 'Signup confirmed.'
+  status.focus()
+  window.snz.track(kind + '_confirmed')
+}
+el.addEventListener('submit', submit)
+button.disabled = false
+return () => el.removeEventListener('submit', submit)
+</script>
