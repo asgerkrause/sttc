@@ -1,7 +1,7 @@
 import { existsSync, lstatSync } from 'fs'
 import { basename, extname, join, posix, relative, sep } from 'path'
 import { publicPathFromSlug } from '../runtime/lib/paths.js'
-import { extractBuiltPublicAssetRefs, valueAssetRefs } from './check'
+import { assetCandidates, extractBuiltPublicAssetRefs, valueAssetRefs } from './check'
 import type { ComposeInstance } from './compose'
 import type { ContentCollectionConfig, ContentRoute } from './content'
 import type { ImageMeta, ImageSourceRoot } from './images'
@@ -27,17 +27,29 @@ function possibleImagePath(src: string) {
 }
 
 // Match the checker's distPath treatment of escaped names and dot segments.
-function checkerImage(ref: string) {
+function checkerPath(ref: string) {
   try {
     ref = decodeURIComponent(ref)
   } catch {
     // The checker keeps malformed escapes literal.
   }
-  return posix.normalize(ref).startsWith('/assets/images/')
+  return posix.normalize(ref)
+}
+
+function checkerImage(refs: string[], direct?: string) {
+  for (const ref of refs) {
+    for (const candidate of assetCandidates(ref)) {
+      const path = checkerPath(candidate)
+      if (!path.startsWith('/assets/images/')) continue
+      // Even a direct URL can hide a fallback to a different master.
+      if (!direct || (path !== direct && path.endsWith('.webp'))) return true
+    }
+  }
+  return false
 }
 
 function textImage(src: string, siteUrl: string) {
-  return src.includes('/assets/') && extractBuiltPublicAssetRefs(src, siteUrl).some(checkerImage)
+  return src.includes('/assets/') && checkerImage(extractBuiltPublicAssetRefs(src, siteUrl))
 }
 
 // Resolve shared markup at its consumer. Shell-relative URLs have no single base.
@@ -55,16 +67,17 @@ function imageSource(key: string, path: string, siteUrl: string) {
     return textImage(src, siteUrl) ? null : undefined
   }
   if (opaque) return null
+  const refs = valueAssetRefs(src.trim(), siteUrl)
   if (!url.pathname.startsWith('/assets/images/')) {
     // The checker can find an asset below the route root or before URL dot-segment normalization.
     if (url.pathname.includes('/assets/images/') || src.includes('/assets/images/')) return null
     if (src.includes('/assets/') && src.includes('%')) return null
     // Whole attributes preserve punctuation that ends a free-text match.
-    if (valueAssetRefs(src.trim(), siteUrl).some(checkerImage)) return null
+    if (checkerImage(refs)) return null
     return textImage(src, siteUrl) ? null : undefined
   }
   const name = url.pathname.match(/^\/assets\/images\/([^/]+)\.webp$/)?.[1]
-  return name ? 'image:' + name : null
+  return name && !checkerImage(refs, url.pathname) ? 'image:' + name : null
 }
 
 function imageQuery(src: string) {
