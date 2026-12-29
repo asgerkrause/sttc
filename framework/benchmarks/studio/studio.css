@@ -1,0 +1,45 @@
+body {
+  margin: 0 auto;
+  max-width: 1280px;
+  padding: 0 5vw;
+  background: #f9f6ec;
+  color: #241637;
+  font: 1.125rem/1.45 system-ui, sans-serif;
+}
+nav {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  padding: 1.25rem 0;
+  border-bottom: 1px solid;
+}
+a { color: inherit; text-underline-offset: .25em }
+a:first-child { font-weight: 850; letter-spacing: -.05em; text-decoration: none }
+main {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  align-items: center;
+  gap: 5vw;
+  padding: 5vw 0;
+}
+img { width: 100%; height: auto; grid-column: 2; grid-row: 1 }
+@media (prefers-reduced-motion: no-preference) {
+  img { animation: arrive 900ms ease-out both }
+}
+@keyframes arrive { from { transform: scale(.88) rotate(-6deg) } to { transform: none } }
+h1 { margin: 0; font: bold min(7vw, 7rem)/.95 Georgia, serif; letter-spacing: -.04em }
+p { max-width: 36ch; margin: 1.5rem 0 3rem }
+form { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .5rem }
+label, output { grid-column: 1 / -1; font-size: 1rem }
+output { min-height: 1.5em }
+input, button { border: 1px solid #241637; padding: .8rem; font: inherit; border-radius: 0 }
+input { min-width: 0; background: transparent }
+button { background: #241637; color: white; cursor: pointer }
+:focus-visible { outline: 3px solid #7739da; outline-offset: 2px }
+@media (max-width: 800px) {
+  main { grid-template-columns: 1fr }
+  img { grid-column: 1; max-height: 35vh; object-fit: contain; background: #ff572e }
+  h1 { font-size: 13vw }
+  p { margin: 1rem 0 1.5rem }
+  input, button { font-size: 1rem }
+}
