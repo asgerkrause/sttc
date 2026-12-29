@@ -1,5 +1,14 @@
 import { afterEach, expect, test } from 'bun:test'
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { migrateAstro } from '../build/astro-migration'
@@ -10,7 +19,7 @@ afterEach(() => {
 })
 
 function fixture() {
-  const root = mkdtempSync(join(tmpdir(), 'astro-test-'))
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'astro-test-')))
   roots.push(root)
   const source = join(root, 'source')
   mkdirSync(join(source, 'src/pages'), { recursive: true })
@@ -36,6 +45,7 @@ test('reject whole near misses, including content outside main and active markup
     page('<h1>A</h1><b>Lost</b>'),
     page('<p>{{slot}}</p>'),
     page().replace('<main>', '<aside>Lost</aside><main>'),
+    page().replace('<title>', '<meta charset="utf-8"><title>'),
     page().replace('</head>', '<meta name="author" content="A"></head>'),
     page() + '<p>Lost</p>',
   ]
@@ -103,6 +113,22 @@ test('refuse existing, overlapping, traversal and symlink destinations', async (
   expect(readdirSync(source)).toEqual(['src'])
 })
 
+test('destination ancestors must be distinct directories even when case differs', async () => {
+  const { root, source } = fixture()
+  await Bun.write(join(source, 'src/pages/index.astro'), page())
+  const other = join(root, 'SOURCE')
+  const target = join(other, 'src/pages/new')
+  if (existsSync(other)) {
+    await expect(migrateAstro(source, { target, write: true })).rejects.toThrow('overlap')
+  } else {
+    mkdirSync(join(other, 'src/pages'), { recursive: true })
+    await migrateAstro(source, { target, write: true })
+    expect(existsSync(join(target, 'src/pages/index.html'))).toBe(true)
+  }
+  expect(readdirSync(join(source, 'src/pages'))).toEqual(['index.astro'])
+  await expect(migrateAstro(source, { target: join(source, 'src/pages/new'), write: true })).rejects.toThrow('overlap')
+})
+
 test('write only supported pages once into a new starter and preserve source', async () => {
   const { source, target } = fixture()
   const home = join(source, 'src/pages/index.astro')
@@ -142,6 +168,7 @@ test('do not follow source symlinks or convert broken inputs and their dependent
 for (const body of [
   '<h2>Price</h2><h2>Price</h2>',
   '<h1>C</h1><h2>C++</h2>',
+  '<h1>Tabbed\t heading</h1>',
   '<h1>Wrapped\n heading</h1>',
   '<a href="/">A</a>\n<a href="/">B</a>',
 ]) {
@@ -174,3 +201,39 @@ for (const link of ['src/pages/about.md', 'public/about.html', 'src/pages/about'
     expect(files.filter((f) => !f.reason).map((f) => f.route)).toEqual(link === 'public' ? [] : ['/about-us/'])
   })
 }
+
+test('refuse aliases of the source and nested directories without requiring mount privileges', async () => {
+  const { root, source, target } = fixture()
+  await Bun.write(join(source, 'src/pages/index.astro'), page())
+  mkdirSync(join(root, 'alias/child'), { recursive: true })
+  // Isolate the fs mock from other tests. Only directory identity changes.
+  const script = `
+    import fs from 'node:fs'
+    import { mock } from 'bun:test'
+    import assert from 'node:assert/strict'
+    import { resolve } from 'node:path'
+    const source = resolve('source')
+    const alias = resolve('alias')
+    const { lstatSync } = fs
+    let original = source
+    let mounted = alias
+    mock.module('node:fs', () => ({
+      ...fs,
+      lstatSync: (path, options) => lstatSync(path === mounted ? original : path, options),
+    }))
+    const { migrateAstro } = await import(process.argv[1])
+    const write = () => migrateAstro(source, { target: 'alias/child/new', write: true })
+    await assert.rejects(write(), /overlap/)
+    original = resolve('source/src/pages')
+    await assert.rejects(write(), /overlap/)
+    await migrateAstro(source, { target: 'target', write: true })
+    mounted = resolve('source/src/pages')
+    original = source
+    await assert.rejects(migrateAstro(source), /Repeated source directory/)
+  `
+  const engine = join(import.meta.dir, '../build/astro-migration.ts')
+  const proc = Bun.spawnSync([process.execPath, '-e', script, engine], { cwd: root })
+  expect(proc.exitCode, proc.stderr.toString()).toBe(0)
+  expect(readdirSync(join(root, 'alias/child'))).toEqual([])
+  expect(existsSync(join(target, 'src/pages/index.html'))).toBe(true)
+})
