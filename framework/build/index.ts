@@ -1,4 +1,14 @@
-import { lstatSync, mkdirSync, readdirSync, readFileSync, rmdirSync, unlinkSync, writeFileSync } from 'fs'
+import {
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmdirSync,
+  rmSync,
+  unlinkSync,
+  writeFileSync,
+} from 'fs'
 import { mkdir, readFile, rename, rm, writeFile } from 'fs/promises'
 import { join } from 'path'
 import { createComposer, runtimeRequired, staticMarkup, staticNavigation } from './compose'
@@ -418,6 +428,50 @@ async function acquireBuildLock(context: BuildContext) {
   })
 }
 
+// A dry run has no publication destination. Keep its cold image cache beside
+// the checked output and verify both directories before using or removing them.
+function previewStage(context: BuildContext) {
+  const root = mkdtempSync(join(context.rootDir, '.sttc-preview-'))
+  const rootId = directoryId(root)
+  const output = join(root, 'output')
+  const cache = join(root, 'cache')
+  function verify(path: string, id: string) {
+    if (directoryId(path) !== id) throw new BuildError('Preview stage changed during the build.')
+  }
+  function create(path: string) {
+    verify(root, rootId)
+    mkdirSync(path)
+    return directoryId(path)
+  }
+  const outputId = create(output)
+  const cacheId = create(cache)
+  function check() {
+    verify(root, rootId)
+    verify(output, outputId)
+    verify(cache, cacheId)
+  }
+  return {
+    context: {
+      ...context,
+      get distDir() {
+        check()
+        return output
+      },
+      imageCacheRoot: cache,
+      checkStage: check,
+    },
+    cleanup() {
+      check()
+      rmSync(output, { recursive: true })
+      verify(root, rootId)
+      verify(cache, cacheId)
+      rmSync(cache, { recursive: true })
+      verify(root, rootId)
+      rmdirSync(root)
+    },
+  }
+}
+
 function stagedDistDir(context: BuildContext) {
   return `${context.distDir}.__next-${process.pid}-${Date.now()}`
 }
@@ -472,8 +526,9 @@ export async function build(options: BuildOptions = {}): Promise<BuildResult> {
 }
 
 /** Internal repair only. Revalidate after any lock wait, before staging or cache writes. */
-export function buildForRepair(options: BuildOptions, validate: () => void) {
-  return checkedBuild(options, undefined, undefined, undefined, validate)
+type Repair = { validate: () => void; dryRun: boolean }
+export function buildForRepair(options: BuildOptions, repair: Repair) {
+  return checkedBuild(options, undefined, undefined, undefined, repair)
 }
 
 /** Internal inspection only. A failed check never returns dependency evidence. */
@@ -492,7 +547,7 @@ async function checkedBuild(
   current?: () => Promise<boolean>,
   edit?: Edit,
   inspection?: { current: DependencyCapture; siteUrl: string },
-  validateRepairPaths?: () => void,
+  repair?: Repair,
 ): Promise<BuildResult> {
   const context = options.context ?? createBuildContext(options)
   const logger = options.logger ?? console
@@ -500,15 +555,24 @@ async function checkedBuild(
   const lockStarted = performance.now()
   const lock = await acquireBuildLock(context)
   const lockMs = Math.round(performance.now() - lockStarted)
-  const stageDir = stagedDistDir(context)
-  const stageContext = withDistDir(context, stageDir)
+  let preview: ReturnType<typeof previewStage> | undefined
+  let normalStage: string | undefined
   let backupDir: string | null = null
   let result: BuildResult
 
   try {
     lock.check()
-    validateRepairPaths?.()
-    await rm(stageDir, { recursive: true, force: true })
+    repair?.validate()
+    let stageContext
+    if (repair?.dryRun) {
+      preview = previewStage(context)
+      stageContext = preview.context
+    } else {
+      normalStage = stagedDistDir(context)
+      await rm(normalStage, { recursive: true, force: true })
+      stageContext = withDistDir(context, normalStage)
+    }
+    const stageDir = stageContext.distDir
     const capture =
       process.send &&
       (current || process.argv.includes('--dev-snapshot')) &&
@@ -534,7 +598,7 @@ async function checkedBuild(
       result = { timings: {}, routes: [changed.slug], totalMs: 0 }
       report = changed.report
     } else {
-      await seedBuildCache(context.distDir, stageDir, context.rootDir)
+      if (!preview) await seedBuildCache(context.distDir, stageDir, context.rootDir)
       const linkSources = new Map<string, BuildErrorFrame | null>()
       result = await buildInto(
         stageContext,
@@ -565,15 +629,17 @@ async function checkedBuild(
     t = performance.now()
     if (current && !(await current())) throw superseded
     lock.check()
-    if (changed) publishText(context.distDir, stageDir, changed.files)
-    else backupDir = await publishStagedDist(context, stageDir)
+    if (!preview) {
+      if (changed) publishText(context.distDir, stageDir, changed.files)
+      else backupDir = await publishStagedDist(context, stageDir)
+    }
     if (snapshot && process.send) {
       try {
         snapshot.output = changed ? changed.stamp(changed.files) : outputStamp(context.distDir)()
         process.send(JSON.stringify(snapshot))
       } catch {}
     }
-    result.timings.publish = Math.round(performance.now() - t)
+    if (!preview) result.timings.publish = Math.round(performance.now() - t)
     result.totalMs = Math.round(performance.now() - totalStarted)
     if (process.argv.includes('--profile')) {
       logger.log(
@@ -591,16 +657,20 @@ async function checkedBuild(
     if (backupDir) await restorePublishedDist(context, backupDir)
     throw err
   } finally {
-    await rm(stageDir, { recursive: true, force: true })
-      .catch((error: unknown) => {
-        if (current) throw error
-      })
-      .finally(lock.release)
+    try {
+      preview?.cleanup()
+      if (normalStage)
+        await rm(normalStage, { recursive: true, force: true }).catch((error: unknown) => {
+          if (current) throw error
+        })
+    } finally {
+      lock.release()
+    }
   }
 }
 
 async function buildInto(
-  context: BuildContext,
+  context: BuildContext & { imageCacheRoot?: string; checkStage?: () => void },
   logger: BuildLogger,
   linkSources: Map<string, BuildErrorFrame | null>,
   checkLock: () => void,
@@ -667,7 +737,7 @@ async function buildInto(
   const imageRoots = await imageSourceRoots(context.rootDir)
   const imagesDist = join(context.distDir, 'assets', 'images')
   // Build cache, not public output. Vercel keeps node_modules between builds, so this survives deploys.
-  const imageCacheRoot = join(context.rootDir, 'node_modules', '.cache', 'sttc')
+  const imageCacheRoot = context.imageCacheRoot ?? join(context.rootDir, 'node_modules', '.cache', 'sttc')
   const assetsDist = join(context.distDir, 'assets')
   await mkdir(imagesDist, { recursive: true })
   await assertUniqueImageNames(...imageRoots)
@@ -758,6 +828,7 @@ async function buildInto(
     markLinks: true,
     dependencies,
   })
+  context.checkStage?.()
   const contentByslug = new Map<string, ContentRoute>()
   const contentStart = sourceRoutes.length
   for (const route of contentRoutes) {

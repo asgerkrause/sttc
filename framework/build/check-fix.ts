@@ -3,16 +3,13 @@ import {
   fchmodSync,
   fsyncSync,
   lstatSync,
-  mkdtempSync,
   openSync,
   readFileSync,
   readdirSync,
   renameSync,
-  rmSync,
   unlinkSync,
   writeFileSync,
 } from 'fs'
-import { join } from 'path'
 import { createBuildContext } from './build-context'
 import { checkBuildPaths } from './performance-audit'
 import { BuildError, diagnostic, jsonResult, lineOf } from './errors'
@@ -199,17 +196,12 @@ export async function runCheckFix(json: boolean, dryRun: boolean) {
   const context = createBuildContext()
   const warnings: string[] = []
   const logger = { log: () => {}, warn: () => warnings.push('Build warning. Run sttc check for details.') }
-  const build = () => buildForRepair({ context, logger }, inputs)
+  const build = () => buildForRepair({ context, logger }, { validate: inputs, dryRun })
   let fixes: QuoteFix[] = []
-  let preview: string | undefined
   let failure: BuildError | undefined
   let profile
   try {
     const before = inputs()
-    if (dryRun) {
-      preview = mkdtempSync(join(context.rootDir, '.sttc-preview-'))
-      context.distDir = join(preview, 'dist')
-    }
     let result
     try {
       result = await build()
@@ -242,8 +234,6 @@ export async function runCheckFix(json: boolean, dryRun: boolean) {
             },
           )
     process.exitCode = 1
-  } finally {
-    if (preview) rmSync(preview, { recursive: true, force: true })
   }
   const send = process.send ?? console.log
   if (json)

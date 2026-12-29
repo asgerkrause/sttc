@@ -60,8 +60,11 @@ These checks and the following filesystem operations are separate. A concurrent 
 swap paths or change files between them, including just before the page rename. Stop other writers
 before running repair.
 
-Both modes can update `.snz/` and `node_modules/.cache/sttc/`. Preview stages under
-`.sttc-preview-*/` in the project root. Trusted loaders can run project code with their own
+Both modes can update `.snz/`. Apply can also update `node_modules/.cache/sttc/`. Preview
+creates fresh output and a private image cache under `.sttc-preview-*/` after acquiring the
+build lock. It skips publication and checks directory identity before cleanup. If another
+writer replaces the stage, inspect any remaining directories manually.
+Trusted loaders can run project code with their own
 side effects. Their stdout is suppressed. Repair cannot be combined with `--skip-build`.
 `--dry-run` requires `--fix`. Neither option applies to `doctor` or `build`.
 

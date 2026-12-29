@@ -160,14 +160,18 @@ test('an applied repair stays visible on launch failure and the next check recov
 async function lockedPreview(cwd: string, change: () => Promise<void>) {
   const lock = join(cwd, '.snz/build.lock')
   await Bun.write(join(lock, 'pid'), String(process.pid))
+  // Backdate the live lock so the waiter reads its PID immediately.
+  await utimes(join(lock, 'pid'), new Date(0), new Date(0))
+  await utimes(lock, new Date(0), new Date(0))
   const held = await lstat(lock)
   const proc = Bun.spawn([bin, 'check', '--fix', '--dry-run', '--json'], { cwd, stdout: 'pipe', timeout: 10000 })
   try {
     const deadline = Date.now() + 3000
-    while (!(await readdir(cwd)).some((name) => name.startsWith('.sttc-preview-'))) {
+    while ((await stat(join(lock, 'pid'))).atimeMs === 0) {
       if (Date.now() > deadline) throw new Error('Preview did not start')
       await Bun.sleep(10)
     }
+    expect((await readdir(cwd)).filter((name) => name.startsWith('.sttc-preview-'))).toEqual([])
     await change()
   } finally {
     if ((await lstat(lock)).ino === held.ino) {
@@ -275,6 +279,57 @@ async function loader(cwd: string, source: string) {
     'src/templates/case.html': '<p>{{title}}</p>{{body}}',
   }))
     await Bun.write(join(cwd, name), text)
+}
+
+test('packed preview checks a fresh stage without publishing or reusing the image cache', async () => {
+  const { cwd } = await starter()
+  const cache = join(cwd, 'node_modules/.cache/sttc/og.json')
+  const published = join(cwd, 'dist/assets/og.webp')
+  await Bun.write(cache, 'untrusted')
+  await Bun.write(published, 'existing')
+  const value = report(cwd, 0, 'check', '--fix', '--dry-run', '--profile')
+  expect(value).toMatchObject({ fixes: [], profile: { timings: { check: expect.any(Number) } } })
+  expect(value).not.toHaveProperty('profile.timings.publish')
+  expect(await readFile(cache, 'utf8')).toBe('untrusted')
+  expect(await readFile(published, 'utf8')).toBe('existing')
+  expect(await readdir(join(cwd, 'dist'))).toEqual(['assets'])
+  expect((await readdir(cwd)).some((name) => name.startsWith('.sttc-preview-'))).toBe(false)
+})
+
+for (const target of ['.', 'src/pages', 'replacement']) {
+  test('packed preview preserves a stage replaced with ' + target, async () => {
+    const { cwd } = await starter()
+    const authored = join(cwd, 'src/pages/dist/index.html')
+    const published = join(cwd, 'dist/index.html')
+    await Bun.write(authored, '<p>Authored route</p>')
+    await Bun.write(published, 'Published route')
+    await Bun.write(join(cwd, 'dist/keep'), 'Unrelated')
+    await loader(
+      cwd,
+      `import {readdirSync,renameSync,symlinkSync,mkdirSync,writeFileSync} from 'fs'
+      export default ()=>{
+        const stage=readdirSync('.').find(name=>name.startsWith('.sttc-preview-'))
+        renameSync(stage,'saved-stage')
+        const target=${JSON.stringify(target)}
+        if (target==='replacement') {
+          mkdirSync(stage)
+          writeFileSync(stage+'/keep','Replacement')
+          throw new Error('Interrupted')
+        }
+        symlinkSync(target,stage)
+        return {}
+      }`,
+    )
+    expect(report(cwd, 1, 'check', '--fix', '--dry-run')).toMatchObject({ fixes: [] })
+    expect(await readFile(authored, 'utf8')).toBe('<p>Authored route</p>')
+    expect(await readFile(published, 'utf8')).toBe('Published route')
+    expect(await readFile(join(cwd, 'dist/keep'), 'utf8')).toBe('Unrelated')
+    const stage = (await readdir(cwd)).find((name) => name.startsWith('.sttc-preview-'))
+    if (!stage) throw new Error('Replacement was removed')
+    if (target === 'replacement') expect(await readFile(join(cwd, stage, 'keep'), 'utf8')).toBe('Replacement')
+    else expect((await lstat(join(cwd, stage))).isSymbolicLink()).toBe(true)
+    expect(await readdir(join(cwd, '.snz'))).not.toContain('build.lock')
+  })
 }
 
 test('packed preview leaves a replacement lock intact on release', async () => {
