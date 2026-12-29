@@ -397,7 +397,7 @@ export function extractBuiltPublicAssetRefs(text: string, siteUrl?: string) {
 }
 
 /** Like extractBuiltPublicAssetRefs, but a value that is one path keeps the characters that would end it in text. */
-function valueAssetRefs(value: string, siteUrl?: string) {
+export function valueAssetRefs(value: string, siteUrl?: string) {
   if (!value.includes('/assets/')) return []
   const ref = siteRelative(value, siteUrl)
   return ASSET_VALUE_RE.test(ref) ? [ref.replace(/[?#].*$/, '')] : extractBuiltPublicAssetRefs(value, siteUrl)

@@ -556,11 +556,17 @@ test('checker paths can reach an image through another asset directory', async (
   )
 })
 
-for (const variant of ['local', 'same-host', 'markdown', 'before-parent']) {
+const emptySegment = '/assets/files/..//images/hero.webp'
+for (const [variant, path] of Object.entries({
+  local: emptySegment,
+  'same-host': emptySegment,
+  markdown: emptySegment,
+  'before-parent': '/assets/files//../images/hero.webp',
+  apostrophe: "/assets/files/it's/../..//images/hero.webp",
+  parenthesis: '/assets/files/a)/../..//images/hero.webp',
+})) {
   test('checker image paths with empty segments: ' + variant, async () => {
     const hero = 'src/images/hero.png'
-    const path =
-      variant === 'before-parent' ? '/assets/files//../images/hero.webp' : '/assets/files/..//images/hero.webp'
     const src = variant === 'same-host' ? 'https://fixture.test' + path : path
     const markdown = variant === 'markdown'
     await withSite(
