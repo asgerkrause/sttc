@@ -8,7 +8,7 @@ import { chromium, type Page } from 'playwright-core'
 import { observe } from '../incremental/observe'
 import { summarize } from '../performance/checks'
 import { childPath } from '../performance/process'
-import { check, checkBuild, notice, original, site, type Stack } from './site'
+import { check, checkBuild, edits, notice, original, site, type Stack } from './site'
 
 const repo = resolve(import.meta.dir, '../../..')
 const pairs = process.argv.includes('--smoke') ? 1 : 30
@@ -35,8 +35,8 @@ assert.equal(child, Bun.version)
 const astro = join(dir, 'node_modules/astro')
 const samples = new Map<string, number[]>()
 
-// Only one CLI runs at a time. Its detached POSIX group includes the server
-// spawned by sttc dev, which inherits the CLI's output pipes.
+// Timed CLIs and the replay worker run one at a time. Kill the whole group
+// so descendants cannot outlive startup, an edit or a reference build.
 let group: number | undefined
 function stop() {
   if (group === undefined) return
@@ -61,6 +61,10 @@ function launch(root: string, stack: Stack, mode: 'build' | 'dev') {
           ...(mode === 'dev' ? ['--ignore-lock', '--host', '127.0.0.1', '--port', '0'] : []),
         ]
       : [join(repo, 'framework/cli/sttc.ts'), mode]
+  return launchGroup(root, command)
+}
+
+function launchGroup(root: string, command: string[]) {
   const proc = Bun.spawn([process.execPath, ...command], {
     cwd: root,
     env,
@@ -176,13 +180,8 @@ async function sample(page: Page, size: number, pair: number, stack: Stack, orde
         })
       }
       await frame(original, launched, calibration)
-      for (const [kind, path, next] of [
-        ['first', files.page, 'Breakfast starts at nine'],
-        ['warm', files.page, 'Breakfast starts at ten'],
-        ['shared', files.component, 'Check in at two'],
-      ]) {
+      for (const [kind, path, next, previous] of edits(files)) {
         phase = kind
-        const previous = kind === 'shared' ? shared : paragraph
         const source = readFileSync(path, 'utf8')
         assert.equal(source.split(previous).length, 2)
         const edited = source.replace(previous, next)
@@ -240,12 +239,20 @@ try {
       }
     }
   }
-  const summary = Object.fromEntries(
-    Array.from(samples, ([key, values]) => [key, { n: values.length, ...summarize(values) }]),
-  )
-  await log({ summary })
-  console.log(JSON.stringify(summary))
-  await rm(join(dir, 'node_modules'), { recursive: true })
 } finally {
   await browser.close()
 }
+
+const summary = Object.fromEntries(
+  Array.from(samples, ([key, values]) => [key, { n: values.length, ...summarize(values) }]),
+)
+const worker = launchGroup(repo, [join(import.meta.dir, 'replay.ts'), dir, revision, String(dirty)])
+const [code, stdout, stderr] = await Promise.all([
+  worker.exited,
+  new Response(worker.stdout).text(),
+  new Response(worker.stderr).text(),
+])
+assert.equal(code, 0, stdout + stderr)
+await log({ summary })
+console.log(JSON.stringify(summary))
+await rm(join(dir, 'node_modules'), { recursive: true })
