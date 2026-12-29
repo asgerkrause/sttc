@@ -6,16 +6,16 @@ import { readFileSync } from 'fs'
 import { readdir, readFile } from 'fs/promises'
 import { join } from 'path'
 import { BuildError, lineOf } from './errors'
-import type { PostBody } from './compose'
+import { renderPostTemplate, type PostBody } from './compose'
 import type { DependencyCapture } from './dependencies'
 import { fmString, fmStringArray, normalizeSource, render as renderMarkdown, slugify } from './markdown'
 import { htmlTokens, isComponentOpen, readAttr } from './tags'
-import { lineMark } from './marks'
+import { dropLines, lineMark } from './marks'
 import { exists, root } from './paths'
 import { discoverSourceRoutes } from './source-files'
 import { escapeHtml } from './html'
 import { collectionIndex, collectionLoader, fieldLine, readRecord } from './collections/loader'
-import { html as safeHtml, renderTemplate, type TemplateContext, type TemplateValue } from './template-directives'
+import { html as safeHtml, type TemplateContext, type TemplateValue } from './template-directives'
 
 type ContentFieldConfig = {
   name: string
@@ -501,13 +501,13 @@ function postBody(html: string, slug: string, posts?: Map<string, PostBody>) {
   if (posts && /<[A-Z]/.test(html)) {
     for (const token of htmlTokens(html)) {
       if (!isComponentOpen(token)) continue
-      posts.set(slug, { html: '', copies: [] })
+      posts.set(slug, { html: '', boundary: lineMark(0), copies: [] })
       // Source lines start at one. Line zero travels with the inserted HTML, outside conditions and filters.
       const body = html.trimEnd()
-      return safeHtml(html, lineMark(0) + body + lineMark(0) + html.slice(body.length))
+      return safeHtml(dropLines(html), lineMark(0) + body + lineMark(0) + html.slice(body.length))
     }
   }
-  return safeHtml(html)
+  return safeHtml(dropLines(html), html)
 }
 
 /** `compose` renders the template; with `pages`, only tags whose page is listed there become links. */
@@ -547,6 +547,7 @@ function compileFile(
     typedData[k] = normalized
     flat[k] = typeof normalized === 'string' ? normalized : normalized == null ? '' : JSON.stringify(normalized)
   }
+  const rendered = postBody(html, slug, collection.name === 'posts' && !draft ? feedBodies : undefined)
   const vars: TemplateContext = {
     ...typedData,
     title: fmString(data, 'title'),
@@ -554,17 +555,19 @@ function compileFile(
     slug,
     basename,
     collection: collection.name,
-    body: postBody(html, slug, collection.name === 'posts' && !draft ? feedBodies : undefined),
+    body: rendered,
   }
   const compose = (pages?: Set<string>) => {
     const links = tags.map((tag) => {
       const label = escapeHtml(tag)
       return !pages || pages.has(tagPage(tag)) ? `<a href="/${tagPage(tag)}/">${label}</a>` : label
     })
-    const composed = renderTemplate(
+    const composed = renderPostTemplate(
       template,
       { ...vars, tagsHtml: safeHtml(links.join(' ')) },
       { allowEach: true, placeholders: true, preserveUnknownPlaceholders: true, file: sourceRel },
+      feedBodies?.get(slug),
+      rendered.inserted,
     )
     if (!draft || !process.env.SNZ_DEV) return composed
     return composed.replace(

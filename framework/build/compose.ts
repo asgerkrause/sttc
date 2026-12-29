@@ -29,6 +29,9 @@ import { html as safeHtml, renderPlaceholders, renderTemplate, type TemplateCont
 import { ensureHeadingIds } from './heading-ids'
 
 const SLOT_NAMED_RE = /\{\{slot:([\w-]+)\}\}/g
+const FIELD_RE = /\{\{\s*([\w$-]+)(?:\s*\|\s*(lower|slug))?\s*\}\}/g
+// Only this temporary pair surrounds a single interpolation. Remove it before expanding any slots.
+const PRINTED_FIELD_RE = new RegExp(`(${lineMark(0)}${SLOT_MARK_RE.source})([\\s\\S]*?)\\1`, 'g')
 const SLOT_NAME_ATTR_RE = /^\s+name=["']([\w-]+)["']\s*$/i
 const MAX_DEPTH = 100
 // Characters of one component call. A cycle that doubles its slot or an attribute gets here long before MAX_DEPTH.
@@ -210,7 +213,65 @@ export type RouteComposeInput = {
 }
 
 /** Each copy of {{body}} that survived template and slot expansion, in the unmarked page body. */
-export type PostBody = { html: string; copies: { start: number; end: number; droppedSlot: boolean }[] }
+export type PostBody = { html: string; boundary: string; copies: { start: number; end: number; convert: boolean }[] }
+
+/**
+ * An attribute or filtered slot prints escaped text without the original line marks. Follow those
+ * interpolations through the chosen branches, leaving conditions and filters their plain values.
+ */
+export function renderPostTemplate(
+  template: string,
+  context: TemplateContext,
+  options: Parameters<typeof renderTemplate>[2],
+  post: PostBody | undefined,
+  slot: string,
+  call?: ComponentMatch,
+) {
+  if (!post) return renderTemplate(template, context, options)
+  const { boundary } = post
+  const opening = call ? call.full.slice(0, call.childrenIndex - call.index) : ''
+  const conditional = call && template.includes('{#if')
+  const carriesBody = opening.includes(boundary)
+  if (!conditional && !carriesBody && !template.includes('|')) return renderTemplate(template, context, options)
+  // The parsed attributes on the call have already lost their marks.
+  const attrs = call && carriesBody ? parseAttrs(opening.slice(call.name.length + 1)) : call?.attrs
+  // An unsigned line zero requests conversion. Before route lines are signed, reserve a slot for it.
+  const convert = call ? lineMark(0) : slotMark(0)
+  const pending = new Set<string>()
+  const fields: ((text: string) => string)[] = []
+  const tracked = template.replace(FIELD_RE, (field, key: string, filter?: string) => {
+    const isSlot = key === (call ? 'slot' : 'body')
+    const raw = isSlot ? filter && slot : attrs && Object.hasOwn(attrs, key) && attrs[key]
+    if (!raw || (!raw.includes(boundary) && (isSlot || !conditional))) return field
+    // An attribute referenced only in a skipped branch must not return in the original Markdown.
+    if (!isSlot) pending.add(key)
+    const mark = lineMark(0) + slotMark(fields.length)
+    fields.push((text) => {
+      const parts = raw.split(boundary).map((part) => (isSlot ? dropLines(part) : decodeEntities(dropLines(part))))
+      const print = (value: string) => renderPlaceholders(field, { [key]: value }, { placeholders: true })
+      // An each alias may shadow the component input.
+      if (print(parts.join('')) !== text) return text
+      pending.delete(key)
+      if (parts.length === 1) return text
+      // Walk the printed parts in order. A slug may join adjacent parts with a new hyphen.
+      let out = ''
+      let from = 0
+      for (const [i, part] of parts.entries()) {
+        const printed = print(part)
+        const start = text.indexOf(printed, from)
+        if (start < 0) return text
+        out += text.slice(from, start) + (i % 2 ? boundary + convert + printed + boundary : printed)
+        from = start + printed.length
+      }
+      return out + text.slice(from)
+    })
+    return mark + field + mark
+  })
+  const rendered = renderTemplate(tracked, context, options)
+  if (!fields.length) return rendered
+  const result = rendered.replace(PRINTED_FIELD_RE, (_, _mark, index, text) => fields[Number(index)](text))
+  return pending.size ? result + lineMark(0) : result
+}
 
 /** Where a component tag was written. */
 type Origin = {
@@ -522,13 +583,8 @@ export function createComposer(
    * One pass: blocks and attrs render together, and interpolated values are never rescanned. A slot
    * stays a mark until the template's own tags are cleaned, so its text stays as written.
    */
-  function renderTemplateOnce(
-    name: string,
-    template: string,
-    attrs: TemplateContext,
-    children: string,
-    chain: string[],
-  ) {
+  function renderTemplateOnce(call: ComponentMatch, template: string, attrs: TemplateContext, chain: string[]) {
+    const { name, children } = call
     const file = componentFileHint(name)
     const { rest, named, replaced } = readSlots(children, template)
     const slots: string[] = []
@@ -536,16 +592,25 @@ export function createComposer(
     const componentData = dataByComponent.get(name)
     const context: TemplateContext = { ...componentData, ...attrs, slot: slotValue(rest) }
     for (const slot of templateSlotNames(template)) context[`slot:${slot}`] = slotValue(named.get(slot) ?? '')
-    let rendered = renderTemplate(signLines(template, sources.push({ file, chain }) - 1), context, {
-      site: schemas.get(name)?.attrs?.site ? undefined : siteConfig,
-      allowEach: !!componentData,
-      placeholders: true,
-      preserveUnknownPlaceholders: true,
-      file,
-    })
+    const post = currentRoute.getStore()?.post
+    const signed = signLines(template, sources.push({ file, chain }) - 1)
+    let rendered = renderPostTemplate(
+      signed,
+      context,
+      {
+        site: schemas.get(name)?.attrs?.site ? undefined : siteConfig,
+        allowEach: !!componentData,
+        placeholders: true,
+        preserveUnknownPlaceholders: true,
+        file,
+      },
+      post,
+      rest,
+      call,
+    )
     // An unused slot leaves no HTML for discovery to omit. Record the loss where it happened,
     // so an unrelated slot in the surrounding template cannot change the feed.
-    if (children && currentRoute.getStore()?.post) {
+    if (children && post) {
       const text = mapTokens(rendered, () => '')
       if (replaced || slots.some((slot, index) => slot.trim() && !text.includes(slotMark(index))))
         rendered += lineMark(0)
@@ -592,7 +657,7 @@ export function createComposer(
 
     const template = loadComponent(m.name, at)
     try {
-      const fragment = renderTemplateOnce(m.name, template, attrs, m.children, chain)
+      const fragment = renderTemplateOnce(m, template, attrs, chain)
       return augmentRoot(m.name, await compose(fragment, componentFileHint(m.name), chain), rawAttrs, at)
     } catch (err) {
       if (!(err instanceof BuildError)) throw err
@@ -654,19 +719,23 @@ export function createComposer(
 
   async function composeAuthored(html: string, file: string) {
     const source = sources.push({ file, chain: [] }) - 1
-    const signed = signLines(markLines(html), source)
-    let composed = await compose(pruneUnsetFields(signed, file), file, [])
     const route = currentRoute.getStore()
     const post = route?.post
+    let signed = signLines(markLines(html), source)
+    if (post) {
+      post.boundary = signLines(lineMark(0), source)
+      signed = signed.replaceAll(slotMark(0), lineMark(0))
+    }
+    let composed = await compose(pruneUnsetFields(signed, file), file, [])
     if (post) {
       // Only the route's boundaries were signed. Odd parts are bodies if every boundary has a partner.
-      const parts = composed.split(signLines(lineMark(0), source))
+      const parts = composed.split(post.boundary)
       const paired = parts.length % 2 === 1
       for (const [i, part] of parts.entries()) {
         const start = post.html.length
         post.html += dropLines(part)
         if (paired && i % 2 === 1)
-          post.copies.push({ start, end: post.html.length, droppedSlot: part.includes(lineMark(0)) })
+          post.copies.push({ start, end: post.html.length, convert: part.includes(lineMark(0)) })
       }
       composed = parts.join('').replaceAll(lineMark(0), '')
     }
@@ -720,13 +789,15 @@ export function createComposer(
     const lead = raw.slice(0, raw.length - html.length)
     const match = html.match(HEAD_WRAPPER_RE)
     if (!match) return { seoAttrs: {} as Record<string, string>, extraHead: '', body: newlines(lead) + html.trimEnd() }
-    const live = blankComments(match[1])
+    // The head is metadata, never a body copy. Strip provenance before reading any of its attributes.
+    const head = dropLines(match[1]).replace(SLOT_MARK_RE, '')
+    const live = blankComments(head)
     const seoMatch = live.match(SEO_RE)
     if (!seoMatch && /<SEO\b/i.test(live)) {
       throw new BuildError('<SEO> must be self-closing', { file: fileHint, hint: 'Use <SEO ... /> inside <head>.' })
     }
     let end = 0
-    for (const token of htmlTokens(match[1])) {
+    for (const token of htmlTokens(head)) {
       // A component name inside an attribute is text here.
       if (token.index < end) continue
       end = token.end
@@ -741,9 +812,9 @@ export function createComposer(
     }
     const seoAttrs = seoMatch ? decodeAttrs(parseAttrs(seoMatch[1] ?? '')) : {}
     const seoAt = seoMatch?.index ?? 0
-    const extraHead = (match[1].slice(0, seoAt) + match[1].slice(seoAt + (seoMatch?.[0].length ?? 0))).trim()
+    const extraHead = (head.slice(0, seoAt) + head.slice(seoAt + (seoMatch?.[0].length ?? 0))).trim()
     const body = newlines(lead + match[0]) + html.slice(match[0].length).trimEnd()
-    return { seoAttrs, extraHead: withoutGenerator(dropLines(extraHead)), body }
+    return { seoAttrs, extraHead: withoutGenerator(extraHead), body }
   }
 
   function validateSeoAttrs(attrs: Record<string, string>, fileHint: string) {

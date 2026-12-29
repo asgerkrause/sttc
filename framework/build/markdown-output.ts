@@ -140,7 +140,7 @@ function parse(html: string, post?: PostSelection) {
         kept.add(child)
       }
       // The first visible node may follow a hidden prefix, even when the template opened the hidden element.
-      if (!post.visible && (span.droppedSlot || html.slice(span.start, index).trim())) post.convert = true
+      if (!post.visible && (span.convert || html.slice(span.start, index).trim())) post.convert = true
       post.visible = span
       if (!kept.has(parent)) parent = root
     }
