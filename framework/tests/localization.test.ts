@@ -1,7 +1,10 @@
 import { expect, test } from 'bun:test'
+import { join } from 'path'
+import { findDistFile, requestPath } from '../build/dist-file'
 import { BuildError } from '../build/errors'
 import type { Json } from '../build/json'
 import { parseLocalization } from '../build/localization'
+import { withSite } from './site'
 
 const url = 'https://sample.test'
 const home = { path: '/', locale: 'en-US', group: 'home' }
@@ -40,6 +43,10 @@ test('rejects ambiguous public paths before composition', () => {
     '/a#/',
     '/caf%C3%A9/',
     '/a\n/',
+    '/coffee\tshop/',
+    '/café\u0085menu/',
+    '/coffee%20shop/',
+    '/café%E2%80%89menu/',
     '/index/',
   ]) {
     rejects(() => parse([{ path, locale: 'da' }]), /path/, 5)
@@ -176,3 +183,34 @@ test('diagnostics follow the last JSON key at each level', () => {
   }`
   rejects(() => parseLocalization(defaults, { url, locale: 'invalid' }, []), /locale/, 3)
 })
+
+for (const [slug, encoded] of [
+  ['coffee shop', 'coffee%20shop'],
+  ['café\u2009menu', 'caf%C3%A9%E2%80%89menu'],
+]) {
+  test(`preserves the published path and resolves the canonical URL for ${slug}`, async () => {
+    await withSite(
+      {
+        'src/site.json': JSON.stringify({ name: 'Cafe', url, description: 'Our menu.' }),
+        [`src/pages/${slug}.html`]: '<h1>Menu</h1>',
+      },
+      async (site) => {
+        await site.build()
+        const path = `/${slug}/`
+        const canonical = `${url}/${encoded}/`
+        const manifest: unknown = JSON.parse(await site.dist('site.manifest.json'))
+        expect(manifest).toMatchObject({
+          routes: expect.arrayContaining([expect.objectContaining({ path, canonical })]),
+        })
+        const table = parse([home, { ...danish, path }])
+        table.validate([{ slug: 'index' }, { slug }])
+        expect(table.forPath(path).locale).toBe('da-DK')
+        const alternate = table.forPath('/').alternates[0]
+        expect(alternate).toEqual({ locale: 'da-DK', canonical })
+        const found = await findDistFile(join(site.dir, 'dist'), requestPath(new Request(alternate.canonical)))
+        expect(found?.path).toBe(`${path}index.html`)
+        expect(await found?.file.text()).toContain(`rel="canonical" href="${canonical}"`)
+      },
+    )
+  })
+}

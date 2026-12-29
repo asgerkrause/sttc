@@ -67,7 +67,7 @@ export function parseLocalization(raw: string, site: Pick<SiteConfig, 'url' | 'l
     if (
       typeof path !== 'string' ||
       publicPathFromSlug(slugFromPath(path)) !== path ||
-      /\/\/|[\\%?#\s\p{Cc}]|\/\.{1,2}\//u.test(path) ||
+      /\/\/|[\\%?#\p{Cc}]|\/\.{1,2}\//u.test(path) ||
       !path.isWellFormed()
     ) {
       fail(row, 'path', 'Invalid localization path', 'Use the exact raw public path, like / or /da/kafé/.')
