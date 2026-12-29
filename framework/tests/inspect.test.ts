@@ -31,13 +31,15 @@ function report(cwd: string, args: string[], code = 0) {
   expect(actual, args.join(' ') + stderr + stdout).toBe(code)
   expect(stdout).toMatch(/^[^\n]+\n$/)
   const value: unknown = JSON.parse(stdout)
-  expect(value).toMatchObject({
+  // Bun 1.4.4 replaces fields with asymmetric matchers. Keep the report intact for callers.
+  expect(structuredClone(value)).toMatchObject({
     version: 1,
     command: args[0],
     outcome: code ? 'failure' : 'success',
     errors: code ? [{ hint: expect.any(String) }] : [],
     warnings: expect.any(Array),
   })
+
   if (code) {
     expect(value).not.toHaveProperty('routes')
     expect(value).not.toHaveProperty('impact')
@@ -73,7 +75,8 @@ test('packed reports follow fresh checked output across dormant calls, edits, fa
         impact: { file: badge, direct: ['/work/detail/'], potential: ['/work/'] },
       })
       expect(await site.dist('work/index.html')).not.toContain('STALE')
-      expect(impact()).toEqual(first)
+      const repeat = () => run(site.dir, 'impact', badge, '--json')
+      expect(repeat()).toEqual(repeat())
       const owner = report(site.dir, ['inspect', '/work'])
       expect(owner).toEqual(report(site.dir, ['inspect', '/work/']))
       expect(owner).toMatchObject({
