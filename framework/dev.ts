@@ -276,12 +276,14 @@ const HMR_CLIENT = String.raw`
   // Mirror syncNavCurrent and the starter bootstrap only on the detached document.
   function matchesLive(served) {
     const scripts = eligible(served)
-    if (!scripts || served.querySelector('nav a[aria-current]')) return false
+    if (!scripts) return false
     const doc = served.cloneNode(true)
     const path = value => value.endsWith('/') ? value : value + '/'
     for (const link of scripts.router ? doc.querySelectorAll('nav a[href]') : []) {
       const target = new URL(link.getAttribute('href'), url)
-      if (target.origin === location.origin && path(target.pathname) === path(location.pathname)) link.setAttribute('aria-current', 'page')
+      if (target.origin !== location.origin) continue
+      if (path(target.pathname) === path(location.pathname)) link.setAttribute('aria-current', 'page')
+      else link.removeAttribute('aria-current')
     }
     if (scripts.scroll) {
       if (!stock('/assets/js/scroll.js')) return false

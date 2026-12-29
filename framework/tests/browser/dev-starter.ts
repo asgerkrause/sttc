@@ -6,19 +6,21 @@ import type { Browser, BrowserContextOptions } from 'playwright-core'
 import { startServer } from './fixture'
 
 export async function checkDevStarter(browser: Browser, repo: string) {
-  for (const mode of ['default', 'reduced', 'native']) {
+  for (const mode of ['default', 'reduced', 'native', 'static']) {
     const dir = await mkdtemp(join(tmpdir(), 'sttc-starter-'))
     const root = join(dir, 'site')
     try {
       await Bun.$`${process.execPath} ${join(repo, 'framework/cli/sttc.ts')} create ${root}`.quiet()
       const site = join(root, 'src/site.json')
       if (mode === 'native') await writeFile(site, (await readFile(site, 'utf8')).replace('"lenis"', '"native"'))
+      if (mode === 'static')
+        await writeFile(site, (await readFile(site, 'utf8')).replace('"lenis"', '"native", "runtime": "none"'))
       const home = join(root, 'src/pages/index.html')
       const original = await readFile(home, 'utf8')
       const paragraph = 'HTML-first. Bun-native. Framework-free.'
       const options = { reducedMotion: mode === 'reduced' ? 'reduce' : 'no-preference' } satisfies BrowserContextOptions
 
-      async function session(file: string, route: string, source: string, custom = false) {
+      async function session(file: string, route: string, source: string, custom?: 'script' | 'rules') {
         const dev = await startServer(root, repo, 'dev')
         const page = await browser.newPage(options)
         try {
@@ -26,9 +28,9 @@ export async function checkDevStarter(browser: Browser, repo: string) {
           const requests: string[] = []
           page.on('request', (request) => requests.push(request.url()))
           await page.goto(url)
-          assert.equal(requests.filter((request) => request === url).length, 2)
+          assert.equal(requests.filter((request) => request === url).length, custom === 'rules' ? 1 : 2)
           for (const [asset, expected] of [
-            ['scroll.js', mode !== 'native'],
+            ['scroll.js', mode === 'default' || mode === 'reduced'],
             ['vendor/lenis.min.js', mode === 'default'],
           ] satisfies [string, boolean][]) {
             assert.equal(
@@ -98,7 +100,8 @@ export async function checkDevStarter(browser: Browser, repo: string) {
               await fresh.close()
             }
           }
-          if (custom) {
+          if (custom === 'rules') return await edit('Customized rules', false)
+          if (custom === 'script') {
             assert.equal(await page.evaluate(() => 'customScroll' in window), true)
             return await edit('Customized script', false)
           }
@@ -115,20 +118,27 @@ export async function checkDevStarter(browser: Browser, repo: string) {
           await page.waitForFunction(
             () => scrollY > 240 && !document.documentElement.classList.contains('lenis-scrolling'),
           )
-          // Start a real Lenis anchor animation as the patch arrives.
-          await page.route(
-            url,
-            async (route) => {
-              const response = await route.fetch()
-              await page.locator('a[href="#end"]').evaluate((link) => {
-                if (link instanceof HTMLAnchorElement) link.click()
-              })
-              await page.waitForFunction(() => document.documentElement.classList.contains('lenis-smooth'))
-              await route.fulfill({ response })
-            },
-            { times: 1 },
-          )
-          await edit('Moving anchor', false)
+          // Check both ends of the save, without changing the URL or intercepting the request.
+          await page.evaluate(() => {
+            const lenis = 'lenis' in window && window.lenis
+            if (!lenis || typeof lenis !== 'object' || !('scrollTo' in lenis) || typeof lenis.scrollTo !== 'function')
+              throw new Error('Missing Lenis')
+            lenis.scrollTo(1500, { duration: 10, easing: (t: number) => t })
+            window.addEventListener(
+              'pagehide',
+              () => {
+                if (document.documentElement.classList.contains('lenis-smooth'))
+                  sessionStorage.setItem('moving', location.href)
+              },
+              { once: true },
+            )
+          })
+          await page.waitForFunction(() => document.documentElement.classList.contains('lenis-smooth'))
+          assert.equal(page.url(), url)
+          await edit('Smooth scroll', false)
+          assert.equal(requests.filter((request) => request === url).length, 3)
+          assert.equal(await page.evaluate(() => sessionStorage.getItem('moving')), url)
+          assert.equal(page.url(), url)
           await page.getByRole('button', { name: 'Menu' }).click()
           assert.equal(await page.locator('button').getAttribute('aria-expanded'), 'true')
           await edit('Open disclosure', false)
@@ -139,14 +149,8 @@ export async function checkDevStarter(browser: Browser, repo: string) {
           await page.evaluate(() => document.querySelector('nav a')?.setAttribute('aria-current', 'page'))
           await edit('Wrong link', false)
           await edit('Changed structure', false, source.replace('>Wrong link<', '><strong>Changed structure</strong><'))
-          await edit(
-            'Authored current',
-            false,
-            source
-              .replace('Changed structure', 'Authored current')
-              .replace('<a href="/guide/start/"', '<a aria-current="step" href="/guide/start/"'),
-          )
-          await edit('Still authored', false)
+          await page.locator('#links a[aria-current]').evaluate((link) => link.removeAttribute('aria-current'))
+          await edit('Removed current', false)
         } finally {
           await page.close()
           await dev.stop()
@@ -155,9 +159,11 @@ export async function checkDevStarter(browser: Browser, repo: string) {
       await session(home, '/', original)
       const deep = join(root, 'src/pages/guide/start.html')
       await mkdir(join(root, 'src/pages/guide'))
+      const current = mode === 'native' ? ' aria-current="page"' : ''
+      const menu = mode === 'static' ? '' : '<button aria-controls="links" aria-expanded="false">Menu</button>'
       const source = `<section id="intro" style="height:300vh"><h1 id="guide">Guide</h1><p>${paragraph}</p>
-        <input aria-label="Draft"><button aria-controls="links" aria-expanded="false">Menu</button>
-        <nav id="links"><a href="/guide/start/">Start</a></nav><a href="#end">Jump</a><div style="height:200vh"></div><div id="end">End</div></section>`
+        <input aria-label="Draft">${menu}
+        <nav id="links"><a href="/guide/start/"${current}>Start</a><a href="/"${current}>Home</a></nav></section>`
       await writeFile(deep, source)
       await session(deep, '/guide/start/', source)
       if (mode === 'default') {
@@ -166,9 +172,13 @@ export async function checkDevStarter(browser: Browser, repo: string) {
           const bytes = await readFile(script)
           await appendFile(script, '\nwindow.customScroll = true')
           await writeFile(home, original)
-          await session(home, '/', original, true)
+          await session(home, '/', original, 'script')
           await writeFile(script, bytes)
         }
+        const shell = join(root, 'src/shell.html')
+        await writeFile(shell, (await readFile(shell, 'utf8')).replace('"moderate"', '"conservative"'))
+        await writeFile(home, original)
+        await session(home, '/', original, 'rules')
       }
       console.log('PASS created starter text, requests, navigation and state on / and /guide/start/', mode)
     } finally {
