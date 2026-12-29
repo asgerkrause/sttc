@@ -114,10 +114,22 @@ function assertSafeTags(src: string, opts: MarkdownOptions, line: (index: number
 }
 
 /** Component names such as `Button` are fine. */
+function unsafeTag(name: string) {
+  return UNSAFE_TAGS.has(name.toLowerCase()) && (!COMPONENT_NAME_RE.test(name) || name === name.toUpperCase())
+}
+
+/** Generated prose must stay text when the reader would accept or reject a native tag. */
+export function escapeNativeExamples(text: string) {
+  return text.replace(
+    /(?<!\\)(\\*)<\/?([a-z][a-z0-9]*)(?=[\s/>])(?:\s*\/?>)?/gi,
+    (tag, slashes: string, name: string) =>
+      unsafeTag(name) || SAFE_HTML_RE.test(tag.slice(slashes.length)) ? slashes + '\\' + tag : tag,
+  )
+}
+
 function assertSafeTag(token: HtmlToken, opts: MarkdownOptions, line: (index: number) => number | undefined) {
+  if (token.kind === 'broken' || !unsafeTag(token.name)) return
   const lower = token.name.toLowerCase()
-  if (token.kind === 'broken' || !UNSAFE_TAGS.has(lower)) return
-  if (COMPONENT_NAME_RE.test(token.name) && token.name !== token.name.toUpperCase()) return
   const code = lower === 'script' || lower === 'style'
   throw new BuildError(`Unsafe <${lower}> tag in ${code ? 'CMS markdown' : 'markdown'}`, {
     file: opts.file,

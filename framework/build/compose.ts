@@ -224,6 +224,7 @@ export type PostBlock = { start: number; end: number; html: string }
 
 /** Each copy of {{body}} that survived template and slot expansion, in the unmarked page body. */
 export type PostBody = {
+  original: string
   html: string
   boundary: string
   blocks: PostBlock[]

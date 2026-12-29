@@ -922,7 +922,6 @@ test.each([
   [`<pre><code>${replacement}</code></pre>`, '```\n' + literal + '\n```'],
   ['<code>&Tab;&amp;#32;&#x20;&#32;</code>', '`\t&#32;  `'],
   ['<code>&#32;&#32;</code>', '`  `'],
-  ['<code>A&NewLine;&NewLine;B</code>', '`A\n\nB`'],
   ['<code>&#96;<span hidden>OMIT</span>&grave;plan&#96;</code>', '``` ``plan` ```'],
   ['<code>a`b&#32;</code>', '``a`b ``'],
   ['<pre><code>&#96;`<span hidden>OMIT</span>`\n&amp;#96;</code></pre>', '````\n```\n&#96;\n````'],
@@ -1163,36 +1162,81 @@ test.each([
   )
 })
 
+for (const layout of ['<Frame text="{{body}}" />', '<Image src="pic" alt="{{body}}" />']) {
+  test.each([
+    [literalNote, literalNote],
+    ['&lt;Missing /&gt;', '&lt;Missing /&gt;'],
+    ['<Note>First&lt;/Note&gt;Example</Note>Last', '<div hidden>First&lt;/Note&gt;Example</div>Last'],
+    ['&lt;span hidden&gt;Example&lt;/span&gt;', '&lt;span hidden&gt;Example&lt;/span&gt;'],
+    ['&#60;dialog&#62;Example&#60;/dialog&#62;', '&#60;dialog&#62;Example&#60;/dialog&#62;'],
+    ['&lt;input type=&quot;text&quot;&gt;', '&lt;input type=&quot;text&quot;&gt;'],
+  ])(`feed readback through ${layout} keeps %s in the same article`, async (input, expected) => {
+    const story = 'content/posts/story.md'
+    await withSite(
+      {
+        ...files,
+        'src/components/Copy.html': '{{slot}}',
+        'src/components/Frame.html': '<p>{{text}}</p>',
+        'src/components/Image.html': await Bun.file('templates/default/src/components/Image.html').text(),
+        'src/images/pic.png': picture,
+        'src/templates/post.html': layout + article,
+        [story]: post(`<Copy>${input}</Copy>`),
+      },
+      async (site) => {
+        await site.build()
+        const original = `<article>${expected}</article>`
+        expect(await site.dist('insights/story/index.html')).toContain(original)
+        const feed = JSON.parse(await site.dist('feed.json')).items[0].content_text
+        await site.write({ [story]: post(feed) })
+        await site.build()
+        expect(await site.dist('insights/story/index.html')).toContain(original)
+      },
+    )
+  })
+}
+
+test.each([
+  ['&gt; <code>Preview&#10;&lt;input&gt;</code>', '<code>Preview &lt;input&gt;</code>'],
+  ['# <code>Preview&#10;foo()</code>', '<code>Preview foo()</code>'],
+  ['<code>A&NewLine;&NewLine;B</code>', '<code>A  B</code>'],
+  ['<code>Preview&#10;&lt;button&gt;</code>', '<code>Preview &lt;button&gt;</code>'],
+  ['&lt;button&gt;Save&lt;/button&gt;', '&lt;button&gt;Save&lt;/button&gt;'],
+  ['&lt;input type=&quot;text&quot;&gt;', '&lt;input type=&quot;text&quot;&gt;'],
+  ['\\&lt;input value=&quot;&lt;&quot;&gt;', '\\&lt;input value=&quot;&lt;&quot;&gt;'],
+  ['&lt;kbd&gt;Example&lt;/kbd&gt;', '&lt;kbd&gt;Example&lt;/kbd&gt;'],
+  ['&lt;br&gt;', '&lt;br&gt;'],
+])('feed readback keeps generated %s literal', async (input, expected) => {
+  const story = 'content/posts/story.md'
+  await withSite(
+    {
+      ...files,
+      'src/components/Copy.html': '{{slot}}',
+      'src/templates/post.html': article,
+      [story]: post(`<Copy>${input}</Copy>\n\n${secret}`),
+    },
+    async (site) => {
+      await site.build()
+      const feed = JSON.parse(await site.dist('feed.json')).items[0].content_text
+      expect(feed).not.toContain('OMIT')
+      if (input.includes('button') && input.includes('<code>')) expect(feed).toContain('Preview\n<button>')
+      if (input.includes('&NewLine;')) {
+        for (const path of ['insights/story/index.md', 'routes/insights/story.md', 'llms-full.txt'])
+          expect(await site.dist(path)).toContain('`A\n\nB`')
+      }
+      await site.write({ [story]: post(feed) })
+      await site.build()
+      expect((await site.dist('insights/story/index.html')).split('<article>')[1].split('</article>')[0]).toContain(
+        expected,
+      )
+    },
+  )
+})
+
 for (const [encoded, literal] of [
   [literalNote, '<Note>Example</Note>'],
   ['&lt;Missing /&gt;', '<Missing />'],
 ]) {
   const escapedTag = '\\' + literal
-  test.each(['<Frame text="{{body}}" />', '<Image src="pic" alt="{{body}}" />'])(
-    'assembled feed keeps decoded examples literal through %s and a visible article',
-    async (layout) => {
-      const story = 'content/posts/story.md'
-      await withSite(
-        {
-          ...files,
-          'src/components/Copy.html': '{{slot}}',
-          'src/components/Frame.html': '<p>{{text}}</p>',
-          'src/components/Image.html': await Bun.file('templates/default/src/components/Image.html').text(),
-          'src/images/pic.png': picture,
-          'src/templates/post.html': layout + article,
-          [story]: post(`<Copy>${encoded}</Copy>`),
-        },
-        async (site) => {
-          await site.build()
-          const feed = JSON.parse(await site.dist('feed.json')).items[0].content_text
-          expect(render(feed)).toContain(encoded)
-          await site.write({ [story]: post(feed) })
-          await site.build()
-          expect(await site.dist('insights/story/index.html')).toContain(`<article>${render(feed)}</article>`)
-        },
-      )
-    },
-  )
   const block = '```\n' + literal + '\n```'
   const linked = '<a href="/"><pre><code>' + encoded + '</code></pre></a>'
   test.each([

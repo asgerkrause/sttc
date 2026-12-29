@@ -1,11 +1,12 @@
 import type { PostBlock, PostBody } from './compose'
 import { decodeEntities, sliceHtmlText } from './html'
-import { normalizeSource, scanBlocks } from './markdown'
+import { escapeNativeExamples, normalizeSource, scanBlocks } from './markdown'
 import { slotMark } from './marks'
-import { htmlTokens, isComponentOpen, readAttr, readAttrs, type HtmlToken } from './tags'
+import { htmlTokens, readAttr, readAttrs, type HtmlToken } from './tags'
 
 // Keep generated multiline examples identifiable until we know their final Markdown block.
 const CODE_SPAN = slotMark(0)
+const CODE_ANGLE = slotMark(1)
 const BLOCK_FENCE = '```\x02'
 
 const BLOCK_TAGS = new Set([
@@ -321,8 +322,9 @@ function renderedText(element: Element, value: string) {
 }
 
 /** Read encoded indentation and ticks without letting the final decode interpret literal references. */
-function codeText(value: string) {
-  return decodeEntities(value).replaceAll('&', '&amp;')
+function codeText(value: string, copy?: PostCopy) {
+  const code = decodeEntities(value).replaceAll('&', '&amp;')
+  return copy ? code.replaceAll('<', CODE_ANGLE) : code
 }
 
 /** Collect a formatted subtree once, where ownership changes from template to post. */
@@ -346,7 +348,7 @@ function backticks(code: string, minimum: number) {
 }
 
 function pre(element: Element) {
-  const body = codeText(preText(element).replace(/^\n+|\n+$/g, ''))
+  const body = codeText(preText(element).replace(/^\n+|\n+$/g, ''), element.copy)
   if (element.copy && body) element.copy.visible = true
   const fence = backticks(body, 3)
   return `\n${fence}${keep(`\n${body}\n`)}${fence}\n`
@@ -461,10 +463,9 @@ function render(element: Element, limit: number, inList: boolean): string {
     }
     const inner = renderAll(element, rank)
     if (name === 'code') {
-      const code = codeText(inner)
+      const code = codeText(inner, element.copy)
       if (element.copy && code) element.copy.visible = true
-      if (element.copy && /[\r\n]/.test(code) && /<[A-Z]/.test(code))
-        return CODE_SPAN + keep(code.replace(/\r\n?/g, '\n')) + CODE_SPAN
+      if (element.copy && /[\r\n]/.test(code)) return CODE_SPAN + keep(code.replace(/\r\n?/g, '\n')) + CODE_SPAN
       return keep(codeSpan(code))
     }
     // A block fence cannot open or close inside inline delimiters. Keep its link separately.
@@ -504,7 +505,7 @@ function renderAll(element: Element, limit: number | null, inList = false) {
       const value = limit === null ? preText(child, element) : render(child, limit, inList)
       const { copy, original } = child
       if (limit === FLOW && !inList && copy?.convert && original && child.closed && value.trim()) {
-        const before = markdown(copy.output)
+        const before = generated(copy.output)
         if (before) copy.chunks.push(before)
         copy.chunks.push(original)
         copy.output = ''
@@ -522,19 +523,19 @@ function codeSpan(code: string) {
   return ticks + pad + code + pad + ticks
 }
 
-/** An escaped template can print the post's existing component source. Decoding
- * its attributes must not introduce another call inside that source. */
-function openings(blocks: Map<number, string>) {
-  const tags = []
-  for (const block of blocks.values())
-    for (const token of htmlTokens(block)) if (isComponentOpen(token)) tags.push(block.slice(token.index, token.end))
-  return tags.join('\n')
+/** Escape native tags only in converted prose, leaving code and source blocks intact. */
+function generated(output: string) {
+  return escapeNativeExamples(markdown(output)).replaceAll(CODE_ANGLE, '<')
+}
+
+function markup(html: string) {
+  return Array.from(htmlTokens(html), ({ index, end }) => html.slice(index, end)).join('\n')
 }
 
 /** Recheck the complete feed as Markdown. An omission can leave a tag alone on a
  * line, pair it with a later closer, or move part of an inline span outside a quote. */
-function literalExamples(content: string, plainSource?: string) {
-  if (!/<[A-Z]/.test(content)) return content
+function literalExamples(content: string) {
+  if (!/<[A-Z]/.test(content) && !content.includes(CODE_SPAN)) return content
   const parts = content.split(CODE_SPAN)
   let text = parts.map((part, i) => (i % 2 ? codeSpan(part) : part)).join('')
   let scan = scanBlocks(text)
@@ -555,7 +556,6 @@ function literalExamples(content: string, plainSource?: string) {
       scan = scanBlocks(text)
     }
   }
-  if (plainSource && openings(scan.components) === openings(scanBlocks(plainSource).components)) return text
   // Escaping an outer call can reveal another block in its body.
   while (scan.components.size) {
     const lines = text.split('\n')
@@ -571,7 +571,7 @@ function literalExamples(content: string, plainSource?: string) {
 
 /** Keep the author's separators only across uninterrupted runs of visible Markdown. */
 function postMarkdown(copy: PostCopy, source: string) {
-  const tail = markdown(copy.output)
+  const tail = generated(copy.output)
   if (!copy.chunks.length) return tail
   const lines = normalizeSource(source).split('\n')
   let out = ''
@@ -587,14 +587,21 @@ function postMarkdown(copy: PostCopy, source: string) {
 }
 
 /** Parse and render together with the template once. Only a copy that emits content can win. */
-export function feedMarkdown({ html, copies }: PostBody, source: string) {
+export function feedMarkdown({ original, html, copies }: PostBody, source: string) {
   if (!copies.length) return ''
   const bodies: PostCopy[] = copies.map((copy) => ({ ...copy, output: '', chunks: [] }))
   renderAll(parse(html, bodies), FLOW)
   for (const copy of bodies) {
     if (!copy.visible) continue
+    // A component attribute decodes references before printing the body as text.
+    // Reuse the source only for a complete copy whose decoding would change its markup.
+    if (copy.plain && !copy.chunks.length) {
+      const printed = markdown(copy.output)
+      if (printed && printed === markdown(original))
+        return markup(printed) === markup(original) ? printed : source.trimEnd()
+    }
     const content = postMarkdown(copy, source)
-    if (content) return copy.convert ? literalExamples(content, copy.plain ? source : undefined) : source
+    if (content) return copy.convert ? literalExamples(content) : source
   }
   return ''
 }

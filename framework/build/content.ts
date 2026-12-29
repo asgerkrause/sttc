@@ -512,7 +512,8 @@ function postBody({ html, blocks }: ReturnType<typeof renderBody>, slug: string,
   if (posts && /<[A-Z]/.test(html)) {
     for (const token of htmlTokens(html)) {
       if (!isComponentOpen(token)) continue
-      posts.set(slug, { html: '', boundary: lineMark(0), blocks, copies: [] })
+      const original = dropLines(html)
+      posts.set(slug, { original, html: '', boundary: lineMark(0), blocks, copies: [] })
       // Annotate the resolved HTML, keeping its link marks and normalized media paths intact.
       let marked = ''
       let cursor = 0
@@ -523,7 +524,7 @@ function postBody({ html, blocks }: ReturnType<typeof renderBody>, slug: string,
       marked += html.slice(cursor)
       // Source lines start at one. Line zero travels with the inserted HTML, outside conditions and filters.
       const body = marked.trimEnd()
-      return safeHtml(dropLines(html), lineMark(0) + body + lineMark(0) + marked.slice(body.length))
+      return safeHtml(original, lineMark(0) + body + lineMark(0) + marked.slice(body.length))
     }
   }
   return safeHtml(dropLines(html), html)
