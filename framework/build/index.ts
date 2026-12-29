@@ -655,13 +655,15 @@ async function checkedBuild(
 
       // A dev request can arrive during validation. Never serve a build that may still fail checks.
       t = performance.now()
+      // Launch checks run loaders again and catch their errors. Verify ownership outside that catch.
+      const afterLaunch = context.flags.launch ? stage?.context.beforeLoad() : undefined
       report = await runChecks({
         context: stageContext,
         allowBrokenLinks: context.flags.allowBrokenLinks,
         launch: context.flags.launch,
         validatedBuildInputs: true,
         linkSources,
-      })
+      }).finally(afterLaunch)
       const publicPath = (message: string) => message.replaceAll(stageDir, () => context.distDir)
       report.errors = report.errors.map(publicPath)
       report.warnings = report.warnings.map(publicPath)

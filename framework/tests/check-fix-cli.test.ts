@@ -308,9 +308,91 @@ function stagePaths(dryRun: boolean) {
     const cache = ${dryRun ? "stage + '/cache'" : "'node_modules/.cache/sttc'"}`
 }
 
+async function launchSite(source: string, valid = true) {
+  const { cwd, page } = await starter()
+  const published = join(cwd, 'dist/index.html')
+  await Bun.write(published, 'published')
+  const home = (await readFile(page, 'utf8')).replace('title="STTC"', 'title="Launch home"')
+  await Bun.write(page, home)
+  await Bun.write(
+    join(cwd, 'src/site.json'),
+    JSON.stringify({
+      name: 'Launch Site',
+      url: 'https://launch.example.org',
+      description: 'Launch-ready fixture for component quote repair.',
+      image: '/assets/og.webp',
+    }),
+  )
+  if (valid) {
+    const og = join(cwd, 'src/images/og.png')
+    await Bun.write(og, await new Bun.Image(og).resize(1200, 630, { fit: 'fill' }).png().bytes())
+  }
+  await loader(cwd, source)
+  await Bun.write(
+    join(cwd, 'src/templates/case.html'),
+    '<head><SEO title="Case record" description="Details of the selected case record." /></head><h1>{{title}}</h1>{{body}}',
+  )
+  return { cwd, page, home, published }
+}
+
+test('packed launch validates unchanged loaders in preview, apply and ordinary check', async () => {
+  const { cwd, page, home, published } = await launchSite('export default ()=>({})')
+  expect(report(cwd, 0, 'check', '--fix', '--launch', '--dry-run')).toMatchObject({ dryRun: true, fixes: [] })
+  expect(await readFile(published, 'utf8')).toBe('published')
+  await Bun.write(page, home.replace('id="hero"', "id='hero'"))
+  expect(report(cwd, 0, 'check', '--fix', '--launch')).toMatchObject({ dryRun: false, fixes: [{ file }, { file }] })
+  expect(await readFile(page, 'utf8')).toBe(home)
+  expect(await readFile(published, 'utf8')).toContain('id="hero"')
+  expect(report(cwd, 0, 'check', '--launch')).not.toHaveProperty('fixes')
+  expect((await readdir(cwd)).filter((name) => /^(?:\.sttc-preview-|dist\.__next-)/.test(name))).toEqual([])
+})
+
 for (const dryRun of [true, false]) {
   const mode = dryRun ? 'preview' : 'apply'
   const args = ['check', '--fix', ...(dryRun ? ['--dry-run'] : [])]
+
+  for (const target of ['output', 'cache', 'assets']) {
+    test(`packed ${mode} refuses changes to ${target} during launch validation`, async () => {
+      // Keep the placeholder OG for the failure case so cleanup also runs on a failed launch report.
+      const { cwd, page, home, published } = await launchSite(
+        `import * as fs from 'fs'
+        export default ()=>{
+          ${stagePaths(dryRun)}
+          if (!fs.existsSync(output+'/index.html')) return {}
+          const dest = {output:output+'/unexpected.html', cache:cache+'/og.json', assets:output+'/assets'}.${target}
+          fs.writeFileSync('late',dest)
+          if ('${target}'==='assets') {
+            fs.renameSync(dest,'original')
+            fs.renameSync('replacement',dest)
+            throw new Error('PRIVATE')
+          }
+          if ('${target}'==='cache') fs.unlinkSync(dest)
+          fs.linkSync('${file}',dest)
+          return {}
+        }`,
+        target !== 'assets',
+      )
+      if (!dryRun) await Bun.write(page, home.replace('id="hero"', "id='hero'"))
+      if (target === 'assets') await Bun.write(join(cwd, 'replacement/keep'), 'sentinel')
+      const result = report(cwd, 1, ...args, '--launch')
+      const dest = join(cwd, await readFile(join(cwd, 'late'), 'utf8'))
+      expect(await readFile(page, 'utf8')).toBe(home)
+      expect(await readFile(published, 'utf8')).toBe('published')
+      expect(await readdir(join(cwd, '.snz'))).not.toContain('build.lock')
+      if (target === 'assets') expect(await readFile(join(dest, 'keep'), 'utf8')).toBe('sentinel')
+      else expect((await lstat(dest)).ino).toBe((await stat(page)).ino)
+      expectSafeRefusal(result)
+      expect(result).toMatchObject({ dryRun, fixes: dryRun ? [] : [{ file }, { file }] })
+      if (target === 'cache') {
+        await Bun.write(join(cwd, 'src/collections/cases.ts'), 'export default ()=>({})')
+        await unlink(dest)
+        expect(report(cwd, 0, ...args, '--launch')).toMatchObject({ dryRun, fixes: [] })
+        expect(await readFile(page, 'utf8')).toBe(home)
+        expect(await readFile(published, 'utf8')).toContain(dryRun ? 'published' : 'id="hero"')
+      }
+    })
+  }
+
   test(`packed ${mode} requires inspection before recovery from a linked image sidecar`, async () => {
     const { cwd, page } = await starter()
     const before = await readFile(page)

@@ -66,7 +66,8 @@ creates fresh output and a private image cache under `.sttc-preview-*/` after ac
 build lock. It skips publication. Apply checks the previous `dist/` directory identity before publishing.
 
 Both modes check the stage and image cache before and after collection loaders run, including
-on each image pass. A changed entry stops the build and leaves the affected trees for inspection.
+on each image pass and during `--launch` validation. Even if a loader throws, a changed entry
+blocks publication and leaves the affected trees for inspection.
 Loaders run trusted project code and can have their own side effects.
 Their stdout is suppressed. Repair cannot be combined with `--skip-build`.
 `--dry-run` requires `--fix`. Neither option applies to `doctor` or `build`.
