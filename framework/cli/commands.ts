@@ -14,7 +14,7 @@ type Command = {
   options?: string[]
   files: string
   example: string
-  json?: 'commands' | 'build' | 'check'
+  json?: 'commands' | 'build' | 'check' | 'types'
 }
 
 // The scaffold and skill parsers own their arguments. Describe each runnable form separately.
@@ -68,6 +68,14 @@ const definitions: Command[] = [
     options: ['--check'],
     files: 'Installs managed .agents/skills/ files. --check only reads.',
     example: 'skills sync --check',
+  },
+  {
+    name: 'types',
+    entry: 'build/editor-types.ts',
+    options: ['--json'],
+    files: 'Runs project loaders and writes .snz/template-types.d.ts and .snz/html-custom-data.json.',
+    example: 'types --json',
+    json: 'types',
   },
   {
     name: 'build',
@@ -136,6 +144,7 @@ export const guide = `Usage: sttc <command> [options]
   sttc new collection projects [--route work/{slug}] [--template project] [--label Projects]
   sttc skills sync [--check]  Install or check project skills
 
+  sttc types [--json]         Generate TypeScript declarations and HTML completions
   sttc build  [${buildFlags.join('] [')}]
   sttc check  [${checkFlags.join('] [')}]
   sttc doctor                 Same options as check

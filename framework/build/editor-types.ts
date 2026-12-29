@@ -1,11 +1,13 @@
 import { basename } from 'path'
 import { parseInlineSchema } from './component-meta'
 import { editorData } from './editor-data'
-import { buildErrorAt, BuildError } from './errors'
+import { buildErrorAt, BuildError, diagnostic, jsonResult } from './errors'
 import { extractInlineScripts } from './extract-js'
 import { loadSiteConfig } from './site-config'
 import { htmlTokens, readAttr } from './tags'
 import { extractTemplateData } from './template-data'
+
+const outputs = ['.snz/template-types.d.ts', '.snz/html-custom-data.json']
 
 // Keep all observations at a path. A missing property in one row makes it optional.
 function record(value: unknown): value is Record<string, unknown> {
@@ -211,19 +213,27 @@ export async function generateEditorTypes(onWarning?: (warning: BuildError) => v
     templates.push(`  ${JSON.stringify(file)}: ${typeOf(rows)}`)
   }
   await Bun.write(
-    '.snz/template-types.d.ts',
+    outputs[0],
     `export type ComponentAttrs = {\n${attrs.join('\n')}\n}\nexport type Site = ${typeOf([site])}\nexport type TemplateData = {\n${templates.join('\n')}\n}\n`,
   )
-  await Bun.write('.snz/html-custom-data.json', JSON.stringify({ version: 1.1, tags }, null, 2) + '\n')
+  await Bun.write(outputs[1], JSON.stringify({ version: 1.1, tags }, null, 2) + '\n')
   return { warnings }
 }
 
 if (import.meta.main) {
+  const sendJson = process.argv.includes('--json') && process.send
+  const warnings: BuildError[] = []
   try {
-    await generateEditorTypes((warning) => console.warn(warning.toPretty().replace(/^BuildError:/, 'Warning:')))
+    await generateEditorTypes((warning) => {
+      if (sendJson) warnings.push(warning)
+      else console.warn(warning.toPretty().replace(/^BuildError:/, 'Warning:'))
+    })
+    if (sendJson) sendJson(jsonResult('types', [], warnings, undefined, outputs))
+    else process.send?.('Generated ' + outputs.join(' and '))
   } catch (error) {
-    if (!(error instanceof BuildError)) throw error
-    console.error(error.toPretty())
+    if (sendJson) sendJson(jsonResult('types', [diagnostic(error)], warnings))
+    else if (error instanceof BuildError) console.error(error.toPretty())
+    else throw error
     process.exitCode = 1
   }
 }

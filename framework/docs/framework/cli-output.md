@@ -1,6 +1,6 @@
 # JSON command output, version 1
 
-`sttc --help`, `sttc help check` and `bun run new --help` print the command guide and exit zero without building or writing. Help takes precedence over `--json` and `--force`. An unsupported option such as `--lauch` fails before a build starts. With `--json`, build, check and doctor report the argument error in the same version 1 format.
+`sttc --help`, `sttc help check` and `bun run new --help` print the command guide and exit zero without building or writing. Help takes precedence over `--json` and `--force`. An unsupported option such as `--lauch` fails before a build starts. With `--json`, types, build, check and doctor report the argument error in the same version 1 format.
 
 ## Discover the installed CLI
 
@@ -17,6 +17,21 @@ Each entry in the `commands` array describes one invocation. Match the complete 
 Request `--json` only when `output.json` exists. Validate the returned version and command against that pair. Global `-h` and `--help` print text even with `--json`. Unknown commands and commands without JSON support retain text errors.
 
 Machine errors include a stable `code`. Use `INVALID_ARGUMENT` for rejected CLI arguments, `BUILD_ERROR` for reported build or check errors and `UNEXPECTED_ERROR` for other caught exceptions. Warnings use `WARNING`. These categories preserve existing messages and source coordinates. Older v1 producers may omit codes.
+
+## Editor data
+
+Run `bunx --no-install sttc types --json` in the installed project before typechecking.
+The command runs trusted collection loaders and replaces the two [editor files](./template-types.md).
+It leaves site source and editor settings unchanged. Loader stdout is suppressed in JSON mode.
+
+```json
+{"version":1,"command":"types","outcome":"success","errors":[],"warnings":[],"outputs":[".snz/template-types.d.ts",".snz/html-custom-data.json"]}
+```
+
+Read one newline-terminated object from stdout. Require exit zero, a version 1 success for `types`,
+empty `errors` and both project-relative paths in `outputs`. Each warning has a message and can include
+`file`, `line` and a suggested correction in `hint`. A caught failure exits 1, retains earlier warnings
+and omits `outputs`. Files can be stale or partially updated after a write error.
 
 ## Build and check results
 

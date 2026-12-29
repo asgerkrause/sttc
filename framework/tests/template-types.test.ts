@@ -221,6 +221,7 @@ test('editor preserves warnings before a later error for both callers', async ()
     await Bun.write(join(cwd, 'src/pages/index.html'), '{{site.urls}}\n{{site.nmae}}')
     const direct = Bun.spawnSync([process.execPath, command], { cwd })
     expect(direct.exitCode).toBe(1)
+    expect(direct.stdout.toString()).toBe('')
     expect(direct.stderr.toString()).toMatch(
       /Warning: .*site.names[\s\S]*Warning: .*site.urls[\s\S]*BuildError: .*site.nmae/,
     )
@@ -254,6 +255,7 @@ test('packed starter generates editor data before typecheck', async () => {
     const run = (dir: string, ...args: string[]) => {
       const result = Bun.spawnSync([process.execPath, ...args], { cwd: dir })
       expect(result.exitCode, result.stderr.toString() + result.stdout.toString()).toBe(0)
+      return result.stdout.toString()
     }
     run(join(import.meta.dir, '../..'), 'pm', 'pack', '--destination', cwd, '--quiet')
     const [archive] = new Bun.Glob('*.tgz').scanSync(cwd)
@@ -266,8 +268,24 @@ test('packed starter generates editor data before typecheck', async () => {
       join(site, 'src/usage.ts'),
       "import type { ComponentAttrs } from '../.snz/template-types'\nexport const section: ComponentAttrs['Section'] = { c: 'lg' }",
     )
-    expect(await Bun.file(join(site, '.snz/template-types.d.ts')).exists()).toBe(false)
-    run(site, 'node_modules/@byak/sttc/framework/build/editor-types.ts')
+    const files = ['.snz/template-types.d.ts', '.snz/html-custom-data.json']
+    for (const path of files) expect(await Bun.file(join(site, path)).exists()).toBe(false)
+    await Bun.write(join(site, '.vscode/settings.json'), '{"editor.tabSize": 4}')
+    const snapshot = async () => {
+      const paths = [...new Bun.Glob('**/*').scanSync({ cwd: site, dot: true })]
+        .filter((path) => !path.startsWith('node_modules/') && !files.includes(path))
+        .sort()
+      return Promise.all(paths.map(async (path) => [path, Bun.hash(await Bun.file(join(site, path)).arrayBuffer())]))
+    }
+    const before = await snapshot()
+    const text = run(site, 'x', '--no-install', 'sttc', 'types')
+    for (const file of files) expect(text).toContain(file)
+    const read = () => Promise.all(files.map((file) => Bun.file(join(site, file)).text()))
+    const first = await read()
+    const json: unknown = JSON.parse(run(site, 'x', '--no-install', 'sttc', 'types', '--json'))
+    expect(json).toEqual({ version: 1, command: 'types', outcome: 'success', errors: [], warnings: [], outputs: files })
+    expect(await read()).toEqual(first)
+    expect(await snapshot()).toEqual(before)
     run(site, 'run', 'typecheck')
     expect(await Bun.file(join(site, '.snz/html-custom-data.json')).json()).toMatchObject({
       tags: expect.arrayContaining([

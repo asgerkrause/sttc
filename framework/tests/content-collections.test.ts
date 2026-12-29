@@ -998,6 +998,12 @@ test('editor recognizes draft site ownership without loading drafts or inferring
     await writeFile(join(dir, 'src/templates/studio.html'), '{{site.name}}')
     expect(run().stderr.toString()).toContain('src/templates/studio.html:1')
     await writeFile(join(dir, 'src/templates/studio.html'), studioTemplate)
+    await writeFile(draft, 'draft: true\nstudio: missing')
+    const unrelated = run()
+    expect(unrelated.exitCode).toBe(1)
+    expect(unrelated.stderr.toString()).toContain(
+      'No site configuration for "site.url" in content templates (src/templates/case.html:1)',
+    )
     await rm(draft)
     const missing = run()
     expect(missing.exitCode).toBe(1)
