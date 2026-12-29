@@ -10,6 +10,10 @@ const files = {
   'src/templates/post.html': template,
   [note]: hidden,
 }
+const picture = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+  'base64',
+)
 
 function post(body: string, extra = '', date = '2026-03-01') {
   return `---\ntitle: Story ${date}\ndescription: News\ndate: ${date}\ntags: [Craft]\n${extra}---\n${body}\n`
@@ -63,10 +67,7 @@ test('only rendered omissions disappear from the post body, including nested slo
       'src/components/Panel.html':
         '<aside>{{slot}}<details><summary>More</summary>Answer</details><p hidden="until-found">Searchable</p><dialog open>Open</dialog><p aria-hidden="true" inert>Visible</p></aside>',
       'content/posts/story.md': post(body),
-      'src/images/pic.png': Buffer.from(
-        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
-        'base64',
-      ),
+      'src/images/pic.png': picture,
     },
     async (site) => {
       await site.build()
@@ -587,4 +588,123 @@ test.each([
     await site.build()
     expect(JSON.parse(await site.dist('feed.json'))).toMatchObject({ items: [{ content_text: '' }] })
   })
+})
+
+const image = '<Image src="pic" alt="Poster: {{body}} — 2026" />'
+const lowerImage = image.replace('{{body}}', '{{body | lower}}')
+const articleText = '<Text>Annual plan</Text>'
+const imagePost = {
+  ...posterPost,
+  'src/images/pic.png': picture,
+  'src/components/Poster.html': image.replace('{{body}}', '{{slot}}'),
+  'src/templates/post.html': image,
+}
+
+test.each([
+  [image, articleText],
+  ['<Poster>{{body}}</Poster>', articleText],
+  [`<aside hidden>{{body}}</aside>${lowerImage}`, articleText.toLowerCase()],
+  [`${lowerImage}<article>{{body}}</article>`, articleText.toLowerCase()],
+  [`<article>{{body}}</article>${lowerImage}`, articleText + '\n'],
+  [
+    `<Image src="pic" sizes="${articleText}" alt="${articleText} {{body | lower}} {{body}}" />`,
+    articleText.toLowerCase(),
+  ],
+  [`<Image src="pic" sizes="{{body}}" alt="${articleText}" />`, ''],
+  [`<aside hidden>${image}</aside>`, ''],
+  [`<dialog>${image}</dialog>`, ''],
+  [`<figure data-snz-no-markdown>${image}</figure>`, ''],
+])('the starter Image keeps only the first visible post text in %s', async (layout, expected) => {
+  await withSite(
+    {
+      ...imagePost,
+      'src/components/Image.html': await Bun.file('templates/default/src/components/Image.html').text(),
+      'src/templates/post.html': layout,
+    },
+    async (site) => {
+      await site.build()
+      expect(JSON.parse(await site.dist('feed.json'))).toMatchObject({ items: [{ content_text: expected }] })
+      const page = await site.dist('insights/story/index.html')
+      expect(page).toContain('<img src="/assets/images/pic.webp"')
+      expect(page).not.toMatch(/sttc-[\da-f-]{36}/)
+      const markdown = await site.dist('insights/story/index.md')
+      expect(await site.dist('routes/insights/story.md')).toBe(markdown)
+      expect(await site.dist('llms-full.txt')).toContain(markdown.trim())
+    },
+  )
+})
+
+test('custom Image keeps escapes in the post separate from the template and its filters', async () => {
+  await withSite(
+    {
+      ...imagePost,
+      'src/components/Image.html': '<figure>{#if alt}{{imgMain}}{/if}<figcaption>{{alt | slug}}</figcaption></figure>',
+      'content/posts/story.md': post('<Text>A &amp;amp; B &quot;©&quot;</Text>'),
+    },
+    async (site) => {
+      await site.build()
+      const html = await site.dist('insights/story/index.html')
+      expect(html).toContain('alt="Poster: &lt;Text&gt;A &amp;amp; B &quot;©&quot;&lt;/Text&gt; — 2026"')
+      expect(html).toContain('<figcaption>poster-text-a-amp-b-text-2026</figcaption>')
+      expect(await site.dist('insights/story/index.md')).toContain('![Poster: <Text>A &amp; B "©"</Text> — 2026]')
+      expect(JSON.parse(await site.dist('feed.json'))).toMatchObject({
+        items: [{ content_text: '<Text>A &amp; B "©"</Text>' }],
+      })
+    },
+  )
+})
+
+test('a template entity can span a filtered copy without changing the next Image alt copy', async () => {
+  await withSite(
+    {
+      ...imagePost,
+      'src/components/Image.html': '<figure>{{imgMain}}</figure>',
+      'src/components/Copy.html': 'Copy',
+      'src/templates/post.html': '<Image src="pic" alt="&{{body | slug}}; {{body}}" />',
+      'content/posts/story.md': post('<Copy />'),
+    },
+    async (site) => {
+      await site.build()
+      expect(await site.dist('insights/story/index.html')).toContain('alt="© &lt;Copy /&gt;"')
+      expect(JSON.parse(await site.dist('feed.json'))).toMatchObject({ items: [{ content_text: '<Copy />' }] })
+    },
+  )
+})
+
+test.each([
+  [image, '<div hidden>{{imgMain}}</div><p>{{imgMain | lower}}</p>', '&lt;text&gt;annual plan&lt;/text&gt;'],
+  [image, '<div hidden>{{imgMain}}</div><p>{{alt | lower}}</p>', articleText.toLowerCase()],
+  ['<Image src="pic" alt="Template" imgMain="{{body}}" />', '<figure>{{imgMain}}</figure>', ''],
+])('a custom Image follows the printed placeholder in %s with %s', async (layout, component, expected) => {
+  await withSite(
+    { ...imagePost, 'src/templates/post.html': layout, 'src/components/Image.html': component },
+    async (site) => {
+      await site.build()
+      expect(JSON.parse(await site.dist('feed.json'))).toMatchObject({ items: [{ content_text: expected }] })
+      expect(await site.dist('insights/story/index.html')).not.toMatch(/sttc-[\da-f-]{36}/)
+    },
+  )
+})
+
+test('a skipped Image cannot restore its alt through source Markdown', async () => {
+  const visible = '<Image src="pic" alt="Keep" />'
+  await withSite(
+    {
+      ...files,
+      'src/images/pic.png': picture,
+      'src/components/Image.html': '<figure>{#if alt}{{imgMain}}{:else}{{alt}}{/if}</figure>',
+      'content/posts/story.md': post(`Before\n\n${visible}\n\nAfter`),
+    },
+    async (site) => {
+      await site.build()
+      expect(JSON.parse(await site.dist('feed.json'))).toMatchObject({
+        items: [{ content_text: `Before\n\n${visible}\n\nAfter\n` }],
+      })
+      await site.write({ 'src/components/Image.html': '<figure>{#if show}{{imgMain}}{:else}Preview{/if}</figure>' })
+      await site.build()
+      expect(JSON.parse(await site.dist('feed.json'))).toMatchObject({
+        items: [{ content_text: 'Before\n\nPreview\n\nAfter' }],
+      })
+    },
+  )
 })

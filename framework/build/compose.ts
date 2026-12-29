@@ -29,6 +29,7 @@ import {
   html as safeHtml,
   renderPlaceholders,
   renderTemplate,
+  SafeHtml,
   type TemplateBinding,
   type TemplateContext,
 } from './template-directives'
@@ -218,6 +219,30 @@ export type RouteComposeInput = {
 /** Each copy of {{body}} that survived template and slot expansion, in the unmarked page body. */
 export type PostBody = { html: string; boundary: string; copies: { start: number; end: number; convert: boolean }[] }
 
+/** Keep the original boundaries for interpolation. Validation and metadata use the parsed, unmarked attributes. */
+function postCall(call: ComponentMatch, post?: PostBody) {
+  if (!post) return call
+  const opening = call.full.slice(call.name.length + 1, call.childrenIndex - call.index)
+  return opening.includes(post.boundary) ? { ...call, attrs: parseAttrs(opening) } : call
+}
+
+/** Keep each post copy inside the generated alt. A character reference built jointly by the
+ * template and post (`&{{body | slug}};`) has no independent post text to keep. */
+function postImageAlt(raw: string, boundary: string, clean: string) {
+  const parts = raw.split(boundary).map(dropLines)
+  if (parts.length % 2 === 0) return clean
+  const marked = parts.map((part, i) => {
+    if (i % 2 === 0) return part
+    const before = parts[i - 1]
+    const after = parts[i + 1]
+    const separate = decodeEntities(before) + decodeEntities(part) + decodeEntities(after)
+    if (decodeEntities(before + part + after) !== separate) return part
+    return boundary + lineMark(0) + part + boundary
+  })
+  const alt = decodeEntities(marked.join(''))
+  return dropLines(alt) === clean ? alt : clean
+}
+
 /** A filtered slot or an escaped attribute prints plain text. Reattach only its own body boundaries. */
 function postBinding(raw: string, boundary: string, convert: string, slot: boolean): TemplateBinding {
   const parts = raw.split(boundary).map((part) => (slot ? dropLines(part) : decodeEntities(dropLines(part))))
@@ -257,14 +282,20 @@ export function renderPostTemplate(
     bindings.set(call ? 'slot' : 'body', postBinding(slot, boundary, call ? lineMark(0) : slotMark(0), true))
   }
   if (call) {
-    // The parsed attributes on the call have already lost their marks.
-    const opening = call.full.slice(0, call.childrenIndex - call.index)
-    const attrs = opening.includes(boundary) ? parseAttrs(opening.slice(call.name.length + 1)) : call.attrs
     const conditional = template.includes('{#if') || template.includes('{#each')
-    for (const [key, raw] of Object.entries(attrs)) {
-      if (!raw || key === 'slot') continue
+    for (const [key, raw] of Object.entries(call.attrs)) {
+      if (!raw || key === 'slot' || (call.name === 'Image' && key === 'imgMain')) continue
       if (raw.includes(boundary)) bindings.set(key, postBinding(raw, boundary, lineMark(0), false))
       else if (conditional) bindings.set(key, {})
+    }
+    // Inside a post, either placeholder prints the alt. When the alt contains the post,
+    // filters on imgMain instead apply to the entire generated tag.
+    const alt = bindings.get('alt')
+    if (call.name === 'Image' && alt && context.imgMain instanceof SafeHtml) {
+      const { inserted } = context.imgMain
+      if (!alt.insert) bindings.set('imgMain', alt)
+      else if (template.includes('|') && inserted.includes(boundary))
+        bindings.set('imgMain', postBinding(inserted, boundary, lineMark(0), true))
     }
   }
   if (!bindings.size) return renderTemplate(template, context, options)
@@ -499,10 +530,15 @@ export function createComposer(
     }
   }
 
-  async function enrichComponentAttrs(name: string, attrs: Record<string, string>): Promise<TemplateContext> {
-    if (name === 'Image') {
-      const resolved = resolveImageAttrs(getImageMeta(), attrs)
-      return { ...resolved, imgMain: safeHtml(resolved.imgMain) }
+  async function enrichComponentAttrs(call: ComponentMatch, attrs: Record<string, string>): Promise<TemplateContext> {
+    if (call.name === 'Image') {
+      // Carry the post through the compiler's own escaping, keeping conditions and filters mark-free.
+      const post = currentRoute.getStore()?.post
+      const raw = call.attrs.alt
+      const image =
+        post && raw?.includes(post.boundary) ? { ...attrs, alt: postImageAlt(raw, post.boundary, attrs.alt) } : attrs
+      const resolved = resolveImageAttrs(getImageMeta(), image)
+      return { ...resolved, alt: attrs.alt, imgMain: safeHtml(dropLines(resolved.imgMain), resolved.imgMain) }
     }
 
     const site = await loadSiteConfig()
@@ -644,10 +680,11 @@ export function createComposer(
     }
 
     const rawAttrs = decodeAttrs(m.attrs)
+    const call = postCall(m, currentRoute.getStore()?.post)
     let attrs: TemplateContext
     try {
       validateAttrs(m.name, rawAttrs, at)
-      attrs = await enrichComponentAttrs(m.name, rawAttrs)
+      attrs = await enrichComponentAttrs(call, rawAttrs)
     } catch (err) {
       if (err instanceof BuildError && err.line) throw err
       throw new BuildError(err instanceof Error ? err.message : String(err), {
@@ -660,7 +697,7 @@ export function createComposer(
 
     const template = loadComponent(m.name, at)
     try {
-      const fragment = renderTemplateOnce(m, template, attrs, chain)
+      const fragment = renderTemplateOnce(call, template, attrs, chain)
       return augmentRoot(m.name, await compose(fragment, componentFileHint(m.name), chain), rawAttrs, at)
     } catch (err) {
       if (!(err instanceof BuildError)) throw err
