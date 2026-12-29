@@ -3,7 +3,8 @@ import { jsonVersion } from '../build/errors'
 
 const buildFlags = ['--json', '--profile', '--launch', '--allow-broken-links']
 const checkFlags = [...buildFlags, '--skip-build']
-const buildFiles = 'Rebuilds dist/ and updates .snz/.'
+const buildFiles =
+  'Rebuilds dist/ and updates .snz/. Caches images in node_modules/.cache/sttc/ and stages output in dist.__next-* and dist.__prev-*.'
 const checkFiles = buildFiles + ' With --skip-build only reads existing output.'
 
 type Command = {

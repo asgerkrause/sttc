@@ -135,7 +135,9 @@ test('packed binary lists only installed commands from an empty directory with n
     name,
     flags: options,
     syntax: expect.stringContaining('sttc ' + name),
-    files: expect.stringMatching(/\S/),
+    files: ['build', 'check', 'doctor', 'dev'].includes(name)
+      ? expect.stringContaining('node_modules/.cache/sttc/ and stages output in dist.__next-* and dist.__prev-*')
+      : expect.stringMatching(/\S/),
     example: expect.stringContaining('sttc ' + name),
     output: options.some((flag) => flag === '--json')
       ? { default: 'text', json: { version: 1, command: name === 'doctor' ? 'check' : name } }
