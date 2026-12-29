@@ -476,13 +476,25 @@ test('same-host image queries remain uncertain even when deletion passes checks'
       'src/pages/schema.html': `<script type="application/ld+json">{"@context":"https://schema.org","@type":"Thing","image":"${query}"}</script>`,
       'src/pages/poster.html': `<video poster="https://fixture.test${query.replaceAll('%2F', '%2f')}"></video>`,
       'src/pages/external.html': `<img src="https://cdn.test${query}">`,
+      'src/pages/style.html': `<div style="color:#fff;background-image:url(${query})"></div>`,
+      'src/pages/list.html': `<img srcset="https://cdn.test/p#a 1x, ${query} 2x">`,
+      'src/pages/compact.html': `<img srcset="https://cdn.test/p,${query}">`,
+      'src/pages/comma.html': `<img src="https://cdn.test/w=80,q=75${query}">`,
+      'src/pages/share.html': `<a href="https://pin.test/create${query}&d=a,b">Share</a>`,
       'src/pages/ordinary.html': '<img src="/photo?label=a%20b">',
     },
     async (site) => {
       await site.build()
       const before = await site.dist('query/index.html')
       const { dependencies } = await capture(site.dir)
-      expect(dependencies.uncertainImages).toEqual(['/poster/', '/query/', '/schema/'])
+      expect(dependencies.uncertainImages).toEqual([
+        '/compact/',
+        '/list/',
+        '/poster/',
+        '/query/',
+        '/schema/',
+        '/style/',
+      ])
       expect(dependencies.lookup(hero).direct).toEqual(['/uses/'])
       expect(dependencies.lookup(hero).effects).toContain('full-build')
       expect((await capture(site.dir)).dependencies.uncertainImages).toEqual(dependencies.uncertainImages)
@@ -492,6 +504,30 @@ test('same-host image queries remain uncertain even when deletion passes checks'
       for (const dir of ['dist', '.snz']) await rm(join(site.dir, dir), { recursive: true, force: true })
       await site.build()
       expect(await site.dist('query/index.html')).toContain(query)
+    },
+  )
+})
+
+test('checker paths can reach an image through another asset directory', async () => {
+  const hero = 'src/images/hero.png'
+  const path = '/assets/files/../images/hero.webp'
+  await withSite(
+    {
+      [hero]: pixel,
+      'src/pages/uses.html': '<img src="/assets/images/hero.webp">',
+      'src/pages/external.html': `<img src="https://cdn.test${path}">`,
+      'src/pages/schema.html': `<script type="application/ld+json">{"@context":"https://schema.org","@type":"Thing","image":"https://cdn.test/it's${path}"}</script>`,
+      'src/pages/quote.html': `<img src="https://cdn.test/it's${path}">`,
+      'src/pages/poster.html': `<video poster="https://cdn.test/it's${path}"></video>`,
+    },
+    async (site) => {
+      const { dependencies } = await capture(site.dir)
+      expect(dependencies.uncertainImages).toEqual(['/poster/', '/quote/', '/schema/'])
+      expect(dependencies.lookup(hero).direct).toEqual(['/uses/'])
+      expect(dependencies.lookup(hero).effects).toContain('full-build')
+      await site.write({ 'src/pages/uses.html': '<p>Gone</p>' })
+      await unlink(join(site.dir, hero))
+      await expect(site.build()).rejects.toThrow('missing public asset ' + path)
     },
   )
 })
