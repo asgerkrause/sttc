@@ -155,10 +155,90 @@ test('rejects duplicate keys, duplicate paths and inconsistent or incomplete mea
 })
 test('fails on absent or unsafe local evidence and a symlink inside previous output', async () => {
   const dir = await fixture()
-  for (const url of ['/absent.png', '/%2e%2e%2fsrc/site.json']) {
+  for (const url of ['/assets/files/absent.png', '/%2e%2e%2fsrc/site.json']) {
     await Bun.write(join(dir, 'src/pages/index.html'), '<img src="' + url + '">')
-    expect(audit(dir, 1)).toMatch(/Missing local file|Unsafe asset path/)
+    expect(audit(dir, 1)).toMatch(/absent.png|Unsafe asset path/)
   }
   await symlink(join(dir, 'src'), join(dir, 'dist', 'linked'))
   expect(audit(dir, 1)).toContain('symlink')
+})
+
+test('counts SVG, object and frame resources and labels remote frames', async () => {
+  const dir = await fixture()
+  for (const name of ['sprite.svg', 'icon.svg', 'object.svg', 'frame.html'])
+    await Bun.write(join(dir, 'src/files', name), '1234')
+  await Bun.write(
+    join(dir, 'src/pages/index.html'),
+    `<svg><use href="/assets/files/sprite.svg#a"/><image xlink:href="/assets/files/icon.svg"/></svg>
+ <object data="/assets/files/object.svg"></object><iframe src="/assets/files/frame.html"></iframe>
+ <iframe src="https://video.test/embed"></iframe>`,
+  )
+  await Bun.write(join(dir, 'performance.json'), '{"routes":{"/":{"media":18}}}')
+  const result: unknown = JSON.parse(audit(dir, 1))
+  expect(result).toMatchObject({
+    performance: {
+      routes: expect.arrayContaining([
+        expect.objectContaining({
+          path: '/',
+          bytes: expect.objectContaining({ media: 19 }),
+          unknown: expect.arrayContaining([
+            'https://video.test',
+            'embedded dependencies: /assets/files/frame.html',
+            'embedded dependencies: /assets/files/object.svg',
+          ]),
+        }),
+      ]),
+    },
+  })
+})
+test('marks module dependencies and host paths in both output modes', async () => {
+  const dir = await fixture()
+  await Bun.write(join(dir, 'src/files/a.js'), "import('./chunk.js')")
+  const shell = join(dir, 'src/shell.html')
+  await Bun.write(
+    shell,
+    (await Bun.file(shell).text()).replace(
+      '</head>',
+      '<script defer src="/_vercel/insights/script.js"></script></head>',
+    ),
+  )
+  for (const json of [true, false]) {
+    const out = audit(dir, 0, json)
+    expect(out).toContain('module dependencies: /assets/files/a.js')
+    expect(out).toContain('host path: /_vercel/insights/script.js')
+  }
+})
+test('rejects baseline from another compressor version', async () => {
+  const dir = await fixture()
+  const report = audit(dir)
+  expect(report).toContain('"bunVersion":"' + Bun.version + '"')
+  await Bun.write(join(dir, 'before.json'), report.replace(Bun.version, '0.0.0'))
+  await Bun.write(join(dir, 'performance.json'), '{"baseline":"before.json"}')
+  expect(audit(dir, 1)).toContain('Bun version')
+})
+test('allows colons in POSIX routes', async () => {
+  if (process.platform === 'win32') return
+  const dir = await fixture()
+  await Bun.write(join(dir, 'src/pages/co:lon.html'), '<h1>Colon</h1>')
+  expect(audit(dir)).toContain('/co:lon/')
+})
+test('picture candidates inherit lazy loading from the fallback image', async () => {
+  const dir = await fixture()
+  await Bun.write(
+    join(dir, 'src/pages/index.html'),
+    '<picture><source srcset="/assets/files/c.png 1x"><img loading="lazy" src="/assets/files/b.png"></picture>',
+  )
+  const result: unknown = JSON.parse(audit(dir))
+  expect(result).toMatchObject({
+    performance: {
+      routes: expect.arrayContaining([
+        expect.objectContaining({
+          path: '/',
+          files: expect.arrayContaining([
+            expect.objectContaining({ path: '/assets/files/c.png', deferred: true, responsive: true }),
+          ]),
+        }),
+      ]),
+    },
+  })
 })

@@ -14,6 +14,7 @@ try {
   if (send) send(jsonResult('audit', errors.map(diagnostic), warnings, undefined, undefined, performance))
   else {
     console.log(performance.scope)
+    console.log('Bun', performance.bunVersion)
     for (const route of performance.routes) {
       console.log(route.path, JSON.stringify(route.bytes))
       for (const file of route.files)

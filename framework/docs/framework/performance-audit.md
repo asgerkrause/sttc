@@ -36,6 +36,7 @@ Shell redirection truncates the destination before STTC reads it.
 ## Read the result
 
 With `--json`, require exit zero and a [version 1 success](./cli-output.md) for `audit`.
+`performance.bunVersion` records the compressor version. Baselines must use the same Bun version because gzip sizes can differ.
 Each entry in `performance.routes` gives the route `path`, summed `bytes`, contributing `files` and `unknown` origins or unresolved reference types.
 A budget failure exits 1 and retains the measurements. A failed build returns diagnostics without stale measurements.
 
@@ -46,14 +47,16 @@ Each metric is current minus baseline bytes. Positive numbers show increases. Ch
 
 Each decoded local path counts once per route, ignoring query and fragment. File paths start at the output root.
 HTML includes inline code and data URLs. External stylesheets and scripts contribute separate raw bytes and individual Bun gzip sizes.
-Media uses raw bytes and includes fonts, icons, posters and CSS URLs.
+Media uses raw bytes and includes fonts, icons, posters, CSS URLs, SVG image and use references, object data and iframe documents.
 The audit follows static HTML references, preloads, responsive candidates and CSS imports, including same-origin absolute URLs.
-Missing local files fail the audit.
+Missing route HTML or files under `/assets/` fail the audit. Other absent same-origin paths appear as `host path` in `unknown`, since the host can serve them.
+The standard scroll bootstrap adds the emitted Lenis script and stylesheet to the inventory even when reduced motion can skip both.
 
 - `shared` means at least two routes reference the file. Each pays its full size.
-- `deferred` means every observed reference uses lazy loading, script defer or module semantics. Preloads count as eager.
+- `deferred` means every observed reference uses lazy loading, script defer or module semantics. Picture sources inherit the fallback image’s loading mode. The conditional Lenis files count as deferred. Preloads count as eager.
 - `responsive` marks a candidate in `srcset` or `imagesrcset`. The sum includes all candidates, fallbacks and conditional CSS resources, a conservative upper bound for selection among those files.
 
 This inventory measures local files. Network transfer, cache hits, browser selection and LCP remain unknown.
 The scanner does not execute JavaScript, traverse module imports, inspect embedded documents or model every CSS escape and image function.
+The route’s `unknown` list flags scripts with possible module dependencies and embedded documents whose own dependencies remain unmeasured. These flags are conservative, including dynamic import syntax in comments or strings.
 External origins are listed without fetching their paths. Use browser traces for actual requests and timing.

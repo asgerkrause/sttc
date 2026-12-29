@@ -168,6 +168,8 @@ test('packed binary lists only installed commands from an empty directory with n
   expect(run(cwd, bin, 'create', site).code).toBe(0)
   const audit = run(site, bin, 'audit', '--performance', '--json')
   expect(audit.code, audit.stderr + audit.stdout).toBe(0)
+  expect(audit.stdout).toContain('/assets/js/vendor/lenis.min.js')
+  expect(audit.stdout).toContain('/assets/css/lenis.css')
   expectDocument(audit.stdout).toMatchObject({
     command: 'audit',
     outcome: 'success',

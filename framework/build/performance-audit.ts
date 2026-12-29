@@ -6,7 +6,7 @@ import { decodeEntities } from './html'
 import { htmlTokens, readAttr } from './tags'
 
 type Kind = 'html' | 'css' | 'js' | 'media'
-type Reference = { url: string; kind: Kind; deferred?: boolean; responsive?: boolean }
+type Reference = { url: string; kind: Kind; deferred?: boolean; responsive?: boolean; embedded?: boolean }
 type Contribution = {
   path: string
   kind: Kind
@@ -56,17 +56,54 @@ function cssReferences(css: string) {
   return refs
 }
 
+function scriptReferences(script: string, path: string) {
+  const refs: Reference[] = []
+  // The optional scroll bootstrap loads these files only when motion is enabled.
+  if (path === '/assets/js/scroll.js') {
+    for (const url of ['/assets/js/vendor/lenis.min.js', '/assets/css/lenis.css']) {
+      if (script.includes(url)) refs.push({ url, kind: url.endsWith('.css') ? 'css' : 'js', deferred: true })
+    }
+  }
+  return { refs, modules: hasImports(script) }
+}
+
+function hasImports(script: string) {
+  if (!/\b(?:import|export)\b/.test(script)) return false
+  // A computed import can have no literal specifier for the scanner to return.
+  if (/\bimport\s*\(/.test(script)) return true
+  try {
+    return new Bun.Transpiler().scan(script).imports.length > 0
+  } catch {
+    return true
+  }
+}
+
 function htmlReferences(html: string) {
+  let picture: Reference[] | undefined
+  let modules = false
   const refs: Reference[] = []
   let base: string | undefined
   for (const token of htmlTokens(html)) {
-    if (token.kind !== 'open' && token.kind !== 'raw') continue
     const name = token.name.toLowerCase()
+    if (name === 'picture') picture = token.kind === 'open' ? [] : undefined
+    if (token.kind !== 'open' && token.kind !== 'raw') continue
     const attr = (key: string) => decodeEntities(readAttr(token.attrs, key) ?? '').trim()
     if (name === 'base' && readAttr(token.attrs, 'href') !== undefined) base ??= attr('href')
     if (name === 'style') refs.push(...cssReferences(token.body))
     if (attr('style')) refs.push(...cssReferences(attr('style')))
     const lazy = attr('loading').toLowerCase() === 'lazy'
+    if (name === 'img' && picture) for (const source of picture) source.deferred = lazy
+    if (
+      name === 'script' &&
+      !attr('src') &&
+      (!attr('type') || /^(module|(application|text)\/javascript)$/i.test(attr('type')))
+    )
+      modules ||= hasImports(token.body)
+    if (name === 'use' || name === 'image' || name === 'feimage')
+      refs.push({ url: attr('href') || attr('xlink:href'), kind: 'media' })
+    if (name === 'object') refs.push({ url: attr('data'), kind: 'media', embedded: true })
+    if (name === 'iframe' && readAttr(token.attrs, 'srcdoc') === undefined)
+      refs.push({ url: attr('src'), kind: 'media', deferred: lazy, embedded: true })
     if (name === 'script' && attr('src'))
       refs.push({
         url: attr('src'),
@@ -97,11 +134,14 @@ function htmlReferences(html: string) {
     if (['link', 'img', 'source'].includes(name)) {
       const set = attr(name === 'link' ? 'imagesrcset' : 'srcset')
       // As in check.ts, commas inside a URL (including a data URL) belong to that URL.
-      for (const [, candidate] of set.matchAll(/([^\t\n\f\r ,][^\t\n\f\r ]*)(?:(?<=,)|(?:[^,(]|\([^)]*(?:\)|$))*)/g))
-        refs.push({ url: candidate.replace(/,+$/, ''), kind: 'media', deferred: lazy, responsive: true })
+      for (const [, candidate] of set.matchAll(/([^\t\n\f\r ,][^\t\n\f\r ]*)(?:(?<=,)|(?:[^,(]|\([^)]*(?:\)|$))*)/g)) {
+        const source: Reference = { url: candidate.replace(/,+$/, ''), kind: 'media', deferred: lazy, responsive: true }
+        if (name === 'source') picture?.push(source)
+        refs.push(source)
+      }
     }
   }
-  return { refs, base }
+  return { refs, base, modules }
 }
 
 function totals(files: Contribution[]) {
@@ -115,7 +155,7 @@ function totals(files: Contribution[]) {
 
 export function measure(slugs: string[], site: string) {
   const origin = new URL(site).origin
-  const cache = new Map<string, { raw: number; gzip?: number; refs: Reference[]; base?: string }>()
+  const cache = new Map<string, { raw: number; gzip?: number; refs: Reference[]; base?: string; modules?: boolean }>()
   const first = new Map<string, Contribution>()
   return slugs
     .map(publicPathFromSlug)
@@ -136,11 +176,23 @@ export function measure(slugs: string[], site: string) {
         } catch {
           throw new BuildError('Malformed asset URL.', { file: path, hint: 'Check percent escapes in ' + url.pathname })
         }
+        if (local.endsWith('/')) local += 'index.html'
         const parts = local.slice(1).split('/')
-        if (parts.some((part) => !part || part === '..' || part === '.' || /[\\\0:]/.test(part)))
+        if (
+          parts.some(
+            (part) =>
+              !part ||
+              part === '..' ||
+              part === '.' ||
+              /[\\\0]/.test(part) ||
+              (process.platform === 'win32' && part.includes(':')),
+          )
+        )
           throw new BuildError('Unsafe asset path.', { file: path, hint: 'Use a local file URL: ' + url.pathname })
+        if (ref.embedded) unknown.add('embedded dependencies: ' + local)
         const prior = files.get(local)
         if (prior) {
+          if (prior.kind === 'html') return
           if (prior.kind !== ref.kind)
             throw new BuildError('Conflicting asset types on ' + path, {
               file: 'dist' + local,
@@ -162,6 +214,10 @@ export function measure(slugs: string[], site: string) {
           }
           file += '/' + parts.at(-1)
           const stat = safeStat(file)
+          if (!stat && kind !== 'html' && !local.startsWith('/assets/')) {
+            unknown.add('host path: ' + url.pathname)
+            return
+          }
           if (!stat?.isFile())
             throw new BuildError('Missing local file for ' + path, {
               file,
@@ -173,11 +229,14 @@ export function measure(slugs: string[], site: string) {
             const references =
               kind === 'html'
                 ? htmlReferences(data.toString())
-                : { refs: kind === 'css' ? cssReferences(data.toString()) : [] }
+                : kind === 'js'
+                  ? scriptReferences(data.toString(), local)
+                  : { refs: cssReferences(data.toString()) }
             asset = { raw: data.length, gzip: Bun.gzipSync(data).length, ...references }
           }
           cache.set(key, asset)
         }
+        if (asset.modules) unknown.add('module dependencies: ' + local)
         const shared = first.get(local)
         const item = {
           path: local,
@@ -285,6 +344,8 @@ function baseline(file: string) {
     !report.performance.routes.length
   )
     invalid(file, 'expected a successful v1 audit')
+  if (report.performance.bunVersion !== Bun.version)
+    invalid(file, 'Bun version mismatch. Regenerate the baseline with Bun ' + Bun.version)
   const routes = new Map<string, Bytes>()
   const rows: unknown[] = report.performance.routes
   for (const route of rows) {
@@ -363,6 +424,7 @@ export function budgets() {
     return {
       errors,
       performance: {
+        bunVersion: Bun.version,
         routes,
         comparison,
         scope:
