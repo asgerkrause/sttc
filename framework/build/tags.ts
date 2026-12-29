@@ -186,7 +186,7 @@ function* otherTokens(scan: Scan, m: RegExpExecArray, first: HtmlToken): Generat
   }
 }
 
-export const INERT_TAG_RE = /^(?:template|textarea|title|noscript|iframe|xmp|noembed|noframes)$/
+const INERT_TAG_RE = /^(?:template|textarea|title|noscript|iframe|xmp|noembed|noframes)$/
 
 /** The document's own elements, excluding comments, templates and text-only examples. */
 export function* documentTokens(tokens: Iterable<HtmlToken>) {

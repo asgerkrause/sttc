@@ -1,54 +1,39 @@
 import { BuildError, lineOf } from './errors'
-import {
-  INERT_TAG_RE,
-  readAttrs,
-  closingToken,
-  documentTokens,
-  htmlTokens,
-  matchesMalformedCall,
-  validComponentAttrs,
-  type HtmlToken,
-} from './tags'
+import { htmlTokens, matchesMalformedCall, readAttrs, validComponentAttrs, type HtmlToken } from './tags'
 
-// Preprocessing can shift lines and slot expansion can move a call into an attribute.
-// A token stream can also contain components inside an enclosing HTML attribute.
+// Prove the context from literal markup alone. Even a preceding sibling component
+// can leave an attribute, comment or text element open without a diagnostic frame.
+const LITERAL_ELEMENT = /^(?:p|h[1-6]|div|span|a|strong|em|ul|ol|li|section|article|aside|header|footer|nav)$/
+const LITERAL_ATTRS = /^(?:[ \t\r\n]+[\w-]+(?:="[^"<>]*"|='[^'<>]*')?)*[ \t\r\n]*$/
+const STARTER_HEAD = /^\s*<head>\s*<SEO(?:[ \t\r\n]+[\w-]+="[^"<>]*")*[ \t\r\n]*\/>\s*<\/head>/
+
 function authoredCall(error: BuildError, source: string) {
-  if (error.frames.length || /\{[#{:/]|<!\[CDATA\[|<plaintext\b/i.test(source)) return
-  const tokens = [...htmlTokens(source)]
-  let end = 0
-  for (const token of tokens) {
-    if (token.kind === 'broken' || token.index < end || source.slice(end, token.index).includes('<')) return
-    if (
-      token.kind === 'open' &&
-      (/^(script|style)$/i.test(token.name) || (token.selfClosing && INERT_TAG_RE.test(token.name.toLowerCase())))
-    )
-      return
-    end = token.end
-  }
-  if (source.slice(end).includes('<')) return
+  if (error.frames.length || /\{[#{:/]/.test(source)) return
+  let end = source.match(STARTER_HEAD)?.[0].length ?? 0
   let call: HtmlToken | undefined
-  const stack: HtmlToken[] = []
-  for (const token of documentTokens(tokens)) {
-    if (!/^[A-Z]/.test(token.name)) continue
+  const stack: string[] = []
+  // One continuous stream. With no other components or inert markup, the
+  // renderer and the authored document see exactly the same closing tags.
+  for (const token of htmlTokens(source, end)) {
+    if (token.index < end || source.slice(end, token.index).includes('<')) return
+    end = token.end
     if (token.kind === 'close') {
-      const open = stack.pop()
-      if (open?.name !== token.name || token.attrs.trim()) return
-      // The renderer counts same-name tags even inside text that documentTokens skips.
-      if (open === call) {
-        if (closingToken(htmlTokens(source, open.end), open.name)?.index !== token.index) return
-      }
+      if (stack.pop() !== token.name || !/^[ \t\r\n]*$/.test(token.attrs)) return
       continue
     }
-    if (token.kind !== 'open') continue
-    const opening = source.slice(token.index, token.end)
-    if (matchesMalformedCall(error, opening)) {
-      if (stack.length || !/^[A-Z][A-Za-z0-9]*$/.test(token.name) || token.name === 'SEO') return
-      if (source.indexOf(opening) !== source.lastIndexOf(opening) || lineOf(source, token.index) !== error.line) return
+    if (token.kind !== 'open') return
+    if (LITERAL_ELEMENT.test(token.name)) {
+      if (!LITERAL_ATTRS.test(token.attrs)) return
+    } else {
+      if (call || stack.length || !/^[A-Z][A-Za-z0-9]*$/.test(token.name) || token.name === 'SEO') return
+      const opening = source.slice(token.index, end)
+      if (!matchesMalformedCall(error, opening) || lineOf(source, token.index) !== error.line) return
+      if (source.indexOf(opening) !== source.lastIndexOf(opening)) return
       call = token
     }
-    if (!token.selfClosing) stack.push(token)
+    if (!token.selfClosing) stack.push(token.name)
   }
-  if (!stack.length) return call
+  if (!stack.length && !source.slice(end).includes('<')) return call
 }
 
 /** Zero-based UTF-16 offsets into the unchanged page, one-based lines and columns. */

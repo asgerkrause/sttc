@@ -183,3 +183,47 @@ test('requires the renderer and document to agree on the closing tag', async () 
     }
   })
 })
+
+test('refuses foreign, inert and ambiguous HTML contexts', async () => {
+  await withSite({}, async (site) => {
+    for (const source of [
+      `<template><title></template>${call}</title></template>`,
+      `<template><noscript></template>${call}</noscript></template>`,
+      `<textarea></textarea\u00a0>${call}</textarea>`,
+      `<svg><Section id='hero'><template><script type="text/plain"><!--<script></script><Section></script>--></template></Section></svg>`,
+      `<math>${call}</math>`,
+      `<Section id='hero'><div>Hi</Section></div>`,
+    ]) {
+      const error = await failure(site, source)
+      expect(error.message, source).toContain('malformed attributes')
+      expect(planComponentQuotes(error, source), source).toBeUndefined()
+    }
+  })
+})
+
+test('refuses sibling expansions even when there are no diagnostic frames', async () => {
+  await withSite({}, async (site) => {
+    for (const [prefix, suffix] of [
+      ['<p title="', '">Text</p>'],
+      ['<textarea>', '</textarea>'],
+      ['<template>', '</template>'],
+      ['<!--', '-->'],
+    ]) {
+      await site.write({ 'src/components/Start.html': prefix, 'src/components/End.html': suffix })
+      const source = `<Start />${call}<End />`
+      const error = await failure(site, source)
+      expect(error.frames).toEqual([])
+      expect(planComponentQuotes(error, source)).toBeUndefined()
+    }
+  })
+})
+
+test('accepts the starter home with only the Section id quotes changed', async () => {
+  const home = await readFile('templates/default/src/pages/index.html', 'utf8')
+  const source = home.replace('id="hero"', "id='hero'")
+  await withSite({}, async (site) => {
+    const plan = planComponentQuotes(await failure(site, source), source)
+    const start = source.indexOf("'hero'")
+    expect(plan?.edits.map((edit) => edit.offset)).toEqual([start, start + 5])
+  })
+})
