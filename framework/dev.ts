@@ -79,7 +79,7 @@ function preparePage() {
   async function send(input?: string) {
     permitted = input === 'p'
     try {
-      if (input) proc.stdin.write(input)
+      if (input) await proc.stdin.write(input)
       if (input && !permitted) await proc.stdin.flush()
       else await proc.stdin.end()
     } catch {
@@ -151,7 +151,8 @@ async function runBuild(current?: () => Promise<boolean>, source?: string) {
       env: { ...process.env, SNZ_DEV: '1' },
     }).exited
     success = confirmed === true && code === 0
-    unreportedFailure = !success && confirmed !== false
+    // Only a failed repair can leave a partially replaced tree. Keep it blocked across silent retries.
+    unreportedFailure = !success && confirmed !== false && (unreportedFailure || !!publishing)
     if (success) snapshot = fresh
   }
   const from = buildId
