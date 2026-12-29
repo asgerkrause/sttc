@@ -137,3 +137,42 @@ test('only opt-in canonicalizes the default and projects Open Graph regions', ()
   expect(parse([]).forPath('/').locale).toBe('en')
   expect(parse().forPath('/').locale).toBe('en')
 })
+
+test('a parent index shadows a translation in either inventory order', () => {
+  const parent = { slug: 'docs', unlisted: true }
+  const child = { slug: 'docs/index' }
+  const table = parse([{ path: '/docs/index/', locale: 'da' }])
+  table.validate([child])
+  for (const owners of [
+    [parent, child],
+    [child, parent],
+  ]) {
+    rejects(() => table.validate(owners), /\/docs\/index\//, 5)
+  }
+})
+
+for (const slug of ['__snz/events', '__snz/hmr.js', 'extra.html', 'docs/extra.html']) {
+  test(`rejects unreachable /${slug}/ but allows its nested pages`, () => {
+    const path = '/' + slug + '/'
+    rejects(() => parse([{ path, locale: 'da' }]).validate([{ slug }]), /path|localize/, 5)
+    parse([{ path: path + 'guide/', locale: 'da' }]).validate([{ slug: slug + '/guide' }])
+  })
+}
+
+test('diagnostics follow the last JSON key at each level', () => {
+  const raw = `{
+    "localization": [{"path": "/", "locale": "en"}],
+    "localization": [{
+      "path": "/",
+      "locale": "en",
+      "locale": "invalid"
+    }]
+  }`
+  rejects(() => parseLocalization(raw, { url }, [{ path: '/', locale: 'invalid' }]), /locale/, 6)
+  const defaults = `{
+    "locale": "en",
+    "locale": "invalid",
+    "localization": []
+  }`
+  rejects(() => parseLocalization(defaults, { url, locale: 'invalid' }, []), /locale/, 3)
+})

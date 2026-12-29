@@ -17,15 +17,16 @@ function sourceLine(raw: string, key: string, row?: number) {
     const value = token[0]
     const field: unknown = token[2] ? JSON.parse(token[1]) : undefined
     if (depth === 1 && field === (row === undefined ? key : 'localization')) {
-      if (row === undefined) return lineOf(raw, token.index)
-      index = 0
+      // JSON.parse keeps the last occurrence, including a replacement array.
+      start = row === undefined ? token.index : 0
+      index = row === undefined ? -1 : 0
     }
     if (index === row && depth === 2 && !start) start = token.index
-    if (index === row && depth === 3 && field === key) return lineOf(raw, token.index)
+    if (index === row && depth === 3 && field === key) start = token.index
     if (depth === 2 && value === ',' && index >= 0) index++
     if (value === '[' || value === '{') depth++
     if (value === ']' || value === '}') depth--
-    if (index >= 0 && depth === 1 && value === ']') break
+    if (depth === 1 && value === ']') index = -1
   }
   return lineOf(raw, start)
 }
@@ -71,6 +72,14 @@ export function parseLocalization(raw: string, site: Pick<SiteConfig, 'url' | 'l
     ) {
       fail(row, 'path', 'Invalid localization path', 'Use the exact raw public path, like / or /da/kafé/.')
     }
+    // Dev intercepts these requests. findDistFile treats a final .html as a file only.
+    if (path === '/__snz/events/' || path === '/__snz/hmr.js/' || path.endsWith('.html/'))
+      fail(
+        row,
+        'path',
+        `Unreachable localization path ${path}`,
+        'Choose a page outside dev endpoints without a final .html suffix.',
+      )
     if (assignments.has(path)) fail(row, 'path', `Duplicate assignment for ${path}`, 'Keep one row per public path.')
     const resolved = language(entry.locale, row)
     const assignment = { path, row, language: resolved }
@@ -110,6 +119,15 @@ export function parseLocalization(raw: string, site: Pick<SiteConfig, 'url' | 'l
       const paths = new Set<string>()
       for (const owner of owners) {
         const path = publicPathFromSlug(owner.slug)
+        // findDistFile tries /docs/index.html before /docs/index/index.html, even for an unlisted parent.
+        const shadowed = assignments.get(path + 'index/')
+        if (shadowed)
+          fail(
+            shadowed.row,
+            'path',
+            `${shadowed.path} resolves to ${path}`,
+            'Rename the nested index route or remove its assignment.',
+          )
         const assignment = assignments.get(path)
         if (!assignment) continue
         if (paths.has(path))
