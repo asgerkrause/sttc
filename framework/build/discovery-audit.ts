@@ -1,0 +1,280 @@
+import { lstatSync, readFileSync } from 'fs'
+import { join } from 'path'
+import {
+  publicMarkdownPathFromSlug,
+  publicPathFromSlug,
+  routeJsonPathFromSlug,
+  routeMarkdownPathFromSlug,
+} from '../runtime/lib/paths.js'
+import { llmsHeading, MANIFEST_SCHEMA_VERSION } from './discovery'
+import { BuildError } from './errors'
+import { decodeEntities, extractHtmlMetadata } from './html'
+import { isJsonObject, type Json, type JsonObject } from './json'
+import { htmlToMarkdown } from './markdown-output'
+import { absoluteUrl, buildSchemaGraph, type SiteConfig } from './seo'
+import { documentTokens, htmlTokens, readAttr } from './tags'
+import { GENERATOR_NAME, GENERATOR_VERSION } from './version'
+
+// Only build slugs and fixed names select files. Never resolve a published URL or follow a symlink.
+function read(dist: string, file: string) {
+  try {
+    let path = dist
+    if (!lstatSync(path).isDirectory()) return
+    for (const part of file.split('/')) {
+      if (!part || part === '.' || part === '..' || part.includes('\\')) return
+      path = join(path, part)
+      if (lstatSync(path).isSymbolicLink()) return
+    }
+    if (lstatSync(path).isFile()) return readFileSync(path, 'utf8')
+  } catch {
+    // Missing and unreadable outputs receive the same content-free finding.
+  }
+}
+
+function object(text: string | undefined) {
+  if (!text) return
+  try {
+    const value: Json = JSON.parse(text)
+    if (isJsonObject(value)) return value
+  } catch {
+    // Parser errors can quote private text.
+  }
+}
+
+function objects(value: Json | undefined): JsonObject[] {
+  return Array.isArray(value) ? value.filter(isJsonObject) : []
+}
+
+function pageFacts(html: string) {
+  const fields = new Map<string, string[]>()
+  const graphs: JsonObject[] = []
+  let start = 0
+  let body = ''
+  let head = ''
+  let unlisted = false
+  for (const token of documentTokens(htmlTokens(html))) {
+    const name = token.name.toLowerCase()
+    const attr = (key: string) => decodeEntities(readAttr(token.attrs, key) ?? '')
+    if (name === 'head' && token.kind === 'close') head = html.slice(0, token.end)
+    if (name === 'main') {
+      if (token.kind === 'open') start = token.end
+      if (token.kind === 'close' && start) {
+        body = html.slice(start, token.index)
+        break
+      }
+    }
+    if (head) continue
+    if (name === 'script' && attr('type') === 'application/ld+json') {
+      const graph = object(token.body)
+      if (graph) graphs.push(graph)
+    }
+    const key =
+      name === 'link' && attr('rel') === 'canonical'
+        ? 'canonical'
+        : name === 'meta'
+          ? attr('property') || attr('name')
+          : ''
+    if (!key) continue
+    const value = attr(name === 'link' ? 'href' : 'content')
+    if (key === 'robots' && /(?:^|[\s,])noindex(?:[\s,]|$)/i.test(value)) unlisted = true
+    fields.set(key, [...(fields.get(key) ?? []), value])
+  }
+  const { title, description } = extractHtmlMetadata(head)
+  return { title, description, fields, graphs, unlisted, body }
+}
+
+type Finding = ReturnType<BuildError['toJSON']> & { severity: 'error'; route: string }
+
+/** Call immediately after a successful full production build, with its complete slug list. */
+export function auditDiscovery(dist: string, slugs: string[], site: SiteConfig) {
+  const findings: Finding[] = []
+  const report = (route: string, file: string, message: string, hint: string) => {
+    const error = new BuildError(message, { file: 'dist/' + file, hint })
+    findings.push({ ...error.toJSON(), severity: 'error', route })
+  }
+  const load = (file: string) => read(dist, file)
+  const manifest = objects(object(load('site.manifest.json'))?.routes)
+  const entries = Map.groupBy(manifest, (entry) => entry.slug)
+  const sitemap = [...(load('sitemap.xml') ?? '').matchAll(/<loc\b[^>]*>([\s\S]*?)<\/loc>/g)].map((m) =>
+    decodeEntities(m[1].trim()),
+  )
+  const locations = Map.groupBy(sitemap, (url) => url)
+  const graph = object(load('site.jsonld'))
+  const nodes = objects(graph?.['@graph'])
+  if (graph?.['@context'] !== 'https://schema.org' || !Bun.deepEquals(graph['@graph'], nodes))
+    report('/', 'site.jsonld', 'Invalid site graph', 'Rebuild the Schema.org graph from public routes.')
+  const byId = Map.groupBy(nodes, (node) => node['@id'])
+  const anonymous = new Set(nodes.filter((node) => !node['@id']).map((node) => JSON.stringify(node)))
+  const index = load('llms.txt') ?? ''
+  const full = load('llms-full.txt') ?? ''
+  const notes = site.discovery?.notes
+    ?.trim()
+    .split(/\n\s*\n/)
+    .map((note) => note.trim())
+    .join('\n\n')
+  const prefix = '# ' + site.name + '\n\n> ' + site.description + '\n\n' + (notes ? notes + '\n\n' : '')
+  const listing = index.slice(prefix.length)
+  const optional = listing.lastIndexOf('## Optional\n')
+  const featured = new Set(site.discovery?.featured)
+  const pages = slugs.flatMap((slug) => {
+    const route = publicPathFromSlug(slug)
+    const file = route.slice(1) + 'index.html'
+    const html = load(file)
+    if (!html) report(route, file, 'Missing or unreadable HTML', 'Rebuild the route as a regular file.')
+    const facts = pageFacts(html ?? '')
+    const canonical = absoluteUrl(site.url, route)
+    const listed = slug !== '404' && !facts.unlisted
+    const count = listed ? 1 : 0
+    for (const [name, actual] of Object.entries({
+      'site.manifest.json': entries.get(slug)?.length ?? 0,
+      'sitemap.xml': locations.get(canonical)?.length ?? 0,
+      'site.jsonld': byId.get(canonical + '#webpage')?.length ?? 0,
+    }))
+      if (actual !== count)
+        report(
+          route,
+          name,
+          'Incorrect public membership',
+          listed ? 'List this public route exactly once.' : 'Remove this excluded route from discovery.',
+        )
+    return listed ? [{ ...facts, slug, route, file, canonical }] : []
+  })
+  const listedLinks = listing.match(/\/index\.md\): /g) ?? []
+  if (!index.startsWith(prefix) || listedLinks.length !== pages.length || optional < 0)
+    report(
+      '/',
+      'llms.txt',
+      'Unexpected discovery index content',
+      'Rebuild the index with the configured notes and only public pages.',
+    )
+  for (const [file, count] of Object.entries({
+    'site.manifest.json': manifest.length,
+    'sitemap.xml': sitemap.length,
+    'site.jsonld': nodes.filter((node) => typeof node['@id'] === 'string' && node['@id'].endsWith('#webpage')).length,
+  }))
+    if (count > pages.length)
+      report('/', file, 'Extra public routes', 'Remove stale and excluded routes from the public inventory.')
+  const titlesBySlug = Object.fromEntries(pages.map((page) => [page.slug, page.title]))
+  const blocks = new Map<string, { route: string; block: string }>()
+  const rebuild =
+    'Rebuild discovery from this route’s public main content. Exclude inactive responses with hidden or data-snz-no-markdown.'
+  for (const { slug, route, file, canonical, title, description, body, fields, graphs } of pages) {
+    const metadata = routeJsonPathFromSlug(slug).slice(1)
+    const data = object(load(metadata))
+    const entry = entries.get(slug)?.[0]
+    const extras = objects(data?.extraJsonLd)
+    const article = extras.find((node) => node['@type'] === 'BlogPosting')
+    const dateModified = typeof article?.dateModified === 'string' ? article.dateModified : undefined
+    const facts = { slug, title, description, canonical, titlesBySlug }
+    const expected = object(JSON.stringify(buildSchemaGraph(site, { ...facts, dateModified }, extras)))
+    const schemaHint = 'Regenerate the WebPage and its connected nodes from SEO and declared schemas.'
+    if (!graphs.some((graph) => Bun.deepEquals(graph, expected)))
+      report(route, file, 'Inconsistent page JSON-LD', schemaHint)
+    // The site graph omits WebPage.dateModified and deduplicates nodes across pages.
+    const siteGraph = object(JSON.stringify(buildSchemaGraph(site, facts, extras)))
+    for (const node of objects(siteGraph?.['@graph'])) {
+      const id = node['@id']
+      if (typeof id === 'string' ? Bun.deepEquals(byId.get(id), [node]) : anonymous.has(JSON.stringify(node))) continue
+      report(route, 'site.jsonld', 'Inconsistent site JSON-LD', schemaHint)
+      break
+    }
+    const image = fields.get('og:image')?.[0] ?? ''
+    const required = new Map(
+      Object.entries({
+        description,
+        canonical,
+        'og:title': title,
+        'og:description': description,
+        'og:url': canonical,
+        'og:site_name': site.name,
+        'og:locale': site.locale ?? 'en',
+        'og:type': article ? 'article' : 'website',
+        'twitter:title': title,
+        'twitter:description': description,
+        'twitter:card': 'summary_large_image',
+      }),
+    )
+    if (image || fields.get('twitter:image')?.[0] || site.image || site.ogImage) {
+      required.set('og:image', image)
+      required.set('twitter:image', image)
+    }
+    const handle = site.twitter?.trim()
+    if (handle && !/^https?:\/\//i.test(handle))
+      required.set('twitter:site', handle.startsWith('@') ? handle : '@' + handle)
+    if (!title) report(route, file, 'Missing title', 'Set a nonempty SEO title in the route head.')
+    for (const [key, value] of required) {
+      if (!value.trim() || !Bun.deepEquals(fields.get(key), [value]))
+        report(
+          route,
+          file,
+          'Missing or inconsistent ' + key,
+          'Keep one ' + key + ' matching the route SEO and site settings.',
+        )
+    }
+    const { internalLinks, schemas } = extractHtmlMetadata(body)
+    const base = Array.isArray(entry?.schemas) && entry.schemas[0] === 'CollectionPage' ? 'CollectionPage' : 'WebPage'
+    const types = [...new Set([base, ...schemas, ...extras.map((node) => node['@type'])])]
+    const identity = {
+      slug,
+      title,
+      description,
+      canonical,
+      id: canonical + '#webpage',
+      path: route,
+      internalLinks,
+      schemas: types,
+      representations: { html: route, markdown: publicMarkdownPathFromSlug(slug), metadata: '/' + metadata },
+    }
+    const routeFacts = entry?.lastModified === undefined ? identity : { ...identity, lastModified: entry.lastModified }
+    const json = {
+      ...routeFacts,
+      extraJsonLd: extras,
+      schemaVersion: MANIFEST_SCHEMA_VERSION,
+      generator: { name: GENERATOR_NAME, version: GENERATOR_VERSION },
+    }
+    for (const [name, valid] of Object.entries({
+      [metadata]: Bun.deepEquals(data, json),
+      'site.manifest.json': Bun.deepEquals(entry, routeFacts),
+    }))
+      if (!valid)
+        report(
+          route,
+          name,
+          'Route JSON disagrees with HTML',
+          'Regenerate route metadata, links and schemas from the composed page.',
+        )
+    const markdown = htmlToMarkdown(body) + '\n'
+    for (const path of [publicMarkdownPathFromSlug(slug), routeMarkdownPathFromSlug(slug)]) {
+      if (load(path.slice(1)) !== markdown)
+        report(route, path.slice(1), 'Published Markdown disagrees with HTML', rebuild)
+    }
+    const line =
+      '- [' + title + '](' + absoluteUrl(site.url, publicMarkdownPathFromSlug(slug)) + '): ' + description + '\n'
+    const at = listing.indexOf(line)
+    const primary = !featured.size || featured.has(slug)
+    if (at < 0 || at !== listing.lastIndexOf(line) || optional < 0 || at < optional !== primary)
+      report(
+        route,
+        'llms.txt',
+        'Incorrect route listing',
+        'Regenerate the route link and check discovery.featured in src/site.json.',
+      )
+    const block =
+      llmsHeading(site, { slug, title, description, components: [], internalLinks, schemas }) + '\n' + markdown
+    blocks.set(slug, { route, block })
+  }
+  const footer = '- [Entity graph](' + absoluteUrl(site.url, '/site.jsonld') + '): Connected Schema.org site graph.\n'
+  let offset = full.startsWith(index) ? index.length : full.indexOf(footer, prefix.length) + footer.length
+  if (full.slice(0, offset) !== index) report('/', 'llms-full.txt', 'Aggregate index differs from llms.txt', rebuild)
+  for (const entry of manifest) {
+    const item = typeof entry.slug === 'string' && blocks.get(entry.slug)
+    if (!item) continue
+    if (!full.startsWith('\n' + item.block, offset)) {
+      report(item.route, 'llms-full.txt', 'Missing or stale route text', rebuild)
+      return findings
+    }
+    offset += item.block.length + 1
+  }
+  if (offset !== full.length) report('/', 'llms-full.txt', 'Unexpected aggregate text', rebuild)
+  return findings
+}
