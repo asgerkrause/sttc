@@ -3,7 +3,7 @@ import { BuildError, lineOf } from './errors'
 import { decodeEntities } from './html'
 import { isJsonObject, type Json } from './json'
 import { absoluteUrl, isPublicRoute, type PublicRoutePolicy, type SiteConfig } from './seo'
-import { closingToken, documentTokens, htmlTokens, readAttr, type HtmlToken } from './tags'
+import { closingToken, documentTokens, readAttr, type HtmlToken } from './tags'
 
 export type Alternate = { readonly locale: string; readonly canonical: string }
 export type Language = { locale: string; ogLocale: string; alternates: readonly Alternate[] }
@@ -151,23 +151,85 @@ export function parseLocalization(raw: string, site: Pick<SiteConfig, 'url' | 'l
   }
 }
 
-// The component scanner also emits uppercase tags found in attributes. Keep
-// those out of document metadata, including tokens consumed by closingToken.
-export function* markupTokens(tokens: Iterable<HtmlToken>) {
-  let end = 0
-  for (const token of tokens) {
-    if (token.index < end) continue
-    end = token.end
-    // A slash cannot close an HTML template, even inside another template.
-    if (token.selfClosing && token.name.toLowerCase() === 'template') yield { ...token, selfClosing: false }
-    else yield token
+// Only a script can enter the double-escaped state. There the first
+// </script> exits that state without closing the element.
+function textEnd(html: string, start: number, name: string) {
+  const close =
+    name === 'script'
+      ? /<!--|-->|<\/?script(?=[\t\n\f\r />])/gi
+      : new RegExp('</' + name + '(?=[\\t\\n\\f\\r />])', 'gi')
+  close.lastIndex = start
+  let escaped = false
+  let nested = false
+  for (let match = close.exec(html); match; match = close.exec(html)) {
+    if (match[0] === '-->') escaped = nested = false
+    else if (match[0] === '<!--') {
+      escaped = true
+      close.lastIndex -= 2
+    } else if (match[0][1] !== '/') nested = escaped
+    else if (nested) nested = false
+    else return match.index
+  }
+  return html.length
+}
+
+// Published HTML has no components. Attribute values end at their own quote,
+// even when they contain matching component names in separate tags. Retain
+// source offsets for the route head, title and main content comparisons.
+export function* markupTokens(html: string, scripting = false): Generator<HtmlToken> {
+  const opening = /<!--(?:-?>|[\s\S]*?(?:--!?>|$))|<(?:[!?]|\/(?![a-z]))[^>]*(?:>|$)|<(\/?)([a-z][^\t\n\f\r />]*)/gi
+  const attribute =
+    /[\t\n\f\r /]+|[^\t\n\f\r />][^\t\n\f\r />=]*(?:[\t\n\f\r ]*=[\t\n\f\r ]*(?:"[^"]*(?:"|$)|'[^']*(?:'|$)|[^\t\n\f\r >]*))?/y
+  function tagEnd(start: number) {
+    attribute.lastIndex = start
+    while (html[attribute.lastIndex] !== '>') {
+      if (!attribute.test(html)) return
+    }
+    return attribute.lastIndex + 1
+  }
+  for (let match = opening.exec(html); match; match = opening.exec(html)) {
+    const { index } = match
+    const name = match[2]?.toLowerCase()
+    if (!name) {
+      // Declarations, processing instructions and bogus comments also consume
+      // their markup without inserting text or an element into the body.
+      yield { kind: 'comment', name: '', attrs: '', selfClosing: false, body: '', index, end: opening.lastIndex }
+      continue
+    }
+    const start = opening.lastIndex
+    const end = tagEnd(start)
+    if (!end) return
+    const attrs = html.slice(start, end - 1)
+    opening.lastIndex = end
+    const token: HtmlToken = {
+      kind: match[1] ? 'close' : 'open',
+      name,
+      attrs,
+      body: '',
+      index,
+      end,
+      selfClosing: name !== 'template' && attrs.endsWith('/'),
+    }
+    const text =
+      /^(?:script|style|title|textarea|iframe|xmp|noembed|noframes)$/.test(name) || (scripting && name === 'noscript')
+    if (match[1] || !text) {
+      yield token
+      continue
+    }
+    // A trailing slash on an HTML start tag does not end a text element.
+    const stop = textEnd(html, end, name)
+    opening.lastIndex = stop
+    if (name === 'script' || name === 'style') {
+      opening.lastIndex = tagEnd(stop + 2 + name.length) ?? html.length
+      yield { ...token, kind: 'raw', body: html.slice(end, stop), end: opening.lastIndex }
+    } else yield { ...token, selfClosing: false }
   }
 }
 
 // Without scripting, noscript metadata is live. Keep the usual inert boundaries in the body.
 export function* metadataTokens(tokens: Iterable<HtmlToken>) {
   let head = true
-  const visible = markupTokens(tokens).filter((token) => !head || token.name.toLowerCase() !== 'noscript')
+  const visible = Iterator.from(tokens).filter((token) => !head || token.name.toLowerCase() !== 'noscript')
   for (const token of documentTokens(visible)) {
     const name = token.name.toLowerCase()
     if (name === 'body' || (token.kind === 'close' && name === 'head')) head = false
@@ -179,21 +241,20 @@ function alternate(token: HtmlToken) {
   const locale = readAttr(token.attrs, 'hreflang')
   if (locale === undefined) return
   const rel = decodeEntities(readAttr(token.attrs, 'rel') ?? '')
-  if (!/(?:^|[\t\n\f\r ])alternate(?:[\t\n\f\r ]|$)/i.test(rel)) return
-  // A feed or Markdown document can have a language of its own. It cannot
-  // substitute for a renderer-owned HTML translation, even with the same URL.
+    .toLowerCase()
+    .split(/[\t\n\f\r ]+/)
+  if (!rel.includes('alternate')) return
+  if (rel.includes('stylesheet')) return null
   const type = decodeEntities(readAttr(token.attrs, 'type') ?? '')
-  if (/^[\t\n\f\r ]*(?:application\/(?:rss\+xml|atom\+xml|feed\+json)|text\/markdown)[\t\n\f\r ]*(?:;|$)/i.test(type))
-    return readAttr(token.attrs, 'data-snz-hreflang') === undefined ? undefined : null
+  // Authored representations can have their own language but cannot stand in
+  // for a generated HTML translation, even when their URLs match.
+  if (
+    readAttr(token.attrs, 'data-snz-hreflang') === undefined &&
+    /^[\t\n\f\r ]*(?:application\/(?:rss\+xml|atom\+xml|feed\+json)|text\/markdown)[\t\n\f\r ]*(?:;|$)/i.test(type)
+  )
+    return
+  if (type && !/^[\t\n\f\r ]*(?:text\/html|application\/xhtml\+xml)[\t\n\f\r ]*(?:;|$)/i.test(type)) return null
   return { locale: decodeEntities(locale), canonical: decodeEntities(readAttr(token.attrs, 'href') ?? '') }
-}
-
-// closingToken also serves case-sensitive component names. HTML end tags may change case.
-function* normalizedTags(html: string) {
-  for (const token of markupTokens(htmlTokens(html))) {
-    const name = token.name.toLowerCase()
-    yield name === token.name ? token : { ...token, name }
-  }
 }
 
 const HEAD_TAG = /^(?:html|head|base|basefont|bgsound|link|meta|title|script|style|template|noframes)$/
@@ -207,23 +268,14 @@ export function noindex(content: string) {
 // body starts. Text can start the body even before the shell's opening <head>.
 export function translationHead(html: string, localized: boolean) {
   if (!localized && !html.includes('data-snz-hreflang')) return { alternates: undefined, unlisted: false }
-  // The component scanner accepts JS whitespace. Only ASCII whitespace separates
-  // HTML names and attributes. Character references preserve the other characters
-  // as data until the normal value decoding step.
+  // readAttr uses JS whitespace. Protect non-HTML separators until entity decoding.
   html = html.replace(/^\uFEFF/, '').replace(/[^\S\t\n\f\r ]/g, (char) => '&#' + char.charCodeAt(0) + ';')
   const withoutScripts = scanHead(html, localized)
-  if (!withoutScripts.hasNoscript) return withoutScripts
+  if (!/<noscript(?=[\t\n\f\r />])/i.test(html)) return withoutScripts
 
   // With scripting enabled, noscript holds raw text. In particular a fallback
   // that started the body without scripts can leave the rest of the head live.
-  const scripted = new HTMLRewriter()
-    .on('noscript', {
-      element(el) {
-        el.setInnerContent('')
-      },
-    })
-    .transform(html)
-  const withScripts = scanHead(scripted, localized)
+  const withScripts = scanHead(html, localized, true)
   const same =
     withScripts.unlisted === withoutScripts.unlisted &&
     withScripts.alternates !== null &&
@@ -234,17 +286,16 @@ export function translationHead(html: string, localized: boolean) {
   }
 }
 
-function scanHead(html: string, localized: boolean) {
+function scanHead(html: string, localized: boolean, scripting = false) {
   const links: Alternate[] = []
-  const tokens = normalizedTags(html)
+  const tokens = markupTokens(html, scripting)
   let cursor = 0
   let afterHead = false
-  let hasNoscript = false
   let invalid = false
   let unlisted = false
   for (const token of tokens) {
     const { name } = token
-    const gap = html.slice(cursor, token.index).replace(/<!doctype\b[^>]*>/gi, '')
+    const gap = html.slice(cursor, token.index)
     if (/[^\t\n\f\r ]/.test(decodeEntities(gap))) break
     cursor = token.end
     if (token.kind === 'comment') continue
@@ -255,13 +306,9 @@ function scanHead(html: string, localized: boolean) {
     }
     if (name === 'noscript') {
       if (afterHead) break
-      hasNoscript = true
-      continue
-    }
-    if (!HEAD_TAG.test(name)) break
-    // Paired script/style elements arrive as one raw token. In HTML a trailing
-    // slash on an opening tag still leaves the following text inside the element.
-    if (token.kind === 'open' && /^(?:title|template|noframes|script|style)$/.test(name)) {
+      if (!scripting) continue
+    } else if (!HEAD_TAG.test(name)) break
+    if (token.kind === 'open' && /^(?:title|template|noframes|noscript)$/.test(name)) {
       const end = closingToken(tokens, name)
       if (!end) break
       cursor = end.end
@@ -275,7 +322,7 @@ function scanHead(html: string, localized: boolean) {
     if (link === null) invalid = true
     else links.push(link)
   }
-  return { alternates: invalid ? null : links, unlisted, hasNoscript }
+  return { alternates: invalid ? null : links, unlisted }
 }
 
 function elements(node: Bun.XML.Node) {

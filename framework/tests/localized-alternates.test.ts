@@ -282,7 +282,22 @@ const fallback = '<noscript>Please enable JavaScript.</noscript>'
 const iframe = '<noscript><iframe src="https://cafe.test/pixel"></iframe></noscript>'
 const example = (value: string) => `<meta name="example" content='${value}'>`
 const upperLink = foreign.replace('<link', '<LINK')
+const escapedScript = '<script type="text/plain"><!--<script></script>' + foreign + '--></script>'
+const pair = (inside: string) =>
+  '<meta name="example" content="<CODE>">' + inside + '<meta name="end" content="</CODE>">'
 for (const [name, markup, problem] of [
+  ['paired examples', pair('')],
+  ['paired examples around link', pair(foreign), '/da/ hreflang'],
+  ['paired examples around robots', pair(robots), 'Cannot localize /da/'],
+  ['paired examples around inert link', pair('<template>' + foreign + '</template>')],
+  ['paired examples around template end', '<template>' + pair('</template>' + foreign), '/da/ hreflang'],
+  ['paired examples with single quotes', example('<Card>') + robots + example('</Card>'), 'Cannot localize /da/'],
+  ['revealed link', '<![if !IE]>' + foreign + '<![endif]>', '/da/ hreflang'],
+  ['revealed robots', '<![if !IE]>' + robots + '<![endif]>', 'Cannot localize /da/'],
+  ['hidden comment', '<!--[if IE]>' + robots + foreign + '<![endif]-->'],
+  ['processing instruction', '<?example?>' + foreign, '/da/ hreflang'],
+  ['bogus comment', '<!example ' + robots + foreign, '/da/ hreflang'],
+  ['inert bogus comment', '<!example ' + foreign],
   ['ordinary text fallback', fallback],
   ['ordinary iframe fallback', iframe],
   ['style fallback', '<noscript><style>body{display:none}</style></noscript>'],
@@ -358,6 +373,9 @@ for (const value of ['<LINK rel="canonical" href="/missing/">', '<TITLE>Fake</TI
 }
 
 for (const [name, anchor, markup, problem] of [
+  ['double escaped script', '<head>', '<head>' + escapedScript],
+  ['after escaped script', '</head>', escapedScript + robots + '</head>', 'Cannot localize /da/'],
+  ['quoted end tag value', '</head>', '<style></style title=">">' + foreign + '</head>', '/da/ hreflang'],
   ['noscript', '<head>', '<head><noscript>' + foreign + '</noscript>', '/da/ hreflang'],
   [
     'noindex',
@@ -418,6 +436,32 @@ for (const [name, replacement] of Object.entries({
       })
       await check(dir, '/da/ hreflang')
       expect(auditPublication(publication).map(({ route }) => route)).toContain('/da/')
+    })
+  })
+}
+
+for (const [attributes, valid] of [
+  ['rel="alternate stylesheet" type="text/css" title="Alternate"', false],
+  ['rel="STYLESHEET&#9;alternate"', false],
+  ['rel="alternate" type="application/pdf"', false],
+  ['rel="alternate" type="text/css"', false],
+  ['rel="alternate" type="unknown"', false],
+  ['rel="alternate" type="; charset=UTF-8"', false],
+  ['rel="alternate" type="text/html; charset=UTF-8"', true],
+  ['rel="alternate" type="Application/XHTML+XML"', true],
+  ['rel="other-stylesheet alternate"', true],
+]) {
+  test('translation link relationships and types: ' + attributes, async () => {
+    await withSite(files, async ({ dir, dist, write }) => {
+      const publication = await buildForDiscovery({ rootDir: dir, logger }, (output) => output)
+      const html = await dist('da/index.html')
+      const changed = html.replace('rel="alternate" hreflang=', attributes + ' hreflang=')
+      expect(changed).not.toBe(html)
+      await write({ 'dist/da/index.html': changed })
+      await check(dir, valid ? undefined : '/da/ hreflang')
+      const findings = auditPublication(publication)
+      if (valid) expect(findings).toEqual([])
+      else expect(findings.map(({ route }) => route)).toContain('/da/')
     })
   })
 }

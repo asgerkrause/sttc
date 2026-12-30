@@ -73,8 +73,8 @@ function pageFacts(html: string, localized: boolean) {
   let head = ''
   const translations = translationHead(html, localized)
   let unlisted = translations.unlisted
-  const tokens = htmlTokens(html)
-  for (const token of localized ? metadataTokens(tokens) : documentTokens(tokens)) {
+  const tokens = localized ? metadataTokens(markupTokens(html)) : documentTokens(htmlTokens(html))
+  for (const token of tokens) {
     const name = token.name.toLowerCase()
     const attr = (key: string) => decodeEntities(readAttr(token.attrs, key) ?? '')
     if (name === 'head' && token.kind === 'close') head = html.slice(0, token.end)
@@ -116,8 +116,7 @@ function pageFacts(html: string, localized: boolean) {
   )
   let routeStart: number | undefined
   let routeEnd: number | undefined
-  const routeTokens = htmlTokens(withoutRouteCss)
-  for (const token of localized ? markupTokens(routeTokens) : routeTokens) {
+  for (const token of localized ? markupTokens(withoutRouteCss) : htmlTokens(withoutRouteCss)) {
     if (routeStart === undefined) {
       if (readAttr(token.attrs, 'data-snz-head') === undefined) continue
       routeStart = token.index
@@ -140,8 +139,8 @@ function pageFacts(html: string, localized: boolean) {
     : head
   const { title } = extractHtmlMetadata(activeHead)
   const description = fields.get('description')?.[0] ?? ''
-  const titleTokens = htmlTokens(activeHead)
-  const titleCount = [...(localized ? markupTokens(titleTokens) : titleTokens)].filter(
+  const titleTokens = localized ? markupTokens(activeHead) : htmlTokens(activeHead)
+  const titleCount = [...titleTokens].filter(
     (token) => token.kind === 'open' && token.name.toLowerCase() === 'title',
   ).length
   return {

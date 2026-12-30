@@ -170,8 +170,10 @@ function readPage(file: string, html: string, launch: boolean, localized = false
   const tags: Page['tags'] = new Map()
   let head = tags
   let svgDepth = 0
-  const scanned = htmlTokens(html, 0, launch ? undefined : /^(?:head|title|template|noscript)$/i)
-  for (const token of localized ? markupTokens(scanned) : scanned) {
+  const scanned = localized
+    ? markupTokens(html)
+    : htmlTokens(html, 0, launch ? undefined : /^(?:head|title|template|noscript)$/i)
+  for (const token of scanned) {
     tokens.push(token)
     const name = token.name.toLowerCase()
     if (name === 'svg' && !token.selfClosing) svgDepth = Math.max(0, svgDepth + (token.kind === 'open' ? 1 : -1))
