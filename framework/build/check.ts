@@ -844,7 +844,6 @@ export async function checkVercelConfig(projectRoot: string, warn: (m: string) =
   let config: VercelConfig
   try {
     config = JSON.parse(raw)
-    if (!config) return warn('vercel.json: expected a configuration object')
   } catch {
     warn(`${rel}: invalid JSON; Vercel deploys may ignore framework defaults`)
     return
