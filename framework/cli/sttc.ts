@@ -24,10 +24,11 @@ function usage(): never {
   process.exit(1)
 }
 
-function invalid(arg: string, missing = false): never {
-  const message = missing
-    ? `Missing required option ${arg} for sttc ${cmd}. Run sttc ${cmd} --help.`
-    : `Unexpected argument "${arg}" for sttc ${cmd}. Run sttc ${cmd} --help.`
+function invalid(arg?: string): never {
+  const message =
+    arg === undefined || (cmd === 'audit' && rest.includes('--discovery'))
+      ? 'Choose exactly one of --performance or --discovery with optional --json. Run sttc audit --help.'
+      : `Unexpected argument "${arg}" for sttc ${cmd}. Run sttc ${cmd} --help.`
   const json = command?.output.json
   if (rest.includes('--json') && json) {
     printJsonResult(
@@ -158,7 +159,7 @@ if (fix && rest.includes('--skip-build')) invalid('--skip-build')
 if (fix || cmd === 'audit') {
   const duplicate = rest.find((flag, i) => rest.indexOf(flag) !== i)
   if (duplicate) invalid(duplicate)
-  if (cmd === 'audit' && !rest.includes('--performance')) invalid('--performance', true)
+  if (cmd === 'audit' && rest.includes('--performance') === rest.includes('--discovery')) invalid()
 }
 if (cmd === 'commands') {
   if (rest.includes('--json')) printCommands()
@@ -167,7 +168,8 @@ if (cmd === 'commands') {
 }
 const entry = command?.entry ?? delegated.get(cmd)
 if (!entry) usage()
-if (fix || inspection || cmd === 'types' || cmd === 'audit') {
+const discovery = cmd === 'audit' && rest.includes('--discovery')
+if (fix || inspection || cmd === 'types' || (cmd === 'audit' && !discovery)) {
   // Trusted collection loaders may write to stdout. Only forward the command's result.
   const proc = spawn([process.execPath, join(frameworkRoot, entry), ...(inspection ? args : rest)], {
     stdout: fix || inspection || rest.includes('--json') ? 'ignore' : 'inherit',
@@ -178,26 +180,44 @@ if (fix || inspection || cmd === 'types' || cmd === 'audit') {
   })
   process.exit(await proc.exited)
 }
-if ((cmd === 'build' || cmd === 'check' || cmd === 'doctor') && rest.includes('--json')) {
+if (discovery || ((cmd === 'build' || cmd === 'check' || cmd === 'doctor') && rest.includes('--json'))) {
   // Keep the normal entry and Bun environment reload, but reserve stdout for one completed report.
   const reports: string[] = []
+  let discoveryText: string | undefined
   const proc = spawn([process.execPath, join(frameworkRoot, entry), '--sttc-json-ipc', ...rest], {
     stdin: 'inherit',
     stdout: 'ignore',
-    stderr: 'inherit',
+    stderr: discovery ? 'ignore' : 'inherit',
     ipc(message: unknown) {
-      if (message && typeof message === 'object' && 'sttcResult' in message && typeof message.sttcResult === 'string')
-        reports.push(message.sttcResult)
+      if (
+        !message ||
+        typeof message !== 'object' ||
+        !('sttcResult' in message) ||
+        typeof message.sttcResult !== 'string'
+      )
+        return
+      if (discovery) {
+        if (!('discoveryText' in message) || typeof message.discoveryText !== 'string') return
+        discoveryText = message.discoveryText
+      }
+      reports.push(message.sttcResult)
     },
   })
   const status = await proc.exited
-  const expected = cmd === 'build' ? 'build' : 'check'
+  const expected = discovery ? 'audit' : cmd === 'build' ? 'build' : 'check'
   const [report] = reports
   if (reports.length !== 1 || !completedReport(report, expected, status)) {
+    if (discovery) {
+      const message = 'Discovery worker failed.'
+      const hint = 'Check project loaders and rerun the audit.'
+      if (rest.includes('--json')) printJsonResult('audit', [{ name: 'Error', message, hint }], [])
+      else console.error(message, hint)
+      process.exit(1)
+    }
     printJsonResult(expected, [{ name: 'Error', message: 'Expected one completed JSON report.' }], [])
     process.exit(status || 1)
   }
-  console.log(report)
+  console.log(discovery && !rest.includes('--json') ? discoveryText : report)
   process.exit(status)
 }
 if (cmd === 'build' && !(await hasEnvFiles())) {

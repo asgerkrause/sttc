@@ -7,6 +7,8 @@ import {
   routeMarkdownPathFromSlug,
 } from '../runtime/lib/paths.js'
 import { llmsHeading, MANIFEST_SCHEMA_VERSION } from './discovery'
+import { serializeFeeds } from './feeds'
+import type { Publication } from './index'
 import { BuildError } from './errors'
 import { decodeEntities, extractHtmlMetadata } from './html'
 import { isJsonObject, type Json, type JsonObject } from './json'
@@ -526,5 +528,35 @@ export function auditDiscovery(dist: string, slugs: string[], site: SiteConfig) 
     offset += item.block.length + 1
   }
   if (offset !== full.length) report('/', 'llms-full.txt', 'Unexpected aggregate text', rebuild)
+  return findings
+}
+
+function matchesFeed(dist: string, file: string, expected: string | undefined, routes: string[]) {
+  try {
+    if (!lstatSync(dist).isDirectory()) return false
+    const path = join(dist, file)
+    const stat = lstatSync(path, { throwIfNoEntry: false })
+    if (expected !== undefined)
+      return stat?.isFile() && stat.nlink === 1 && readFileSync(path).equals(Buffer.from(expected))
+    return !stat || (stat.isDirectory() && routes.some((slug) => slug === file || slug.startsWith(file + '/')))
+  } catch {
+    return false
+  }
+}
+
+export function auditPublication({ dist, routes, site, posts }: Publication) {
+  const findings = auditDiscovery(dist, routes, site)
+  const expected = serializeFeeds(site, posts)
+  const files: (keyof NonNullable<typeof expected>)[] = ['feed.xml', 'feed.json']
+  for (const file of files) {
+    if (matchesFeed(dist, file, expected?.[file], routes)) continue
+    const error = new BuildError(expected ? 'Missing, unsafe or inconsistent feed' : 'Unexpected or unsafe feed', {
+      file: 'dist/' + file,
+      hint: expected
+        ? 'Regenerate this regular file from public posts in publication order.'
+        : 'Remove stale feeds when there are no public posts.',
+    })
+    findings.push({ ...error.toJSON(), severity: 'error', route: '/' })
+  }
   return findings
 }

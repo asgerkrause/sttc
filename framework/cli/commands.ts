@@ -110,9 +110,9 @@ const definitions: Command[] = [
   {
     name: 'audit',
     entry: 'build/audit.ts',
-    argument: '--performance',
+    argument: '--performance|--discovery',
     options: ['--json'],
-    files: buildFiles + ' Reads optional performance.json and its baseline.',
+    files: inspectionFiles + ' Only --performance reads optional performance.json and its baseline.',
     example: 'audit --performance --json',
     json: 'audit',
   },
@@ -150,7 +150,7 @@ const descriptions = definitions.map(({ name, argument, options = [], files, exa
   entry,
   files: options.includes('--force') ? files + ' --force permits replacement.' : files,
   syntax: ['sttc', name, argument, ...options.map((option) => `[${option}]`)].filter(Boolean).join(' '),
-  flags: [...(argument?.startsWith('--') ? [argument] : []), ...options.map((option) => option.split(' ')[0])],
+  flags: [...(argument?.startsWith('--') ? argument.split('|') : []), ...options.map((option) => option.split(' ')[0])],
   example: 'sttc ' + example,
   output: { default: 'text', json: json && { version: jsonVersion, command: json } },
 }))
@@ -194,6 +194,8 @@ export const guide = `Usage: sttc <command> [options]
   sttc inspect [/route/] [--json]  List route owners or inspect one route
   sttc impact <project/relative/file> [--json]  Show direct and possible consumers
     ${inspectionFiles}
+  Choose exactly one audit mode:
+  sttc audit --discovery [--json]  Compare published metadata, route text and feeds
   sttc audit --performance [--json]  Measure local route files and check performance.json
   sttc build  [${buildFlags.join('] [')}]
   sttc check  [${checkFlags.join('] [')}]

@@ -16,6 +16,13 @@ function esc(s: string) {
 }
 
 export async function writeFeeds(distDir: string, site: SiteConfig, posts: ContentRoute[]) {
+  const feeds = serializeFeeds(site, posts)
+  if (!feeds) return
+  await writeFile(join(distDir, 'feed.xml'), feeds['feed.xml'])
+  await writeFile(join(distDir, 'feed.json'), feeds['feed.json'])
+}
+
+export function serializeFeeds(site: SiteConfig, posts: ContentRoute[]) {
   if (!posts.length) return
   const sorted = [...posts].sort((a, b) => (b.date ?? b.data.date).localeCompare(a.date ?? a.data.date))
 
@@ -45,9 +52,7 @@ ${items}
   </channel>
 </rss>
 `
-  await writeFile(join(distDir, 'feed.xml'), rss)
-
-  await writeFile(join(distDir, 'feed.json'), serializeJsonFeed(site, sorted))
+  return { 'feed.xml': rss, 'feed.json': serializeJsonFeed(site, sorted) }
 }
 
 // JSON Feed 1.1, from public posts in publication order with their feed bodies already resolved.

@@ -124,6 +124,29 @@ empty `errors` and both project-relative paths in `outputs`. Each warning has a 
 `file`, `line` and a suggested correction in `hint`. A caught failure exits 1, retains earlier warnings
 and omits `outputs`. Files can be stale or partially updated after a write error.
 
+## Audit modes
+
+Choose exactly one mode, `--performance` or `--discovery`. Either accepts one optional `--json`.
+Missing, mixed, repeated or unknown options fail before building with `INVALID_ARGUMENT`.
+Help takes precedence.
+
+## Discovery audit
+
+Run `sttc audit --discovery --json` to [compare a fresh publication](./discovery-audit.md).
+Read all stdout as one newline-terminated v1 `audit` object. Require exit zero, success,
+empty errors and a `discovery` summary. Its `routes` count includes all built routes, including
+404 and unlisted routes. Its `posts` count includes only public posts.
+
+```json
+{"version":1,"command":"audit","outcome":"success","errors":[],"warnings":[],"discovery":{"routes":2,"posts":0}}
+```
+
+Findings exit 1 and retain the summary. Each has `code`, `name`, `severity: "error"`,
+public `route`, project-relative `file`, `message` and repair `hint`. Site and feed findings
+use `/`. A failed build or incomplete comparison exits 1 without a summary. Discard stale
+results. Both text and JSON modes suppress worker stdout and stderr and replace build
+warnings with a safe message for each warning.
+
 ## Performance audit
 
 `sttc audit --performance --json` runs a fresh checked build and returns one v1 `audit` result.
