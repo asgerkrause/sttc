@@ -47,6 +47,7 @@ const STYLE_TOKEN_RE =
 // A placeholder with no value, as a component file can write it.
 const UNSET = '\\{\\{[\\w.-]+(?::[\\w.-]+)?(?:\\s*\\|\\s*[\\w$]+)?\\}\\}'
 const UNSET_RE = new RegExp(UNSET)
+const COMPONENT_VALUE_RE = /([\w-]+)="([^"]*)"/g
 const CLEANUP_RE = /\{\{|class="|style="/
 const UNSET_ATTR_RE = new RegExp(`\\s[\\w:-]+="${UNSET}"`, 'g')
 const UNSET_VALUE_RE = new RegExp(`^(["']?)${UNSET}\\1$`)
@@ -411,13 +412,12 @@ export function renderPostTemplate(
     while (!next.done && next.value.end <= at) next = tokens.next()
     if (!next.done && next.value.index < at) {
       if (!isComponentOpen(next.value)) continue
-      // Cleanup normalizes class and style and removes unset values before expansion.
       const offset = at - next.value.index - next.value.name.length - 1
-      const value = next.value.attrs.matchAll(/([\w-]+)="([^"]*)"/g).find((match) => {
+      const value = next.value.attrs.matchAll(COMPONENT_VALUE_RE).find((match) => {
         const end = match.index + match[0].length - 1
         return offset >= end - match[2].length && offset <= end
       })
-      if (!value || value[1] === 'class' || value[1] === 'style' || UNSET_VALUE_RE.test(value[2])) continue
+      if (!value) continue
     }
     out += rendered.slice(cursor, at) + POST_GAP
     cursor = at
@@ -802,9 +802,21 @@ export function createComposer(
     if (!CLEANUP_RE.test(rendered) && !/<[A-Z]/.test(rendered)) {
       // A slot can complete an attribute name or an unset placeholder.
       const filled = fill(rendered)
-      if (!CLEANUP_RE.test(filled)) return filled
+      if (!CLEANUP_RE.test(filled) && !filled.includes(POST_GAP)) return filled
     }
-    return mapTokens(rendered, (tag, nested) => pruneOptionalPlaceholders(fill(tag), nested), fill)
+    const fillTag = (tag: string, nested: boolean) => {
+      const filled = fill(tag)
+      if (!filled.includes(POST_GAP)) return pruneOptionalPlaceholders(filled, nested)
+      // A raw slot can complete an attribute name or an unset value. Clean exactly what the page sees.
+      const clean = pruneOptionalPlaceholders(filled.replaceAll(POST_GAP, ''), nested)
+      if (!/^<[A-Z]/.test(clean)) return clean
+      // Only surviving component inputs can pass an omission on to another interpolation.
+      const raw = parseAttrs(filled)
+      return clean.replace(COMPONENT_VALUE_RE, (pair, name: string, value: string) =>
+        Object.hasOwn(raw, name) && raw[name].includes(POST_GAP) ? name + '="' + value + POST_GAP + '"' : pair,
+      )
+    }
+    return mapTokens(rendered, fillTag, fill)
   }
 
   function componentFileHint(name: string) {

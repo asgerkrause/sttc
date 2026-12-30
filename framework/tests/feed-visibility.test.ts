@@ -745,6 +745,73 @@ const omittedNote = '<div><span hidden>{{slot}}</span></div>'
 const noteSource = '<Note>Annual plan</Note>'
 const noteExample = noteSource.toLowerCase()
 
+test.each(['Link', 'a'])('raw slot gaps cannot supply an unset URL to %s', async (tag) => {
+  const skip = '{#if active}{{slot}}{/if}'
+  const loop = '<script type="application/json" data-snz>{"items":[]}</script>'
+  const inner = 'src/components/Inner.html'
+  await withSite(
+    {
+      ...files,
+      'src/templates/post.html': article,
+      'content/posts/story.md': post('<Note>#plans</Note>'),
+      'src/components/Link.html': '{#if url}<strong>Early access</strong>{:else}<span>Waitlist</span>{/if}',
+    },
+    async (site) => {
+      for (const [outer, slot] of [
+        ['<Inner>' + skip + '</Inner>', '{{slot}}'],
+        ['<Inner><slot name="anchor">' + skip + '</slot></Inner>', '{{slot:anchor}}'],
+        [loop + '<Inner>{#each items as item}{{slot}}{/each}</Inner>', '{{slot}}'],
+        ['<Inner>' + skip + '</Inner>', '{{slot | lower}}'],
+        ['<Inner></Inner>', '{{slot}}'],
+      ]) {
+        const url = '{{url}}' + slot
+        const link = tag === 'Link' ? '<Link url="' + url + '" />' : '<a href="' + url + '">Annual plan</a>'
+        await site.write({ [note]: outer, [inner]: link })
+        await site.build()
+        const expected = tag === 'Link' ? '<span>Waitlist</span>' : '<a>Annual plan</a>'
+        expect(await site.dist('insights/story/index.html')).toContain('<article>' + expected + '</article>')
+        expect(JSON.parse(await site.dist('feed.json')).items[0].content_text).toBe(
+          tag === 'Link' ? 'Waitlist' : 'Annual plan',
+        )
+      }
+      await site.write({ [note]: '<Inner url="/">{{slot}}</Inner>' })
+      await site.build()
+      expect(await site.dist('insights/story/index.html')).toContain(
+        tag === 'Link' ? '<strong>Early access</strong>' : '<a href="/#plans">Annual plan</a>',
+      )
+    },
+  )
+})
+
+test('raw slot gaps preserve class and style cleanup and surviving component values', async () => {
+  const inner = 'src/components/Inner.html'
+  await withSite(
+    {
+      ...files,
+      'src/templates/post.html': article + example,
+      'content/posts/story.md': post(noteSource),
+      [note]: '<Inner>{#if active}{{slot}}{/if}</Inner>',
+      [inner]:
+        '<span class="{{slot}}" style="{{slot}}">A</span><span class="K {{slot}} Z" style="color:red;{{slot}}">B</span>',
+      'src/components/Child.html': '<!--\n @attr text Content\n-->\n<pre>  {{text}}</pre>',
+    },
+    async (site) => {
+      await site.build()
+      expect(await site.dist('insights/story/index.html')).toContain(
+        '<span>A</span><span class="K Z" style="color:red">B</span>',
+      )
+      await site.write({ [inner]: '<Child class="{{slot}}" style="{{slot}}" text="{{slot}}" />' })
+      await site.build()
+      expect(JSON.parse(await site.dist('feed.json')).items[0].content_text).toBe(noteExample)
+      await site.write({ [inner]: '<span cl{{slot}}ass=" a  b " sty{{slot}}le="top:0;left:0;">Visible</span>' })
+      await site.build()
+      expect(await site.dist('insights/story/index.html')).toContain(
+        '<span class="a b" style="top:0; left:0">Visible</span>',
+      )
+    },
+  )
+})
+
 test.each([article, article + example])('nested omissions survive filters and guards in %s', async (layout) => {
   const skip = '{#if active}{{slot}}{/if}'
   const loop = '<script type="application/json" data-snz>{"items":[]}</script>'
