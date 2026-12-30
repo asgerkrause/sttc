@@ -29,29 +29,35 @@ export function styleInputs({ rootDir, srcDir }: BuildContext, verifyPages = fal
     if (['.pages.yml', 'content', 'media'].some((name) => lstatSync(join(rootDir, name), { throwIfNoEntry: false })))
       return
     const hash = new Bun.CryptoHasher('sha256')
+    // Compare identity and ctime only across a build. Persisting them across saves
+    // would reject editors that replace styles.css by renaming a temporary file.
+    const revisions: string[] = []
     const pages: string[] = []
     let remaining = 8 * 1024 * 1024
     function visit(path: string, rel: string) {
-      const entry = lstatSync(path)
+      const entry = lstatSync(path, { bigint: true })
       if (rel === '/pages' && !verifyPages) return
       const page = rel === '/pages' || rel.startsWith('/pages/')
-      if (!page) hash.update(JSON.stringify(rel))
+      if (!page) {
+        hash.update(JSON.stringify(rel))
+        revisions.push([entry.dev, entry.ino, entry.ctimeNs].join(':'))
+      }
       if (entry.isDirectory()) {
         for (const name of readdirSync(path).sort()) visit(join(path, name), rel + '/' + name)
       } else {
-        if (!entry.isFile() || entry.nlink !== 1) throw new Error('Unsupported input')
+        if (!entry.isFile() || entry.nlink !== 1n) throw new Error('Unsupported input')
         // The dedicated OG image never participates in responsive image planning.
         if (rel.startsWith('/images/') && rel !== '/images/.gitkeep' && rel !== '/images/og.png')
           throw new Error('Image planning required')
         if (rel === '/styles.css' || (rel.startsWith('/styles/') && rel.endsWith('.css'))) return
-        remaining -= entry.size
+        remaining -= Number(entry.size)
         if (remaining < 0) throw new Error('Large source tree')
         if (page) pages.push(pageInput('src' + rel, readFileSync(path, 'utf8')))
-        else hash.update(JSON.stringify([entry.size])).update(readFileSync(path))
+        else hash.update(JSON.stringify([Number(entry.size)])).update(readFileSync(path))
       }
     }
     visit(srcDir, '')
-    return hash.digest('hex') + (verifyPages ? pageDigest(pages) : '')
+    return { digest: hash.digest('hex') + (verifyPages ? pageDigest(pages) : ''), revisions }
   } catch {
     return
   }
@@ -66,7 +72,9 @@ export async function stageStyles(
   const { rootDir, distDir } = context
   const stage = staged.distDir
   const prior = snapshot.styles
-  if (!prior || snapshot.year !== buildYear() || styleInputs(context, true) !== prior.inputs) return
+  if (!prior || snapshot.year !== buildYear()) return
+  const inputs = styleInputs(context, true)
+  if (inputs?.digest !== prior.inputs) return
   const site = await loadSiteConfig(context.siteFile)
   if (site.runtime === 'none' || outputStamp(distDir)() !== snapshot.output) return
   const cache = join(rootDir, 'node_modules/.cache/sttc')
@@ -126,7 +134,7 @@ export async function stageStyles(
     }
     copyFileSync(source, target)
   }
-  if (outputStamp(distDir)() !== snapshot.output || styleInputs(context, true) !== prior.inputs) return
+  if (outputStamp(distDir)() !== snapshot.output || !Bun.deepEquals(inputs, styleInputs(context, true))) return
   // Recompose on errors so link diagnostics retain their original source frames.
   const report = await runChecks({ context: staged, validatedBuildInputs: true })
   if (report.errors.length) return

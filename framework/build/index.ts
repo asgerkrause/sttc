@@ -1054,8 +1054,8 @@ async function buildInto(
     }
     capture({
       styles:
-        inputs && projectCss && !noRuntime && inputs === styleInputs(context)
-          ? { ...projectCss, inputs: inputs + pageDigest(pageHashes) }
+        inputs && projectCss && !noRuntime && Bun.deepEquals(inputs, styleInputs(context))
+          ? { ...projectCss, inputs: inputs.digest + pageDigest(pageHashes) }
           : undefined,
       shell: shellWithApp,
       scripts: scriptBlocks,

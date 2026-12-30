@@ -252,3 +252,84 @@ test('directory swaps roll back, reject post-swap edits and discard superseded C
     rmSync(root, { recursive: true, force: true })
   }
 }, 20000)
+
+for (const swap of ['file', 'directory']) {
+  test(
+    'CSS saves discard transient hidden data from a restored ' + swap,
+    async () => {
+      const root = mkdtempSync(join(tmpdir(), 'sttc-css-data-'))
+      const project = join(root, 'site')
+      const data = join(project, 'src/data/nested')
+      const input = join(data, '.notice.json')
+      const docs = join(project, 'dist/docs/index.html')
+      const messages: Diagnostic[] = []
+      try {
+        await site(project, 4, 'sttc')
+        mkdirSync(data, { recursive: true })
+        writeFileSync(input, '{"label":"Authored"}')
+        writeFileSync(
+          join(project, 'src/pages/docs.html'),
+          '<script type="application/json" data-snz src="nested/.notice.json"></script><section id="docs"><h1>{{label}}</h1></section>',
+        )
+        cpSync(join(repo, 'framework'), join(root, 'framework'), { recursive: true })
+        cpSync(join(repo, 'package.json'), join(root, 'package.json'))
+        const index = join(root, 'framework/build/index.ts')
+        // Change what composition reads, then restore the original bytes and, for
+        // the directory case, even the original file and directory inodes.
+        writeFileSync(join(project, '.once'), swap)
+        writeFileSync(
+          index,
+          readFileSync(index, 'utf8')
+            .replace(
+              'const routeScripts = await mapConcurrent',
+              `const transient = await Bun.file('.once').exists()
+          if (transient) {
+            if ('${swap}' === 'directory') {
+              await rename('src/data/nested','.saved')
+              mkdirSync('src/data/nested')
+            }
+            writeFileSync('src/data/nested/.notice.json','{"label":"Temporary"}')
+          }
+          $&`,
+            )
+            .replace(
+              'scriptBlocks.push(...routeScripts.flat())',
+              `$&
+          if (transient) {
+            if ('${swap}' === 'directory') {
+              await rename('src/data/nested','.temporary')
+              await rename('.saved','src/data/nested')
+            } else writeFileSync('src/data/nested/.notice.json','{"label":"Authored"}')
+            unlinkSync('.once')
+          }`,
+            ),
+        )
+        const server = await startServer(project, root, 'dev', messages)
+        try {
+          expect(readFileSync(docs, 'utf8')).toContain('Temporary')
+          expect(readFileSync(input, 'utf8')).toContain('Authored')
+          const events = await fetch(server.url + '/__snz/events', { signal: AbortSignal.timeout(15000) })
+          if (!events.body) throw new Error('Missing stream')
+          const reader = events.body.pipeThrough(new TextDecoderStream()).getReader()
+          expect((await reader.read()).value).toContain('hello')
+          for (const color of ['salmon', 'navy']) {
+            const css = join(project, 'src/styles.css')
+            writeFileSync(join(project, '.edit'), 'body{color:' + color + '}')
+            renameSync(join(project, '.edit'), css)
+            expect((await reader.read()).value).toContain('reload')
+            expect(await (await fetch(server.url + '/docs/')).text()).toContain('Authored')
+            for (const file of ['docs/index.md', 'routes/docs.md', 'llms-full.txt'])
+              expect(readFileSync(join(project, 'dist', file), 'utf8')).toContain('Authored')
+          }
+          await reader.cancel()
+        } finally {
+          await server.stop()
+        }
+        expect(messages[0].stdout.match(/built styles/g)).toHaveLength(1)
+      } finally {
+        rmSync(root, { recursive: true, force: true })
+      }
+    },
+    20000,
+  )
+}
