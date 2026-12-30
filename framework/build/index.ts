@@ -585,6 +585,21 @@ export async function buildWithDependencies(options: BuildOptions = {}) {
   return { ...result, dependencies: capture.current.result(capture.siteUrl) }
 }
 
+type FeedSource = { site: SiteConfig; posts: ContentRoute[] }
+export type Publication = FeedSource & { dist: string; routes: string[] }
+
+/** Internal discovery only. Compare the checked publication before releasing the build lock. */
+export async function buildForDiscovery<T>(options: BuildOptions, compare: (publication: Publication) => T) {
+  let result: { value: T } | undefined
+  await checkedBuild(options, undefined, undefined, undefined, undefined, {
+    published(publication) {
+      result = { value: compare(publication) }
+    },
+  })
+  if (!result) throw new Error('Missing discovery result')
+  return result.value
+}
+
 const superseded = Symbol('superseded dev build')
 
 type Edit = { source: string; snapshot: Snapshot }
@@ -594,6 +609,7 @@ async function checkedBuild(
   edit?: Edit,
   inspection?: { current: DependencyCapture; siteUrl: string },
   repair?: Repair,
+  discovery?: { source?: FeedSource; published: (publication: Publication) => void },
 ): Promise<BuildResult> {
   const context = options.context ?? createBuildContext(options)
   const logger = options.logger ?? console
@@ -655,6 +671,7 @@ async function checkedBuild(
         undefined,
         capture ? remember : undefined,
         inspection,
+        discovery,
       )
 
       // A dev request can arrive during validation. Never serve a build that may still fail checks.
@@ -686,6 +703,7 @@ async function checkedBuild(
         stage = undefined // The stage has moved, even on first publication without a backup.
       }
     }
+    if (discovery?.source) discovery.published({ ...discovery.source, dist: context.distDir, routes: result.routes })
     if (snapshot && process.send) {
       try {
         snapshot.output = changed ? changed.stamp(changed.files) : outputStamp(context.distDir)()
@@ -730,6 +748,7 @@ async function buildInto(
   encodePlan?: Record<string, ImageEncodeOptions>,
   capture?: (snapshot: Snapshot) => void,
   inspection?: { current: DependencyCapture; siteUrl: string },
+  discovery?: { source?: FeedSource },
 ): Promise<BuildResult> {
   assertImageApi()
   const dependencies = inspection?.current
@@ -931,7 +950,16 @@ async function buildInto(
     }
     linkSources.clear()
     if (inspection) inspection.current = new DependencyCapture(context.rootDir)
-    const result = await buildInto(context, logger, linkSources, checkLock, imageOptions, capture, inspection)
+    const result = await buildInto(
+      context,
+      logger,
+      linkSources,
+      checkLock,
+      imageOptions,
+      capture,
+      inspection,
+      discovery,
+    )
     result.timings['image-plan'] = Math.round(performance.now() - t0 - result.totalMs)
     return result
   }
@@ -991,6 +1019,7 @@ async function buildInto(
     return { ...post, markdown: excluded ? '' : feedMarkdown(body, post.markdown) }
   })
   await writeFeeds(context.distDir, site, feedPosts)
+  if (discovery) discovery.source = { site, posts: feedPosts }
 
   checkLock()
   await writeComponentsReadme(context.rootDir, templates, schemas)

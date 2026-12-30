@@ -48,6 +48,7 @@ test('help wins over invalid arguments, writes and JSON, even for discovery', as
   expect(guide.stdout).toContain('check --fix [--dry-run]')
   expect(guide.stdout).toContain('sttc types [--json]')
   expect(guide.stdout).toContain('sttc audit --performance [--json]')
+  expect(guide.stdout).toContain('sttc audit --discovery [--json]')
   expect(guide.stdout).toContain('sttc migrate astro <source> [--write <new-directory>] [--json]')
   expect(run(cwd, 'bun', cli, 'commands')).toEqual(guide)
   for (const args of [
@@ -231,7 +232,7 @@ test('packed binary lists only installed commands from an empty directory with n
     types: ['--json'],
     inspect: ['--json'],
     impact: ['--json'],
-    audit: ['--performance', '--json'],
+    audit: ['--performance', '--discovery', '--json'],
     build,
     check: [...check, '--fix', '--dry-run'],
     doctor: check,
@@ -239,7 +240,8 @@ test('packed binary lists only installed commands from an empty directory with n
   const commands = Object.entries(flags).map(([name, options]) => ({
     name,
     flags: options,
-    syntax: expect.stringContaining('sttc ' + name),
+    syntax:
+      name === 'audit' ? 'sttc audit --performance|--discovery [--json]' : expect.stringContaining('sttc ' + name),
     files: ['build', 'check', 'doctor', 'dev'].includes(name)
       ? expect.stringContaining('node_modules/.cache/sttc/ and stages output in dist.__next-* and dist.__prev-*')
       : name === 'migrate astro'
