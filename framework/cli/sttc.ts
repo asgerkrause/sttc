@@ -26,9 +26,11 @@ function usage(): never {
 
 function invalid(arg?: string): never {
   const message =
-    arg === undefined || (cmd === 'audit' && rest.includes('--discovery'))
-      ? 'Choose exactly one of --performance or --discovery with optional --json. Run sttc audit --help.'
-      : `Unexpected argument "${arg}" for sttc ${cmd}. Run sttc ${cmd} --help.`
+    cmd === 'verify'
+      ? 'Use sttc verify --launch with optional --json, each once. Run sttc verify --help.'
+      : arg === undefined || (cmd === 'audit' && rest.includes('--discovery'))
+        ? 'Choose exactly one of --performance or --discovery with optional --json. Run sttc audit --help.'
+        : `Unexpected argument "${arg}" for sttc ${cmd}. Run sttc ${cmd} --help.`
   const json = command?.output.json
   if (rest.includes('--json') && json) {
     printJsonResult(
@@ -107,6 +109,21 @@ async function hasEnvFiles() {
   }
 }
 
+function discoverySummary(value: unknown) {
+  return (
+    value !== null &&
+    typeof value === 'object' &&
+    'routes' in value &&
+    typeof value.routes === 'number' &&
+    Number.isSafeInteger(value.routes) &&
+    value.routes >= 0 &&
+    'posts' in value &&
+    typeof value.posts === 'number' &&
+    Number.isSafeInteger(value.posts) &&
+    value.posts >= 0
+  )
+}
+
 function completedReport(report: string, command: string, status: number) {
   try {
     const value: unknown = JSON.parse(report)
@@ -122,6 +139,12 @@ function completedReport(report: string, command: string, status: number) {
       'warnings' in value &&
       Array.isArray(value.warnings) &&
       'outcome' in value &&
+      (command !== 'verify' ||
+        value.errors.length ||
+        ('published' in value &&
+          value.published === true &&
+          'discovery' in value &&
+          discoverySummary(value.discovery))) &&
       (value.errors.length ? status === 1 && value.outcome === 'failure' : status === 0 && value.outcome === 'success')
     )
   } catch {
@@ -150,13 +173,15 @@ if (cmd === 'create') {
 }
 
 const inspection = cmd === 'inspect' || cmd === 'impact'
+const verify = cmd === 'verify'
+if (verify && (!rest.includes('--launch') || rest.includes('--'))) invalid()
 if (command && !inspection) {
   for (const arg of rest) if (arg !== '--' && !command.flags.includes(arg)) invalid(arg)
 }
 const fix = cmd === 'check' && rest.includes('--fix')
 if (cmd === 'check' && rest.includes('--dry-run') && !fix) invalid('--dry-run')
 if (fix && rest.includes('--skip-build')) invalid('--skip-build')
-if (fix || cmd === 'audit') {
+if (fix || cmd === 'audit' || verify) {
   const duplicate = rest.find((flag, i) => rest.indexOf(flag) !== i)
   if (duplicate) invalid(duplicate)
   if (cmd === 'audit' && rest.includes('--performance') === rest.includes('--discovery')) invalid()
@@ -180,14 +205,17 @@ if (fix || inspection || cmd === 'types' || (cmd === 'audit' && !discovery)) {
   })
   process.exit(await proc.exited)
 }
-if (discovery || ((cmd === 'build' || cmd === 'check' || cmd === 'doctor') && rest.includes('--json'))) {
+if (verify || discovery || ((cmd === 'build' || cmd === 'check' || cmd === 'doctor') && rest.includes('--json'))) {
   // Keep the normal entry and Bun environment reload, but reserve stdout for one completed report.
   const reports: string[] = []
+  // The worker removes this marker before loading project code. Ignore unrelated loader IPC.
+  const marker = verify ? crypto.randomUUID() : undefined
   let discoveryText: string | undefined
   const proc = spawn([process.execPath, join(frameworkRoot, entry), '--sttc-json-ipc', ...rest], {
     stdin: 'inherit',
     stdout: 'ignore',
-    stderr: discovery ? 'ignore' : 'inherit',
+    stderr: discovery || verify ? 'ignore' : 'inherit',
+    env: marker ? { ...process.env, STTC_VERIFY_MARKER: marker } : process.env,
     ipc(message: unknown) {
       if (
         !message ||
@@ -196,7 +224,8 @@ if (discovery || ((cmd === 'build' || cmd === 'check' || cmd === 'doctor') && re
         typeof message.sttcResult !== 'string'
       )
         return
-      if (discovery) {
+      if (verify && (!('marker' in message) || message.marker !== marker)) return
+      if (discovery || verify) {
         if (!('discoveryText' in message) || typeof message.discoveryText !== 'string') return
         discoveryText = message.discoveryText
       }
@@ -204,20 +233,22 @@ if (discovery || ((cmd === 'build' || cmd === 'check' || cmd === 'doctor') && re
     },
   })
   const status = await proc.exited
-  const expected = discovery ? 'audit' : cmd === 'build' ? 'build' : 'check'
+  const expected = verify ? 'verify' : discovery ? 'audit' : cmd === 'build' ? 'build' : 'check'
   const [report] = reports
   if (reports.length !== 1 || !completedReport(report, expected, status)) {
-    if (discovery) {
-      const message = 'Discovery worker failed.'
-      const hint = 'Check project loaders and rerun the audit.'
-      if (rest.includes('--json')) printJsonResult('audit', [{ name: 'Error', message, hint }], [])
+    if (discovery || verify) {
+      const message = verify ? 'Launch verification worker failed.' : 'Discovery worker failed.'
+      const hint = verify
+        ? 'Inspect project loaders and rerun sttc verify --launch.'
+        : 'Check project loaders and rerun the audit.'
+      if (rest.includes('--json')) printJsonResult(expected, [{ name: 'Error', message, hint }], [])
       else console.error(message, hint)
       process.exit(1)
     }
     printJsonResult(expected, [{ name: 'Error', message: 'Expected one completed JSON report.' }], [])
     process.exit(status || 1)
   }
-  console.log(discovery && !rest.includes('--json') ? discoveryText : report)
+  console.log((discovery || verify) && !rest.includes('--json') ? discoveryText : report)
   process.exit(status)
 }
 if (cmd === 'build' && !(await hasEnvFiles())) {

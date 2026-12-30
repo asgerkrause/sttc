@@ -77,7 +77,7 @@ import { diagnostic, printJsonResult, BuildError, UnsafeBuildPath, type BuildErr
 import { copyAssetsTo, copyTree } from './assets'
 import { autoGenerateIndexes } from './generated-routes'
 import { extractTemplateData } from './template-data'
-import { runChecks, failOnReport } from './check'
+import { runChecks, failOnReport, type CheckReport } from './check'
 import { routeSchemaExtras, writeDiscovery, type RouteRecord } from './discovery'
 import type { ComposeInstance, PostBody } from './compose'
 import { writeComponentsReadme } from './docs'
@@ -589,9 +589,14 @@ type FeedSource = { site: SiteConfig; posts: ContentRoute[] }
 export type Publication = FeedSource & { dist: string; routes: string[] }
 
 /** Internal discovery only. Compare the checked publication before releasing the build lock. */
-export async function buildForDiscovery<T>(options: BuildOptions, compare: (publication: Publication) => T) {
+export async function buildForDiscovery<T>(
+  options: BuildOptions,
+  compare: (publication: Publication) => T,
+  checked?: (report: CheckReport) => void,
+) {
   let result: { value: T } | undefined
   await checkedBuild(options, undefined, undefined, undefined, undefined, {
+    checked,
     published(publication) {
       result = { value: compare(publication) }
     },
@@ -609,7 +614,11 @@ async function checkedBuild(
   edit?: Edit,
   inspection?: { current: DependencyCapture; siteUrl: string },
   repair?: Repair,
-  discovery?: { source?: FeedSource; published: (publication: Publication) => void },
+  discovery?: {
+    source?: FeedSource
+    published: (publication: Publication) => void
+    checked?: (report: CheckReport) => void
+  },
 ): Promise<BuildResult> {
   const context = options.context ?? createBuildContext(options)
   const logger = options.logger ?? console
@@ -690,6 +699,7 @@ async function checkedBuild(
       report.warnings = report.warnings.map(publicPath)
     }
     result.timings.lock = lockMs
+    discovery?.checked?.(report)
     await failOnReport(report, logger)
     result.timings.check = Math.round(performance.now() - t)
     t = performance.now()

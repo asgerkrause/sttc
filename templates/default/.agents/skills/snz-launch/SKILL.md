@@ -2,7 +2,7 @@
 name: snz-launch
 description: Use when preparing an STTC site for preview, production deployment, or client handoff.
 ---
-<!-- @snz-skill snz-launch 63528e3dc0823b01f8b828a05122c7ec6483d5ea70a9b03d5dd20233a6792d00 -->
+<!-- @snz-skill snz-launch eaba2bcd3eced4210b4bf7e5cc60fe307245b86d777bb01407f99ea4831b8763 -->
 
 # STTC Launch
 
@@ -15,10 +15,11 @@ A passing build is not launch approval. Production readiness combines determinis
 1. Read `AGENTS.md` and inspect `src/site.json`, `vercel.json`, routes, the 404 page, navigation, and public media sources.
 2. Confirm the production HTTPS URL, locale, site description, OG source, page titles/descriptions, internal links, and intended canonical paths.
 3. Review image alternatives by meaning: informative images need useful alt text; decorative images use `alt=""`.
-4. Unset `SNZ_DEV`. Run `bun run typecheck` and `bun run check --json --launch` on the source being delivered. Require both commands to exit zero and one valid version 1 `check` result with `outcome: "success"`, empty errors and a warnings array. Never use `--skip-build` for handoff.
+4. Run `bun run typecheck` separately, then `bunx --no-install sttc verify --launch --json` in the trusted project. Verification clears `SNZ_DEV`, runs project loaders, checks one fresh production build, publishes it locally to `dist/` and audits discovery and feeds. A failed stage preserves previous output. A failed audit can leave new output in place.
+   - Require both exits zero and one newline-terminated v1 `verify` result with `outcome: "success"`, empty errors, a warnings array, `published: true` and nonnegative integer counts in `discovery.routes` and `discovery.posts`. Stop on missing or incomplete evidence.
    - Review warnings for duplicate IDs, missing author profiles and stale product paths. Check the same facts in the page, JSON-LD, route JSON, Markdown and applicable feeds.
    - Verify draft exclusion, unlisted routes and truthful editorial dates. Leave business claims and crawler policy to the site owner.
-5. When Lighthouse is available, measure against `bun run preview` or an authorized production origin. Report a skipped measurement. Dev reloads, compression and caching affect the score.
+5. Run `bun run preview`. Open the changed routes and a nested URL directly in a browser. Check headings, links, keyboard access and the 404. When Lighthouse is available, measure against preview or an authorized production origin. Report a skipped measurement.
 6. Fix source only and repeat the failing gate. Never patch `dist/`.
 7. Return a report grouped as blockers, warnings, and human-review items. Stop at readiness evidence unless deployment was explicitly requested through an approved deployment workflow.
 

@@ -2,7 +2,7 @@
 name: snz-marketing
 description: Use when building or revising an STTC marketing site or landing page from a brief, from approved facts and a visitor action through launch checks.
 ---
-<!-- @snz-skill snz-marketing 7a2f6e622c5f19516733ade083f81e9d0efca8dfa8275d6f8dc77645cd71803d -->
+<!-- @snz-skill snz-marketing 4fc98595ba43f2bba4a6d2f921c6880bc2282c6e408ae1fccf0b2d4bf54873c0 -->
 
 # From a brief to a marketing site
 
@@ -34,6 +34,6 @@ To reuse one fact in a page’s description and body, put route JSON after `</he
 
 ## Prove the result
 
-1. Follow [launch checks](../snz-launch/SKILL.md). With `SNZ_DEV` unset, run `bun run typecheck` and `bun run check --json --launch`. Fix source and repeat. Check the visible offer and contact details against the relevant JSON-LD, route Markdown, metadata and `llms-full.txt`. Preserve the owner’s crawler choices.
+1. Follow [launch checks](../snz-launch/SKILL.md). Run `bun run typecheck` separately, then `bunx --no-install sttc verify --launch --json`. Require both exits zero and one v1 `verify` success with empty errors, warnings array, `published: true` and completed `discovery.routes` and `discovery.posts` counts. The audit runs after local publication. Fix source and repeat on failure. Check the visible offer and contact details against the relevant JSON-LD, route Markdown, metadata and `llms-full.txt`. Preserve the owner’s crawler choices.
 2. Run `bun run preview`. Review each changed route at phone and desktop sizes. Check legibility, focus, wrapping and cropping. Use the keyboard to reach the action. Verify its target without sending anything. Test navigation, essential content and the 404 with scripts off.
 3. Hand back the routes, where to edit shared facts, checks and warnings, visual evidence and decisions still with the owner. Distinguish local readiness from deployment.
