@@ -33,6 +33,7 @@ test('checked CSS saves preserve documents, companions and the next page edit', 
       '<script type="application/json" data-snz src=".notice.json"></script><section id="docs"><h1>{{label}}</h1><Notice /></section><style>h1{margin:0}</style>',
     )
     write('src/components/Notice.html', '<aside>Notice</aside><style>aside{padding:1px}</style>')
+    cpSync(join(repo, 'templates/default/src/images'), path('src/images'), { recursive: true })
     write('src/files/raw.html', '<p>Raw</p>')
     mkdirSync(path('src/data'))
     write('src/data/.notice.json', '{"label":"Before"}')
@@ -106,6 +107,14 @@ test('checked CSS saves preserve documents, companions and the next page edit', 
       await save(fast, () => write(css, '@import "../outside/extra.css";'))
       write('outside/extra.css', 'body{color:gold}')
       await save(fast, () => write(css, '@import "../outside/extra.css"; @import "./styles/local.css";'))
+      write('src/images/.gitkeep', 'changed')
+      await save(full, () => write(css, '@import "./styles/local.css";'))
+      rmSync(path('src/images/.gitkeep'))
+      symlinkSync(path('outside/value.ts'), path('src/images/.gitkeep'))
+      await save(full, () => write(css, '@import "./styles/local.css";body{margin:0}'))
+      rmSync(path('src/images/.gitkeep'))
+      write('src/images/.gitkeep', '')
+      await save(full, () => write(css, '@import "./styles/local.css";body{margin:1px}'))
       const old = lstatSync(path('dist/llms-full.txt')).ino
       await save(fast, () => write('src/styles/local.css', 'body{color:purple}'))
       expect(lstatSync(path('dist/llms-full.txt')).ino).not.toBe(old)
@@ -154,7 +163,7 @@ test('checked CSS saves preserve documents, companions and the next page edit', 
   }
 }, 40000)
 
-test('a failed directory swap rolls back and a superseded CSS stage never reloads', async () => {
+test('directory swaps roll back, reject post-swap edits and discard superseded CSS', async () => {
   const root = mkdtempSync(join(tmpdir(), 'sttc-css-fault-'))
   const project = join(root, 'project')
   const dist = join(project, 'dist')
@@ -167,6 +176,15 @@ test('a failed directory swap rolls back and a superseded CSS stage never reload
     writeFileSync(
       index,
       readFileSync(index, 'utf8')
+        .replace(
+          'backupDir = await publishStagedDist(context, stageDir)',
+          `$&
+        if (await Bun.file('.tamper').exists()) {
+          unlinkSync('.tamper')
+          const doc = join(context.distDir, 'rooms/1/index.html')
+          writeFileSync(doc, readFileSync(doc,'utf8').replace('Breakfast starts at eight','Breakfast starts at seven'))
+        }`,
+        )
         .replace(
           'await rename(stageDir, context.distDir)',
           `if (await Bun.file('.fail').exists()) throw new Error('test rename failure')
@@ -202,6 +220,22 @@ test('a failed directory swap rolls back and a superseded CSS stage never reload
       rmSync(join(project, '.fail'))
       save('green')
       expect(await next()).toContain('reload')
+      // After a full build and after a CSS build, the next save must discard
+      // external writes made between the directory swap and the snapshot IPC.
+      const doc = join(dist, 'rooms/1/index.html')
+      for (const [color, repair] of [
+        ['blue', 'salmon'],
+        ['yellow', 'orange'],
+      ]) {
+        writeFileSync(join(project, '.tamper'), '1')
+        if (color === 'blue') writeFileSync(join(project, 'src/components/Notice.html'), '<aside>Updated</aside>')
+        save(color)
+        expect(await next()).toContain('reload')
+        expect(readFileSync(doc, 'utf8')).toContain('Breakfast starts at seven')
+        save(repair)
+        expect(await next()).toContain('reload')
+        expect(readFileSync(doc, 'utf8')).toContain('Breakfast starts at eight')
+      }
       writeFileSync(join(project, '.pause'), '1')
       save('pink')
       for (let i = 0; i < 1000 && !(await Bun.file(marker).exists()); i++) await Bun.sleep(5)

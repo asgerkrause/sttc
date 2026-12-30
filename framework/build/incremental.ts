@@ -64,7 +64,8 @@ export function outputStamp(dir: string) {
     const entry = lstatSync(index === 0 ? dir : dir + sep + paths[index])
     if (entry.isSymbolicLink()) throw new Error('Linked output')
     metadata[index * 3] = entry.ino
-    metadata[index * 3 + 1] = entry.ctimeMs
+    // Publishing renames only the root, changing its ctime without changing its contents.
+    metadata[index * 3 + 1] = index === 0 ? entry.mtimeMs : entry.ctimeMs
     metadata[index * 3 + 2] = entry.size
   }
   for (let i = 0; i < paths.length; i++) update(i)

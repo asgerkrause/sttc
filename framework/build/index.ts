@@ -688,6 +688,14 @@ async function checkedBuild(
     await failOnReport(report, logger)
     result.timings.check = Math.round(performance.now() - t)
     t = performance.now()
+    // Fingerprint the checked stage before exposing it to writes in dist.
+    if (snapshot && !changed) {
+      try {
+        snapshot.output = outputStamp(stageDir)()
+      } catch {
+        snapshot = undefined
+      }
+    }
     if (current && !(await current())) throw superseded
     lock.check()
     if (!preview) {
@@ -700,7 +708,7 @@ async function checkedBuild(
     }
     if (snapshot && process.send) {
       try {
-        snapshot.output = changed ? changed.stamp(changed.files) : outputStamp(context.distDir)()
+        if (changed) snapshot.output = changed.stamp(changed.files)
         process.send(JSON.stringify(snapshot))
       } catch {}
     }

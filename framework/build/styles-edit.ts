@@ -39,7 +39,10 @@ export function styleInputs({ rootDir, srcDir }: BuildContext, verifyPages = fal
       if (entry.isDirectory()) {
         for (const name of readdirSync(path).sort()) visit(join(path, name), rel + '/' + name)
       } else {
-        if (!entry.isFile() || rel.startsWith('/images/')) throw new Error('Unsupported input')
+        if (!entry.isFile() || entry.nlink !== 1) throw new Error('Unsupported input')
+        // The dedicated OG image never participates in responsive image planning.
+        if (rel.startsWith('/images/') && rel !== '/images/.gitkeep' && rel !== '/images/og.png')
+          throw new Error('Image planning required')
         if (rel === '/styles.css' || (rel.startsWith('/styles/') && rel.endsWith('.css'))) return
         remaining -= entry.size
         if (remaining < 0) throw new Error('Large source tree')
@@ -69,7 +72,12 @@ export async function stageStyles(
   const cache = join(rootDir, 'node_modules/.cache/sttc')
   const warnings: string[] = []
   await pruneStaleImages(join(stage, 'assets/images'), join(cache, 'images'), [])
-  await processOgImage(sourceOgImagePath(rootDir), join(stage, 'assets'), cache, {
+  const og = sourceOgImagePath(rootDir)
+  if (existsSync(og)) {
+    mkdirSync(join(stage, 'assets'), { recursive: true })
+    for (const name of ['og.png', 'og.webp']) copyFileSync(join(distDir, 'assets', name), join(stage, 'assets', name))
+  }
+  await processOgImage(og, join(stage, 'assets'), cache, {
     warn: (message) => warnings.push(message),
     log: () => {},
   })
