@@ -6,11 +6,11 @@ import { readFileSync } from 'fs'
 import { readdir, readFile } from 'fs/promises'
 import { join } from 'path'
 import { BuildError, lineOf } from './errors'
-import { POST_BLOCK, renderPostTemplate, type PostBlock, type PostBody } from './compose'
+import { renderPostTemplate, type PostBlock, type PostBody } from './compose'
 import type { DependencyCapture } from './dependencies'
 import { fmString, fmStringArray, normalizeSource, render as renderMarkdown, slugify } from './markdown'
 import { htmlTokens, isComponentOpen, readAttr } from './tags'
-import { dropLines, lineMark } from './marks'
+import { dropLines } from './marks'
 import { exists, root } from './paths'
 import { discoverSourceRoutes } from './source-files'
 import { escapeHtml } from './html'
@@ -520,18 +520,8 @@ function postBody(
   if (posts && /<[A-Z]/.test(html)) {
     for (const token of htmlTokens(html)) {
       if (!isComponentOpen(token)) continue
-      posts.set(slug, { original, html: '', boundary: lineMark(0), blocks, copies: [] })
-      // Annotate the resolved HTML, keeping its link marks and normalized media paths intact.
-      let marked = ''
-      let cursor = 0
-      for (const { offset } of blocks) {
-        marked += html.slice(cursor, offset) + POST_BLOCK
-        cursor = offset
-      }
-      marked += html.slice(cursor)
-      // Source lines start at one. Line zero travels with the inserted HTML, outside conditions and filters.
-      const body = marked.trimEnd()
-      return safeHtml(dropLines(html), lineMark(0) + body + lineMark(0) + marked.slice(body.length))
+      posts.set(slug, { original, html: '', blocks, copies: [] })
+      break
     }
   }
   return safeHtml(dropLines(html), html)
@@ -595,7 +585,6 @@ function compileFile(
       { ...vars, tagsHtml: safeHtml(links.join(' ')) },
       { allowEach: true, placeholders: true, preserveUnknownPlaceholders: true, file: sourceRel },
       feedBodies?.get(slug),
-      rendered.inserted,
     )
     if (!draft || !process.env.SNZ_DEV) return composed
     return composed.replace(

@@ -1,4 +1,8 @@
 import { expect, test } from 'bun:test'
+import { createComposer, type ComposeInstance, type PostBody } from '../build/compose'
+import { compileContentFrom } from '../build/content'
+import { BuildError } from '../build/errors'
+import { feedMarkdown } from '../build/markdown-output'
 import { decodeEntities } from '../build/html'
 import { render } from '../build/markdown'
 import { withSite } from './site'
@@ -744,6 +748,173 @@ const example = '<pre>{{body | lower}}</pre>'
 const omittedNote = '<div><span hidden>{{slot}}</span></div>'
 const noteSource = '<Note>Annual plan</Note>'
 const noteExample = noteSource.toLowerCase()
+
+test.each(['<Frame>{{body}}</Frame>{{body}}', '{{body}}<Frame>{{body}}</Frame>'])(
+  'discarding an adjacent copy in %s keeps visible source intact',
+  async (layout) => {
+    await withSite(
+      {
+        ...files,
+        'src/templates/post.html': layout,
+        'src/components/Copy.html': '<p>Annual plan</p>',
+        'src/components/Frame.html': '{#if active}{{slot}}{/if}',
+        'content/posts/story.md': post('<Copy />'),
+      },
+      async (site) => {
+        await site.build()
+        expect(JSON.parse(await site.dist('feed.json')).items[0].content_text).toBe('<Copy />\n')
+      },
+    )
+  },
+)
+
+const namedCopy = '{#if slot:copy}<article>{{slot:copy}}</article>{:else}<Unknown />{/if}'
+
+test.each([
+  ['<Frame><slot name="{{body | slug}}">{{body}}</slot></Frame>', namedCopy, 'Annual plan'],
+  ['<Outer>{{body}}</Outer>', namedCopy, 'Annual plan'],
+  ['<Post{{body | slug}}>{{body}}</Post{{body | slug}}>', '', 'Annual plan'],
+  ['<Frame>{{body}}</Frame>', '<Post{{slot | slug}}>{{slot}}</Post{{slot | slug}}>', 'Annual plan'],
+  ['<Frame {{body | slug}}="yes">{{body}}</Frame>', '{#if copy}{{slot}}{:else}<Unknown />{/if}', 'Annual plan'],
+  ['<Frame>{{body}}</Frame>', '<Child style="--label:&{{slot | slug}};{{suffix}}">{{slot}}</Child>', 'Annual plan'],
+  ['<Frame>{{body}}</Frame>', '<Child style="--label:&{{slot | slug}};">{{slot}}</Child>', 'Annual plan'],
+  ['<Frame>{{body}}</Frame>', '<pre>{{slot | lower}}</pre>', '<copy />'],
+  ['<Frame><slot name="{{body | slug}}">{{body}}</slot></Frame>', '{#if slot:copy}No preview{/if}', ''],
+  ['{{body | lower}}', '', '<copy />'],
+  ['<Frame copy="{{body | slug}}">{{body}}</Frame>', '{{slot}}', 'must be one of yes'],
+  ['<Missing{{body | slug}}>{{body}}</Missing{{body | slug}}>', '', 'Unknown component <Missingcopy />'],
+])('feed tracking preserves rendering and diagnostics for %s through %s', async (layout, frame, expected) => {
+  await withSite(
+    { ...files, 'src/templates/post.html': layout, 'content/posts/story.md': post('<Copy />') },
+    async (site) => {
+      const templates = new Map([
+        ['Copy', '<p>Annual plan</p><div hidden>OMIT</div>'],
+        ['Outer', '<Frame><slot name="{{slot | slug}}">{{slot}}</slot></Frame>'],
+        ['Frame', frame],
+        ['Postcopy', '<article>{{slot}}</article>'],
+        ['Child', '<p>{{style}}</p><article>{{slot}}</article>'],
+      ])
+      const compose = async (feedBodies?: Map<string, PostBody>) => {
+        const [route] = await compileContentFrom({ rootDir: site.dir, markLinks: true, feedBodies })
+        const calls: ComposeInstance[] = []
+        const composer = createComposer(
+          templates,
+          new Map([['Frame', { attrs: { copy: { enum: ['yes'] } } }]]),
+          () => ({}),
+          (call) => calls.push(call),
+          undefined,
+          undefined,
+          { siteFile: site.dir + '/src/site.json' },
+        )
+        const body = feedBodies?.get(route.slug)
+        try {
+          const result = await composer.prepareRoute(route.body, {
+            slug: route.slug,
+            fileHint: route.source,
+            post: body,
+          })
+          return { page: { input: route.body, calls, result }, feed: body && feedMarkdown(body, route.markdown) }
+        } catch (error) {
+          if (!(error instanceof BuildError)) throw error
+          return { page: { input: route.body, calls, error: error.toPretty() }, feed: undefined }
+        }
+      }
+      const clean = await compose()
+      const tracked = await compose(new Map())
+      expect(tracked.page).toEqual(clean.page)
+      if (tracked.page.error) expect(tracked.page.error).toContain(expected)
+      else expect(tracked.feed).toBe(expected)
+    },
+  )
+})
+
+test('an unlisted post with a computed SEO value has no tag link or feed item', async () => {
+  await withSite(
+    {
+      ...files,
+      'src/templates/post.html':
+        '<head><SEO unlisted="{{body | slug}}" /></head><article>{{body}}{{tagsHtml}}</article>',
+      'src/components/True.html': '<p>Annual plan</p>',
+      'content/posts/story.md': post('<True />'),
+    },
+    async (site) => {
+      await site.build()
+      expect(await site.dist('insights/story/index.html')).toContain('<article><p>Annual plan</p>Craft</article>')
+      expect(await Bun.file(site.dir + '/dist/feed.json').exists()).toBe(false)
+    },
+  )
+})
+
+test.each([
+  ['Class', '  a    b  ', 'a b'],
+  ['Style', '  top:0;left:1;  ', 'top:0; left:1'],
+])('cleanup recognizes a generated %s attribute on native and component tags', async (name, value, expected) => {
+  const attr = '{{slot | slug}}="' + value + '"'
+  await withSite(
+    {
+      ...files,
+      'src/templates/post.html': '<Frame>{{body}}</Frame>',
+      ['src/components/' + name + '.html']: '<p>Annual plan</p><div hidden>OMIT</div>',
+      'src/components/Frame.html': '<span ' + attr + '>Label</span><Child ' + attr + '>{{slot}}</Child>',
+      'src/components/Child.html': '<b>{{' + name.toLowerCase() + '}}</b>{{slot}}',
+      'content/posts/story.md': post('<' + name + ' />'),
+    },
+    async (site) => {
+      await site.build()
+      expect(await site.dist('insights/story/index.html')).toContain(
+        '<span ' + name.toLowerCase() + '="' + expected + '">Label</span><b>' + expected + '</b><p>Annual plan</p>',
+      )
+      expect(JSON.parse(await site.dist('feed.json')).items[0].content_text).toBe('Annual plan')
+    },
+  )
+})
+
+test.each([
+  ['<Frame>{{body}}</Frame>', '{{slot | slug}}'],
+  ['<Frame text="{{body | slug}}">{{body}}</Frame>', '{{text}}'],
+])('style cleanup sees whole character references in %s', async (layout, input) => {
+  const page = '<p>Annual plan</p><div hidden>OMIT</div>'
+  await withSite(
+    {
+      ...files,
+      'src/templates/post.html': layout,
+      'src/components/Copy.html': page,
+      'content/posts/story.md': post('<Copy />'),
+      'src/components/Frame.html': '<Child style="--label:&' + input + ';{{suffix}}">{{slot}}</Child>',
+      'src/components/Child.html': '{#if style}<aside>Early access</aside>{:else}<article>{{slot}}</article>{/if}',
+    },
+    async (site) => {
+      await site.build()
+      expect(await site.dist('insights/story/index.html')).toContain('<article>' + page + '</article>')
+      expect(JSON.parse(await site.dist('feed.json')).items[0].content_text).toBe('Annual plan')
+    },
+  )
+})
+
+test.each([
+  ['--label:&{{slot | slug}};', '--label:☆', 'Annual plan'],
+  ['--label:&{{slot | slug}};{{suffix}};color:red', 'color:red', 'Annual plan'],
+  ['--label:&{{slot | slug}};;--other:&#42;;--name:{{slot | slug}}', '--label:☆; --other:*; --name:star', 'star'],
+  ['--label:&{{slot | slug}};&amp;&{{slot | slug}};', '--label:☆&amp;☆', 'Annual plan'],
+])('forwarding style "%s" retains only the post text outside shared references', async (style, printed, expected) => {
+  await withSite(
+    {
+      ...files,
+      'src/templates/post.html': '<Frame>{{body}}</Frame>',
+      'src/components/Star.html': '<p>Annual plan</p><div hidden>OMIT</div>',
+      'src/components/Frame.html': '<Child style="' + style + '">{{slot}}</Child>',
+      'src/components/Child.html': '<p>{{style}}</p><article>{{slot}}</article>',
+      'content/posts/story.md': post('<Star />'),
+    },
+    async (site) => {
+      await site.build()
+      expect(await site.dist('insights/story/index.html')).toContain(
+        '<p>' + printed + '</p><article><p>Annual plan</p>',
+      )
+      expect(JSON.parse(await site.dist('feed.json')).items[0].content_text).toBe(expected)
+    },
+  )
+})
 
 test.each([
   ['<Frame text="{{body}}" />', '{{text}}'],

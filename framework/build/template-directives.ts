@@ -38,7 +38,7 @@ export type TemplateBinding = {
   printed?: boolean
   omitted?: boolean
   skipped?: number[]
-  insert?: (text: string, print: (part: string) => string, filter?: string) => string
+  observe?: (offset: number, text: string, print: (part: string) => string, filter?: string) => void
 }
 
 type RenderOptions = {
@@ -245,9 +245,9 @@ export function renderPlaceholders(segment: string, context: TemplateContext, op
       // Raw slots keep their original gaps. Plain text needs the position of this interpolation.
       if (binding.omitted && (filter || !isSafeHtml(value))) (binding.skipped ??= []).push(offset + index)
     }
-    const result = binding?.insert ? binding.insert(text, print, filter) : text
-    offset += result.length - full.length
-    return result
+    binding?.observe?.(offset + index, text, print, filter)
+    offset += text.length - full.length
+    return text
   })
 }
 
