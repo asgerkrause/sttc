@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test'
-import { mkdtemp, readdir, rm, symlink } from 'fs/promises'
+import { chmod, mkdtemp, readdir, rm, symlink } from 'fs/promises'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { version } from '../../package.json'
@@ -232,7 +232,7 @@ test('findings stay separate, actionable and identical across roots in both form
   expect(results[0]).toEqual(results[1])
 })
 
-test('production loaders run only ordinary launch passes, isolated from both streams and result IPC', async () => {
+async function collectionSite() {
   const cwd = await ready()
   const write = (path: string, value: string) => Bun.write(join(cwd, path), value)
   await write(
@@ -263,6 +263,11 @@ test('production loaders run only ordinary launch passes, isolated from both str
     }`,
     )
   await loader('return {}')
+  return { cwd, write, loader }
+}
+
+test('production loaders run only ordinary launch passes, isolated from both streams and result IPC', async () => {
+  const { cwd, write, loader } = await collectionSite()
   expect(run(cwd, 'check', '--launch', '--json').code).toBe(0)
   const calls = Bun.file(join(cwd, 'calls'))
   expect(await calls.text()).toBe('xx')
@@ -304,6 +309,114 @@ test('production loaders run only ordinary launch passes, isolated from both str
   await write('src/site.json', '{"name":PRIVATE}')
   for (const json of [true, false]) expect(verify(cwd, 1, json)).toContain('src/site.json')
 }, 20000)
+
+test.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+  'lock cleanup failure preserves the publication status, findings and warnings',
+  async () => {
+    for (const json of [true, false]) {
+      for (const fault of ['stage', 'audit', 'none']) {
+        const { cwd, write, loader } = await collectionSite()
+        verify(cwd, 0)
+        const lock = join(cwd, '.snz/build.lock')
+        await loader(`if (readdirSync('.').some(dir => dir.startsWith('dist.__next-') && existsSync(dir + '/index.html')))
+          process.getBuiltinModule('fs').chmodSync('.snz/build.lock', 0o555)
+        return {}`)
+        const page =
+          fault === 'audit' ? home.replace('</head>', '<meta property="og:title" content="PRIVATE"></head>') : home
+        await write(
+          'src/pages/index.html',
+          page +
+            '<p id="PRIVATE">Revision</p><p id="PRIVATE"></p>' +
+            (fault === 'stage' ? '<a href="/PRIVATE/">Missing</a>' : ''),
+        )
+        try {
+          const output = verify(cwd, 1, json)
+          expect(output).toContain('lock cleanup failed')
+          expect(output).toContain('.snz/build.lock')
+          expect(output).toContain('duplicate id')
+          if (fault === 'audit') expect(output).toContain('og:title')
+          const published = fault !== 'stage'
+          expect((await Bun.file(join(cwd, 'dist/index.html')).text()).includes('Revision')).toBe(published)
+          if (json) {
+            const result: unknown = JSON.parse(output)
+            expect(result).toMatchObject({ published })
+            if (published) expect(result).toMatchObject({ discovery: { routes: 4, posts: 0 } })
+            else expect(result).not.toHaveProperty('discovery')
+          } else expect(output).toContain(published ? 'published to dist/' : 'No new output')
+          if (!published) expect(output).toContain('broken route')
+        } finally {
+          await chmod(lock, 0o755)
+        }
+      }
+    }
+  },
+  20000,
+)
+
+test('a late build error reports whether the compared output was rolled back', async () => {
+  for (const json of [true, false]) {
+    for (const previous of [true, false]) {
+      const { cwd, write, loader } = await collectionSite()
+      if (previous) verify(cwd, 0)
+      // Disrupt only the worker's profile flag read after comparison, in this disposable project.
+      await loader('process.argv = null; return {}')
+      await write(
+        'src/pages/index.html',
+        home.replace('</head>', '<meta property="og:title" content="PRIVATE"></head>') + '<p>Revision</p>',
+      )
+      const output = verify(cwd, 1, json)
+      expect(output).toContain('og:title')
+      expect(output).toContain('Production build failed')
+      const published = (await Bun.file(join(cwd, 'dist/index.html')).text()).includes('Revision')
+      expect(published).toBe(!previous)
+      if (json) {
+        const result: unknown = JSON.parse(output)
+        expect(result).toMatchObject({ published })
+        if (previous) expect(result).not.toHaveProperty('discovery')
+        else expect(result).toMatchObject({ discovery: { routes: 4, posts: 0 } })
+      } else expect(output).toContain(published ? 'published to dist/' : 'No new output')
+    }
+  }
+})
+
+test('draft, blocking stylesheet and Vercel warnings identify each affected setting safely', async () => {
+  const { cwd, write } = await collectionSite()
+  await write('content/cases/draft.yaml', 'title: PRIVATE\ndraft: true\nslug: one')
+  await write('vercel.json', '{"devCommand":"PRIVATE"}')
+  const links = [1, 2, 3].map((n) => `<link rel="stylesheet" href="https://notes.test/PRIVATE${n}.css">`).join('')
+  await write('src/pages/index.html', home.replace('</head>', links + '</head>'))
+  const result: unknown = JSON.parse(verify(cwd, 0))
+  const text = verify(cwd, 0, false)
+  const expected = [
+    ['content/cases/draft.yaml', 'draft leak check skipped', 'route ownership'],
+    ['dist/index.html', '5 render-blocking stylesheets', 'stylesheet'],
+    ...[
+      'framework',
+      'installCommand',
+      'buildCommand',
+      'devCommand',
+      'outputDirectory',
+      'bunVersion',
+      'cleanUrls',
+      'trailingSlash',
+    ].map((key) => ['vercel.json', key, 'Set ' + key]),
+    ['vercel.json', 'discovery files', 'Cache-Control'],
+  ]
+  expect(result).toMatchObject({
+    warnings: expect.arrayContaining(
+      expected.map(([file, message, hint]) =>
+        expect.objectContaining({
+          file,
+          code: 'WARNING',
+          message: expect.stringContaining(message),
+          hint: expect.stringContaining(hint),
+        }),
+      ),
+    ),
+  })
+  for (const parts of expected)
+    expect(text.split('\n').some((line) => parts.every((part) => line.includes(part)))).toBe(true)
+})
 
 test('unsafe paths fail before loaders, caches or publication', async () => {
   const cwd = await ready()

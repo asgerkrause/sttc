@@ -151,10 +151,14 @@ nonnegative integer counts. Routes include 404 and unlisted pages. Posts count o
 - A failed stage exits 1 with `published: false`, preserves previous output and omits `discovery`.
 - A failed comparison exits 1 with `published: true`. The new checked output remains in place.
   Only a completed comparison includes counts. Discard incomplete reports and fix source before retrying.
+- A build lock cleanup error exits 1 and preserves earlier findings. Check `published` to see
+  whether the new output remains in `dist/`. A rollback omits the counts. Confirm no build
+  is running and inspect `.snz/build.lock` and its permissions before retrying.
 - Worker stdout and stderr stay private. Findings use project-relative paths and lines when known,
   fixed categories and repair hints. Unknown diagnostics get general guidance. Inspect ordinary
   `sttc check --launch` locally for full details after confirming paths are safe. Loaders run trusted
-  code and can change files. Review each warning, including duplicate IDs and author and product paths.
+  code and can change files. Review duplicate IDs, author and product paths, skipped draft checks,
+  blocking stylesheets and individual deployment settings.
 
 Run `bun run preview` and open changed routes directly in a browser. Check a nested route,
 keyboard navigation and the 404. Get owner approval for claims, public URLs and deployment settings.

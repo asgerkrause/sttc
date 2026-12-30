@@ -543,8 +543,13 @@ async function publishStagedDist(context: BuildContext, stageDir: string) {
   }
 }
 
-async function restorePublishedDist(context: BuildContext, backupDir: string) {
-  await rm(context.distDir, { recursive: true, force: true }).catch(() => {})
+async function restorePublishedDist(context: BuildContext, backupDir: string, launch?: LaunchReport) {
+  try {
+    await rm(context.distDir, { recursive: true, force: true })
+    if (launch) launch.published = false
+  } catch {
+    // Still try to rename the backup over an empty directory.
+  }
   if (await exists(backupDir)) await rename(backupDir, context.distDir)
 }
 
@@ -587,16 +592,17 @@ export async function buildWithDependencies(options: BuildOptions = {}) {
 
 type FeedSource = { site: SiteConfig; posts: ContentRoute[] }
 export type Publication = FeedSource & { dist: string; routes: string[] }
+export type LaunchReport = { checks?: CheckReport; published: boolean; lockCleanupFailed: boolean }
 
 /** Internal discovery only. Compare the checked publication before releasing the build lock. */
 export async function buildForDiscovery<T>(
   options: BuildOptions,
   compare: (publication: Publication) => T,
-  checked?: (report: CheckReport) => void,
+  launch?: LaunchReport,
 ) {
   let result: { value: T } | undefined
   await checkedBuild(options, undefined, undefined, undefined, undefined, {
-    checked,
+    launch,
     published(publication) {
       result = { value: compare(publication) }
     },
@@ -617,7 +623,7 @@ async function checkedBuild(
   discovery?: {
     source?: FeedSource
     published: (publication: Publication) => void
-    checked?: (report: CheckReport) => void
+    launch?: LaunchReport
   },
 ): Promise<BuildResult> {
   const context = options.context ?? createBuildContext(options)
@@ -699,7 +705,7 @@ async function checkedBuild(
       report.warnings = report.warnings.map(publicPath)
     }
     result.timings.lock = lockMs
-    discovery?.checked?.(report)
+    if (discovery?.launch) discovery.launch.checks = report
     await failOnReport(report, logger)
     result.timings.check = Math.round(performance.now() - t)
     t = performance.now()
@@ -710,6 +716,7 @@ async function checkedBuild(
       if (changed) publishText(context.distDir, stageDir, changed.files)
       else {
         backupDir = await publishStagedDist(context, stageDir)
+        if (discovery?.launch) discovery.launch.published = true
         stage = undefined // The stage has moved, even on first publication without a backup.
       }
     }
@@ -735,7 +742,10 @@ async function checkedBuild(
     if (backupDir) await rm(backupDir, { recursive: true, force: true }).catch(() => {})
     return result
   } catch (err) {
-    if (backupDir) await restorePublishedDist(context, backupDir)
+    if (backupDir) {
+      await restorePublishedDist(context, backupDir, discovery?.launch)
+      if (discovery?.launch) discovery.launch.published = false
+    }
     throw err
   } finally {
     try {
@@ -745,7 +755,15 @@ async function checkedBuild(
           if (current) throw error
         })
     } finally {
-      lock.release()
+      // Verification reports cleanup separately, preserving either the publication or the original failure.
+      if (!discovery?.launch) lock.release()
+      else {
+        try {
+          lock.release()
+        } catch {
+          discovery.launch.lockCleanupFailed = true
+        }
+      }
     }
   }
 }

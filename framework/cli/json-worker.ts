@@ -1,8 +1,9 @@
 import { isAbsolute, relative, sep } from 'path'
 import { checkDiscoveryPaths } from '../build/audit'
+import { vercelDefaults } from '../build/check'
 import { auditPublication } from '../build/discovery-audit'
 import { BuildError, jsonResult, repairSafety, type BuildErrorFrame } from '../build/errors'
-import { buildForDiscovery } from '../build/index'
+import { buildForDiscovery, type LaunchReport } from '../build/index'
 import { root } from '../build/paths'
 
 const marker = process.env.STTC_VERIFY_MARKER
@@ -45,9 +46,13 @@ const remedies = new Map([
   ['unresolved template placeholder', 'Supply the missing attribute or template data.'],
   ['render-blocking script', 'Use a module, defer or async for head scripts.'],
   ['emitted CSS still contains @import', 'Bundle local styles before publishing.'],
-  ['draft leak check skipped', 'Check draft records and resolve conflicting route ownership.'],
   ['TTF and OTF fonts', 'Supply WOFF or WOFF2 fonts under src/styles.'],
   ['immutable Cache-Control', 'Limit immutable caching to hashed assets.'],
+  ['discovery files', 'Give discovery files short Cache-Control headers with max-age=3600.'],
+  ['media.input', 'Set the CMS image input to src/images.'],
+  ['media.output', 'Set the CMS media output to /assets/images.'],
+  ['missing {{title}} placeholder', 'Render the record title in the template.'],
+  ['component script appears to run active work', 'Guard active work with snz.onActive or snz.onVisible.'],
 ])
 
 function projectFile(path?: string) {
@@ -62,12 +67,42 @@ function projectFile(path?: string) {
 }
 
 function checkFinding(raw: string, frames?: Map<string | undefined, BuildErrorFrame>) {
+  if (raw.startsWith('draft leak check skipped')) {
+    const record = /^draft leak check skipped for ([^:\r\n]+): /.exec(raw)?.[1]
+    return new BuildError('draft leak check skipped', {
+      file: projectFile(record),
+      hint: 'Check draft records and resolve conflicting route ownership.',
+    })
+  }
   const match = /^((?:[A-Za-z]:)?[^:\r\n]+)(?::(\d+))?: (.*)/.exec(raw)
   const reason = match?.[3] ?? raw
   const target = /^broken (?:route|asset|link) (.+)$/.exec(reason)?.[1]
   const source = target ? frames?.get(target) : undefined
   const file = projectFile(source?.file) ?? projectFile(match?.[1])
   const line = source?.line ?? (match?.[2] ? Number(match[2]) : undefined)
+  if (file === 'vercel.json') {
+    if (reason.startsWith('invalid JSON'))
+      return new BuildError('invalid JSON', { file, hint: 'Correct JSON syntax and check deployment settings.' })
+    for (const [key, , label] of vercelDefaults()) {
+      if (reason.startsWith(key + ' should be '))
+        return new BuildError(key + ' setting', {
+          file,
+          hint: 'Set ' + key + ' to ' + label + ' for static deployment.',
+        })
+    }
+  }
+  const sheets = /^\d+ render-blocking stylesheets/.exec(reason)?.[0]
+  if (sheets)
+    return new BuildError(sheets, {
+      file,
+      hint: 'Consolidate head stylesheets or mark route CSS with data-snz-route-css.',
+    })
+  if (reason.startsWith('image ') && reason.includes(' sizes="'))
+    return new BuildError('image sizes', {
+      file,
+      line,
+      hint: 'Use a nonnegative CSS length matching the displayed width.',
+    })
   const author = /^authors\[\d+\]\.url/.exec(reason)?.[0]
   if (author) return new BuildError(author, { file, line, hint: remedies.get('author.url') })
   for (const [message, hint] of remedies) {
@@ -108,13 +143,15 @@ function describe(item: { file?: string; line?: number; message: string; hint?: 
 }
 
 async function verifyLaunch() {
+  const launch: LaunchReport = { published: false, lockCleanupFailed: false }
   const warnings: BuildError[] = []
-  const failures: BuildError[] = []
-  let checked = false
+  const errors: (BuildError | ReturnType<typeof auditPublication>[number])[] = []
+  let discovery: { routes: number; posts: number } | undefined
   const logger = {
     log() {},
     warn() {
-      if (!checked) warnings.push(new BuildError('Build warning', { hint: 'Inspect sttc check locally for details.' }))
+      if (!launch.checks)
+        warnings.push(new BuildError('Build warning', { hint: 'Inspect sttc check locally for details.' }))
     },
   }
   try {
@@ -123,45 +160,42 @@ async function verifyLaunch() {
     return { errors: [new BuildError('Launch preflight failed', { hint: repairSafety })], warnings, published: false }
   }
   try {
-    return await buildForDiscovery(
+    await buildForDiscovery(
       { logger, launch: true, allowBrokenLinks: false },
       (publication) => {
         // A comparison failure must not throw through the build lock and roll back a checked publication.
         try {
-          return {
-            errors: auditPublication(publication),
-            warnings,
-            published: true,
-            discovery: { routes: publication.routes.length, posts: publication.posts.length },
-          }
+          for (const finding of auditPublication(publication)) errors.push(finding)
+          discovery = { routes: publication.routes.length, posts: publication.posts.length }
         } catch {
-          return {
-            errors: [
-              new BuildError('Discovery comparison failed', {
-                hint: 'Inspect published files and rerun verification.',
-              }),
-            ],
-            warnings,
-            published: true,
-          }
+          errors.push(
+            new BuildError('Discovery comparison failed', {
+              hint: 'Inspect published files and rerun verification.',
+            }),
+          )
         }
       },
-      (report) => {
-        checked = true
-        const frames = new Map(report.frames?.map((frame) => [frame.label, frame]))
-        for (const error of report.errors) failures.push(checkFinding(error, frames))
-        for (const warning of report.warnings) warnings.push(checkFinding(warning))
-      },
+      launch,
     )
   } catch (error) {
-    if (!failures.length) failures.push(buildFinding(error))
-    return { errors: failures, warnings, published: false }
+    if (!launch.checks?.errors.length) errors.push(buildFinding(error))
   }
+  if (launch.checks) {
+    const frames = new Map(launch.checks.frames?.map((frame) => [frame.label, frame]))
+    for (const error of launch.checks.errors) errors.push(checkFinding(error, frames))
+    for (const warning of launch.checks.warnings) warnings.push(checkFinding(warning))
+  }
+  if (launch.lockCleanupFailed)
+    errors.push(
+      new BuildError('Build lock cleanup failed', {
+        file: '.snz/build.lock',
+        hint: 'Confirm no build is active and inspect the lock contents and permissions before retrying.',
+      }),
+    )
+  return { errors, warnings, published: launch.published, discovery: launch.published ? discovery : undefined }
 }
 
-const result = await verifyLaunch()
-const { errors, warnings, published } = result
-const discovery = 'discovery' in result ? result.discovery : undefined
+const { errors, warnings, published, discovery } = await verifyLaunch()
 const sttcResult = jsonResult(
   'verify',
   errors.map((error) => (error instanceof BuildError ? error.toJSON() : error)),
@@ -172,7 +206,7 @@ const sttcResult = jsonResult(
   discovery ? { published: true, discovery } : { published },
 )
 const discoveryText = [
-  published ? 'Checked output published to dist/.' : 'Launch failed before publication.',
+  published ? 'Checked output published to dist/.' : 'Launch failed. No new output remains in dist/.',
   ...(discovery ? [`Discovery: ${discovery.routes} routes, ${discovery.posts} public posts`] : []),
   ...errors.map((error) => 'error: ' + describe(error)),
   ...warnings.map((warning) => 'warning: ' + describe(warning)),
