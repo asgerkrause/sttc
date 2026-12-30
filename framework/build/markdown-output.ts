@@ -421,7 +421,9 @@ function list(element: Element, rank: number, nested: boolean) {
   // Keep loose content beside items without counting it toward ordered list numbers.
   // A template's post text arrives in an anonymous node. Whitespace alone never separates items.
   const children = element.children.filter((child) =>
-    typeof child === 'string' ? child.trim() : child.name || child.children.join('').trim(),
+    typeof child === 'string'
+      ? decodeEntities(child).trim()
+      : child.name || decodeEntities(child.children.join('')).trim(),
   )
   const direct = children.some((child) => typeof child !== 'string' && child.name === 'li')
   if (!direct && (element.name === 'menu' || children.some((child) => typeof child === 'string' || !child.name)))

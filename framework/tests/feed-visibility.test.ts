@@ -832,6 +832,29 @@ test.each([
   )
 })
 
+test('feed lists decode blank separators once and keep literal references', async () => {
+  const story = 'content/posts/story.md'
+  await withSite(
+    {
+      ...files,
+      'src/components/Copy.html': '{{slot}}',
+      'src/components/Entry.html': '<li>{{slot}}</li>&Tab;',
+      'src/templates/post.html': '<ol start="4"><li>Chrome</li>{{body}}</ol>',
+    },
+    async (site) => {
+      const feed = async (body: string) => {
+        await site.write({ [story]: post(body + '<Note>OMIT</Note>') })
+        await site.build()
+        return JSON.parse(await site.dist('feed.json')).items[0].content_text
+      }
+      const list = (gap: string) => `<Copy><li>First</li>${gap}<li>Second</li></Copy>`
+      expect(await feed(list('&Tab;&#32;&NewLine;'))).toBe('5. First\n6. Second')
+      expect(await feed('<Entry>First</Entry>\n<Entry>Second</Entry>')).toBe('5. First\n6. Second')
+      expect(await feed(list('&amp;Tab;'))).toContain('&Tab;')
+    },
+  )
+})
+
 test.each(['ul', 'ol'])('post whitespace cannot turn a wrapper into loose text under %s', async (tag) => {
   const layout = `<${tag}>{{body}}</${tag}>`
   await withSite(
