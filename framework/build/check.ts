@@ -17,6 +17,7 @@ import {
   sourceOgImagePath,
 } from './images'
 import { createBuildContext, type BuildContext, type BuildLogger } from './build-context'
+import { loadRedirects, publishedTable, readPublishedRedirects } from './redirects'
 import { loadSiteConfig } from './site-config'
 import { IO_CONCURRENCY, mapConcurrent } from './concurrency'
 import { extractInlineScripts } from './extract-js'
@@ -71,10 +72,11 @@ export async function runChecks(opts: CheckOptions = {}): Promise<CheckReport> {
     opts.launch,
   )
   for (const page of pages) warnings.push(...page.imageWarnings)
-  const frames = await checkBuiltFiles(context.distDir, files, fail, pages, site?.url, opts.linkSources)
+  const moves = await checkRedirects(context.distDir, pages, fail, site?.redirects ? context : null)
+  const frames = await checkBuiltFiles(context.distDir, files, fail, pages, moves, site?.url, opts.linkSources)
   await checkEmittedFiles(context.distDir, context.srcDir, fail, opts.launch ? warn : () => {}, pages)
   await checkDiscoveryArtifacts(context, site, fail, pages)
-  if (opts.launch) await checkLaunchReadiness(context, fail, warn, pages, site)
+  if (opts.launch) await checkLaunchReadiness(context, fail, warn, pages, site, moves)
 
   return frames.length ? { errors, warnings, frames } : { errors, warnings }
 }
@@ -269,7 +271,7 @@ function imageSizeWarnings({ file, html, tags }: Page) {
 
 function inspectBuiltPage({ file, html, tokens, tags }: Page, allowBrokenLinks: boolean, siteUrl?: string) {
   const errors: string[] = []
-  if (!html) return { file, errors: [`missing ${file}`], assets: [], links: [] }
+  if (!html) return { file, errors: [`missing ${file}`], assets: [], links: [], direct: [] }
   const blocks = openTags(tags, 'script').filter((token) => attrOf(token, 'type') === 'application/ld+json')
   if (blocks.length === 0) errors.push(`${file}: no application/ld+json`)
   for (const { body } of blocks) {
@@ -281,8 +283,20 @@ function inspectBuiltPage({ file, html, tokens, tags }: Page, allowBrokenLinks: 
     }
   }
   errors.push(...placeholderErrors(file, blankComments(html, tokens)))
-  const links = allowBrokenLinks ? [] : openTags(tags, 'a', 'area', 'link').flatMap(rootLinks)
-  return { file, errors, assets: pageAssetRefs(tokens, siteUrl), links }
+  const direct: string[] = []
+  const links = allowBrokenLinks
+    ? []
+    : openTags(tags, 'a', 'area', 'link').flatMap((token) => {
+        const paths = rootLinks(token)
+        if (
+          paths.length &&
+          token.name.toLowerCase() === 'link' &&
+          /(?:^|\s)(canonical|stylesheet|icon|preload|modulepreload|manifest)(?:\s|$)/i.test(attrOf(token, 'rel') ?? '')
+        )
+          direct.push(...paths)
+        return paths
+      })
+  return { file, errors, assets: pageAssetRefs(tokens, siteUrl), links, direct }
 }
 
 function pageChecks(page: Page, allowBrokenLinks: boolean, siteUrl?: string) {
@@ -302,10 +316,59 @@ export function checkPageEdit(file: string, before: string, after: string, siteU
   return { errors: next.errors, warnings: next.imageWarnings }
 }
 
+function builtSlug(distDir: string, file: string) {
+  const rel = file.slice(distDir.length + 1).replace(/\\/g, '/')
+  return rel === 'index.html' ? 'index' : rel.slice(0, -'/index.html'.length)
+}
+
+// Without source context a standalone output scan can still validate every edge against emitted HTML.
+async function checkRedirects(
+  distDir: string,
+  pages: { file: string; discovery: { unlisted: boolean } }[],
+  fail: (message: string) => void,
+  project?: BuildContext | null,
+) {
+  const moves = new Set<string>()
+  try {
+    const raw = await publishedTable(distDir)
+    if (raw === undefined && !project) return moves
+    if (project === null || raw === undefined) {
+      fail(`${project ? 'missing' : 'unexpected'} dist/redirects.json\n  hint: Rebuild after changing src/site.json.`)
+      return moves
+    }
+    const routes = pages.map(({ file, discovery }) => ({
+      slug: builtSlug(distDir, file),
+      unlisted: discovery.unlisted,
+    }))
+    if (project) {
+      const content = await contentIdentities(project.rootDir, fail)
+      const drafts = new Set(content.filter((route) => route.draft).map((route) => route.slug))
+      if (drafts.size) {
+        for (const route of content) if (!route.draft) drafts.delete(route.slug)
+        for (const route of await discoverSourceRoutes(project)) drafts.delete(route.slug)
+        for (const route of routes) if (drafts.has(route.slug)) route.unlisted = true
+      }
+    }
+    const rules = readPublishedRedirects(raw, routes)
+    if (project && raw !== JSON.stringify(await loadRedirects(project.rootDir, routes))) {
+      fail('stale dist/redirects.json\n  hint: Rebuild from vercel.json.')
+      return moves
+    }
+    for (const { source } of rules) {
+      moves.add(source)
+      moves.add(source.slice(0, -1))
+    }
+  } catch (error) {
+    fail(error instanceof BuildError ? error.toPretty() : 'Cannot validate dist/redirects.json. Rebuild the site.')
+  }
+  return moves
+}
+
 export async function checkBuiltOutput(distDir: string, fail: (m: string) => void, allowBrokenLinks: boolean) {
   const files = await collectBuiltFiles(distDir)
-  const pages = scanPublicPages(files.publicPages, (page) => inspectBuiltPage(page, allowBrokenLinks))
-  await checkBuiltFiles(distDir, files, fail, pages)
+  const pages = scanPublicPages(files.publicPages, (page) => pageChecks(page, allowBrokenLinks))
+  const moves = await checkRedirects(distDir, pages, fail)
+  await checkBuiltFiles(distDir, files, fail, pages, moves)
 }
 
 async function checkBuiltFiles(
@@ -313,6 +376,7 @@ async function checkBuiltFiles(
   { extraHtml, json }: Awaited<ReturnType<typeof collectBuiltFiles>>,
   fail: (m: string) => void,
   pages: ReturnType<typeof inspectBuiltPage>[],
+  moves: Set<string>,
   siteUrl?: string,
   linkSources?: Map<string, BuildErrorFrame | null>,
 ) {
@@ -322,6 +386,7 @@ async function checkBuiltFiles(
 
   const assetOwners = new Map<string, string>()
   const linkOwners = new Map<string, string>()
+  const directLinks = new Set(pages.flatMap((page) => page.direct))
   for (const { file, errors, assets, links } of pages) {
     for (const error of errors) fail(error)
     for (const ref of assets) if (!assetOwners.has(ref)) assetOwners.set(ref, file)
@@ -362,7 +427,7 @@ async function checkBuiltFiles(
   for (const error of assetErrors.filter((value): value is string => !!value).sort()) fail(error)
 
   const missing = await mapConcurrent([...linkOwners.keys()], IO_CONCURRENCY, async (href) =>
-    (await linkExists(distDir, href)) ? null : href,
+    (moves.has(href) && !directLinks.has(href)) || (await linkExists(distDir, href)) ? null : href,
   )
   const frames: BuildErrorFrame[] = []
   const errors: string[] = []
@@ -779,6 +844,7 @@ export async function checkVercelConfig(projectRoot: string, warn: (m: string) =
   let config: VercelConfig
   try {
     config = JSON.parse(raw)
+    if (!config) return warn('vercel.json: expected a configuration object')
   } catch {
     warn(`${rel}: invalid JSON; Vercel deploys may ignore framework defaults`)
     return
@@ -1084,6 +1150,7 @@ async function checkLaunchReadiness(
     discovery: ReturnType<typeof readDiscoveryHead>
   }[],
   site: SiteConfig | undefined,
+  moves: Set<string>,
 ) {
   if (await isFile(join(context.distDir, '__build-error.html')))
     fail(
@@ -1101,7 +1168,7 @@ async function checkLaunchReadiness(
     for (const [index, author] of authorsFor(site).entries()) {
       if (!author.url) continue
       const path = siteRelative(absoluteUrl(site.url, author.url), site.url).split(/[?#]/)[0]
-      if (!path.startsWith('/') || (await linkExists(context.distDir, path))) continue
+      if (!path.startsWith('/') || moves.has(path) || (await linkExists(context.distDir, path))) continue
       const key = site.authors ? `authors[${index}]` : 'author'
       warn(
         `src/site.json: ${key}.url "${author.url}" has no local page\n  hint: Check the profile path or confirm its redirect.`,
@@ -1274,8 +1341,7 @@ async function checkDiscoveryArtifacts(
     if (readFailure) throw readFailure.cause
     const errors: string[] = []
     const fail = (message: string) => errors.push(message)
-    const rel = file.slice(distDir.length + 1).replace(/\\/g, '/')
-    const slug = rel === 'index.html' ? 'index' : rel.slice(0, -'/index.html'.length)
+    const slug = builtSlug(distDir, file)
     const { links, unlisted, markedSlug, modified, title, description } = discovery
     const path = publicPathFromSlug(slug)
     const canonical = absoluteUrl(site.url, path)

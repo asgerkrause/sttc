@@ -3,6 +3,7 @@ import { lstat, readdir, stat } from 'fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'path'
 import { spawn } from 'bun'
 import { loadContentCollections } from './build/content'
+import { redirectResponse } from './build/redirects'
 import { findDistFile, requestPath } from './build/dist-file'
 import { configuredImageRoots, type ImageSourceRoot } from './build/images'
 import { slugFromPageRel } from './build/source-files'
@@ -575,6 +576,8 @@ async function handleRequest(req: Request) {
       headers: { 'Content-Type': 'text/html; charset=utf-8', 'Retry-After': '1' },
     })
   }
+  const redirect = await redirectResponse(dist, req)
+  if (redirect) return redirect
   const notFound = Bun.file(join(dist, '404', 'index.html'))
   if (await notFound.exists()) return htmlResponse(await notFound.text(), requestedBuild, 404)
   return new Response('Not found', { status: 404 })

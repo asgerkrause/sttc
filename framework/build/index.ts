@@ -95,6 +95,7 @@ import {
 } from './build-context'
 import { IO_CONCURRENCY, mapConcurrent } from './concurrency'
 import { escapeHtml } from './html'
+import { loadRedirects } from './redirects'
 import { loadSiteConfig } from './site-config'
 import { documentTokens, htmlTokens, markLines, scriptSource, setAttr, type HtmlToken } from './tags'
 
@@ -1059,6 +1060,15 @@ async function buildInto(
   const shell = splitShell(shellWithApp)
   const excluded = shellExcludesMarkdown(shell.before)
   const routeRecords = routeGraph.records()
+  if (site.redirects) {
+    routeGraph.reserve('redirects.json')
+    const routes = routeRecords.map(({ slug, unlisted }) => ({
+      slug,
+      unlisted: unlisted || contentByslug.get(slug)?.draft,
+    }))
+    const rules = await loadRedirects(context.rootDir, routes)
+    await writeFile(join(context.distDir, 'redirects.json'), JSON.stringify(rules))
+  }
   if (excluded) for (const record of routeRecords) record.excludeMarkdown = true
   dependencies?.posts(posts)
   if (dependencies)
@@ -1112,7 +1122,8 @@ async function buildInto(
     dependencies,
     outputs?.writeSync,
   )
-  if (capture) {
+  // Neither incremental proof covers the project redirect table or its destination inventory.
+  if (capture && !site.redirects) {
     const pages: Record<string, string> = Object.create(null)
     for (const record of routeRecords) {
       const structure = structures.get(record.slug)

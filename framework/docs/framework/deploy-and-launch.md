@@ -25,7 +25,7 @@ Deploy settings:
 
 The check reads the elements of each built page. It does not read links in comments, code samples, or `data-*` attributes.
 
-- A root-relative `href` on `<a>`, `<area>`, or `<link>` must lead to a file or a route in `dist/`. Its query and fragment are ignored. Relative links and absolute URLs are not checked.
+- A root-relative `href` on `<a>`, `<area>`, or `<link>` must lead to a file, a route in `dist/`, or a checked permanent redirect. Its query and fragment are ignored. Relative links and absolute URLs are not checked.
 - A path under `/assets/images/`, `/assets/videos/`, or `/assets/files/` must exist when an attribute, script, style, or JSON file refers to it. An absolute or protocol-relative URL counts only on the host in `site.url`.
 
 Automation can use `bun run build --json` or `bun run check --json`. These commands emit one versioned result; require both zero exit status and a valid success envelope. For handoff, unset `SNZ_DEV` and run `bun run check --json --launch` from the exact source revision being delivered. `check --skip-build --json` inspects existing output and cannot confirm freshness. Run typechecking separately. See [JSON command output](./cli-output.md) for warnings, profiles, failures, and compatibility rules.
@@ -47,6 +47,29 @@ Keep editor scratch folders outside watched source directories. Files in hidden 
 For shared pages, content and modules, link directly to the source directory. Dev tracks the project’s links and the source folders it scans. Dev can miss a move that starts and ends during one build if it affects an intermediate link or a parent folder outside the project. Save a source edit or restart `bun run dev` to rebuild.
 
 Keep `src/images/` and configured PagesCMS media directories inside the project, even through links. Dev rechecks their targets after a folder is moved or replaced. If a link points outside the project, fix the link and save. Dev picks up the repair without a restart.
+
+## Permanent redirects
+
+Add `"redirects": "vercel.json"` to `src/site.json` to check and serve the entire redirect array in the project’s existing `vercel.json`. Merge these fields into that file and keep its other settings.
+
+```json
+{
+  "trailingSlash": true,
+  "redirects": [
+    { "source": "/old/", "destination": "/docs/", "permanent": true },
+    { "source": "/da/gammel/", "destination": "/da/docs/start/", "statusCode": 301 }
+  ]
+}
+```
+
+- Use exactly three fields. Choose `permanent: true` for 308 or a numeric `statusCode` of 301 or 308.
+- Both paths are case-sensitive and end in a slash. Each segment contains only ASCII letters, digits, hyphens or underscores. Omit conditions, patterns, queries, fragments and origins.
+- Each source must be unique and clear of served pages, index aliases, `/`, `/404/`, `/assets/`, `/lib/`, `/routes/` and `/__snz/`.
+- Point directly to a listed production page, including `/`, content or generated pages. Drafts, unlisted pages, 404s, redirect chains and loops fail even with `--allow-broken-links`. Declare each language path explicitly.
+
+Build writes only `source`, `destination` and numeric `status` to `dist/redirects.json`. This reserves that output path. Dev uses full checked builds for opted-in projects. Dev and preview accept either spelling of an incoming path with or without its final slash and preserve the query string. Run `bun run check --skip-build` to compare the published table with the current configuration and emitted pages. Rebuild after edits.
+
+Static files alone cannot issue HTTP redirects. Deploy the authored rules with Vercel or configure another host to serve the moves using the published table. Verify slash handling and other host rules separately. To keep custom host rules outside STTC, omit the site setting and rebuild.
 
 ## Vercel
 
@@ -101,7 +124,7 @@ Launch mode warns on:
 
 - repeated HTML IDs, including a section whose ID matches a generated heading slug. The warning identifies both lines in the built page. Set distinct IDs in source.
 - more than two render-blocking head stylesheets, a head `<script src>` without `type="module"`, `defer`, or `async`, and `@import` left in emitted CSS. These are project choices, so they never fail a build;
-- a duplicate or weak description, vague link text, a public post without an author, a `product.path` with no matching canonical page, and a local author URL with no matching output. Confirm intended redirects separately.
+- a duplicate or weak description, vague link text, a public post without an author, a `product.path` with no matching canonical page, and a local author URL with no matching output or checked redirect.
 
 Every `check` warns when `vercel.json` drifts from the values above.
 
