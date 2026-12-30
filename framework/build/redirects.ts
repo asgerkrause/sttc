@@ -1,3 +1,5 @@
+import { lstat, readFile } from 'fs/promises'
+import { join } from 'path'
 import { publicPathFromSlug } from '../runtime/lib/paths.js'
 import type { RouteRecord } from './discovery'
 import { BuildError, lineOf } from './errors'
@@ -140,4 +142,43 @@ export function matchRedirect(rules: readonly Redirect[], pathname: string, sear
   const rule = rules.find(({ source }) => source === path)
   if (!rule || !literal(rule.destination) || (search && !/^\?[^\r\n#]*$/.test(search))) return null
   return { status: rule.status, location: rule.destination + search }
+}
+
+export async function loadRedirects(root: string, routes: Routes) {
+  const raw = await readFile(join(root, 'vercel.json'), 'utf8').catch(() => {
+    throw new BuildError('Cannot read redirect configuration', {
+      file: 'vercel.json',
+      hint: 'Provide the project redirect array or remove redirects from src/site.json.',
+    })
+  })
+  return parseRedirects(raw, routes)
+}
+
+// A legacy project may have a route directory named redirects.json.
+export async function publishedTable(dist: string) {
+  const path = join(dist, 'redirects.json')
+  const entry = await lstat(path).catch((error: unknown) => {
+    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return
+    throw error
+  })
+  if (!entry || entry.isDirectory()) return
+  if (entry.isFile()) return readFile(path, 'utf8')
+  throw new BuildError('Expected a regular file', { file: 'dist/redirects.json', hint: 'Rebuild the site.' })
+}
+
+// Read on misses only so a checked publication immediately replaces the previous rules.
+export async function redirectResponse(dist: string, request: Request) {
+  try {
+    const raw = await publishedTable(dist)
+    if (!raw) return
+    const { pathname, search } = new URL(request.url)
+    const move = matchRedirect(readPublishedRedirects(raw), pathname, search)
+    if (move)
+      return new Response(null, {
+        status: move.status,
+        headers: { Location: move.location, 'Cache-Control': 'no-store' },
+      })
+  } catch {
+    // Malformed or unreadable output must never supply a Location.
+  }
 }

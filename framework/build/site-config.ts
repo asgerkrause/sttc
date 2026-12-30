@@ -24,6 +24,7 @@ const SITE_KEYS = [
   'ogImage',
   'scroll',
   'runtime',
+  'redirects',
   'organization',
   'brand',
   'product',
@@ -382,7 +383,7 @@ function decodeUrl(raw: string, value: string) {
   )
 }
 
-type BuildSiteConfig = SiteConfig & { runtime?: 'none' }
+type BuildSiteConfig = SiteConfig & { runtime?: 'none'; redirects?: 'vercel.json' }
 
 export function parseSiteConfig(raw: string, file = 'src/site.json'): BuildSiteConfig {
   let parsed: Json
@@ -413,6 +414,11 @@ export function parseSiteConfig(raw: string, file = 'src/site.json'): BuildSiteC
       'site.json "scroll" must be "lenis" or "native"',
       'Use "lenis" for smooth scrolling or "native" to exclude Lenis from the build.',
     )
+  }
+  if (parsed.redirects !== undefined) {
+    if (parsed.redirects !== 'vercel.json')
+      fail(raw, 'redirects', 'Invalid redirect configuration', 'Use "redirects": "vercel.json" or omit the key.')
+    site.redirects = parsed.redirects
   }
   if (parsed.runtime !== undefined) {
     if (parsed.runtime !== 'none')

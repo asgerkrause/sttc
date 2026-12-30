@@ -3,6 +3,7 @@ import { lstat, readdir, stat } from 'fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'path'
 import { spawn } from 'bun'
 import { loadContentCollections } from './build/content'
+import { redirectResponse } from './build/redirects'
 import { findDistFile, requestPath } from './build/dist-file'
 import { configuredImageRoots, type ImageSourceRoot } from './build/images'
 import { slugFromPageRel } from './build/source-files'
@@ -567,6 +568,9 @@ async function handleRequest(req: Request) {
   if (found) return wantsHtml ? htmlResponse(await found.file.text(), requestedBuild) : new Response(found.file)
 
   if (isAssetPath(path)) return new Response('Not found', { status: 404 })
+
+  const redirect = await redirectResponse(dist, req)
+  if (redirect) return redirect
 
   // Until the first build lands there is no site to serve; show a waiting page that polls.
   if (!(await Bun.file(join(dist, 'index.html')).exists())) {

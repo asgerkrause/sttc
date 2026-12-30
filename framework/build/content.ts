@@ -496,6 +496,10 @@ function isUnlisted(body: string) {
   return false
 }
 
+export function isPublicPost(route: ContentRoute) {
+  return route.collection === 'posts' && !route.draft && !isUnlisted(route.body)
+}
+
 function tagPage(tag: string) {
   return `tags/${slugify(tag)}`
 }
@@ -734,9 +738,7 @@ export async function compileContentFrom(
   const pages = new Set([
     ...(await discoverSourceRoutes({ srcDir: sourceRoot })).map((route) => route.slug),
     ...out.map(({ route }) => route.slug),
-    ...out
-      .filter(({ route }) => route.collection === 'posts' && !route.draft && !isUnlisted(route.body))
-      .flatMap(({ route }) => route.tags.map(tagPage)),
+    ...out.filter(({ route }) => isPublicPost(route)).flatMap(({ route }) => route.tags.map(tagPage)),
   ])
   return out.map(({ route, compose }) =>
     route.tags.every((tag) => pages.has(tagPage(tag))) ? route : { ...route, body: compose(pages) },

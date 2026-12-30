@@ -5,7 +5,7 @@ import { slugify } from './markdown'
 import type { RouteGraph } from './route-graph'
 import { escapeHtml } from './html'
 import { src } from './paths'
-import { html as safeHtml, renderTemplate, type TemplateContext } from './template-directives'
+import { html as safeHtml, renderTemplate } from './template-directives'
 
 export type GeneratedRouteOptions = {
   /** Project src directory; optional src/templates/posts-index.html and tags.html override the default markup. */
@@ -44,11 +44,17 @@ function postLinkList(posts: ContentRoute[]) {
     .join('\n')
 }
 
-/** Renders src/templates/{name} with the project's placeholders, or the renderer default when absent. */
-async function renderGenerated(srcDir: string, name: string, vars: TemplateContext, fallback: string) {
+export async function renderIndexOverride(srcDir: string, slug: string, posts: ContentRoute[], tag?: string) {
+  const name = tag === undefined ? 'posts-index.html' : 'tags.html'
   const file = `src/templates/${name}`
   const template = await readFile(join(srcDir, 'templates', name), 'utf8').catch(() => undefined)
-  if (template === undefined) return fallback
+  if (template === undefined) return
+  const vars = {
+    ...(tag === undefined ? { title: 'Insights' } : { tag }),
+    path: `/${slug}/`,
+    items: safeHtml(postLinkList(posts)),
+    posts: postItems(posts),
+  }
   return renderTemplate(template, vars, {
     allowEach: true,
     placeholders: true,
@@ -66,6 +72,22 @@ function postItems(posts: ContentRoute[]) {
   }))
 }
 
+export function indexGroups(posts: ContentRoute[], route = 'insights/{slug}') {
+  // The index lives at the literal prefix before {slug}: blog/{slug}/entry indexes at /blog/.
+  const indexSlug = route.split('{slug}')[0].replace(/^\/+|\/+$/g, '')
+  const byTag = new Map<string, { label: string; posts: ContentRoute[] }>()
+  for (const p of posts) {
+    for (const t of p.tags) {
+      const slug = slugify(t)
+      if (!slug) continue
+      const group = byTag.get(slug)
+      if (group) group.posts.push(p)
+      else byTag.set(slug, { label: t, posts: [p] })
+    }
+  }
+  return { indexSlug, byTag }
+}
+
 export async function autoGenerateIndexes(
   routeGraph: Pick<RouteGraph, 'compose'>,
   posts: ContentRoute[],
@@ -73,57 +95,32 @@ export async function autoGenerateIndexes(
 ) {
   if (!posts.length) return
   const srcDir = options.srcDir ?? src
-  // The index lives at the literal prefix before {slug}: blog/{slug}/entry indexes at /blog/.
-  const indexSlug = (options.route ?? 'insights/{slug}').split('{slug}')[0]!.replace(/^\/+|\/+$/g, '')
+  const { indexSlug, byTag } = indexGroups(posts, options.route)
   // ponytail: a posts route of "{slug}" has no index prefix; the home page stays authored.
   if (indexSlug) {
     const path = `/${indexSlug}/`
-    const body = await renderGenerated(
-      srcDir,
-      'posts-index.html',
-      {
-        title: 'Insights',
-        path,
-        items: safeHtml(postLinkList(posts)),
-        posts: postItems(posts),
-      },
+    const body =
+      (await renderIndexOverride(srcDir, indexSlug, posts)) ??
       `<head>
   <SEO title="Insights" description="All posts." path="${path}" />
 </head>
 <Section>
   <h1>Insights</h1>
   ${postLinkList(posts)}
-</Section>`,
-    )
+</Section>`
     await routeGraph.compose({ slug: indexSlug, kind: 'generated', source: 'generated:posts-index' }, body, {
       schemas: ['CollectionPage'],
     })
   }
 
-  const byTag = new Map<string, { label: string; posts: ContentRoute[] }>()
-  for (const p of posts) {
-    for (const t of p.tags) {
-      const slug = slugify(t)
-      if (!slug) continue
-      if (!byTag.has(slug)) byTag.set(slug, { label: t, posts: [] })
-      byTag.get(slug)!.posts.push(p)
-    }
-  }
   if (byTag.size === 0) return
 
   for (const [tagSlug, group] of byTag) {
     const { label, posts: postsForTag } = group
     const safeLabel = escapeHtml(label)
     const slug = `tags/${tagSlug}`
-    const body = await renderGenerated(
-      srcDir,
-      'tags.html',
-      {
-        tag: label,
-        path: `/${slug}/`,
-        items: safeHtml(postLinkList(postsForTag)),
-        posts: postItems(postsForTag),
-      },
+    const body =
+      (await renderIndexOverride(srcDir, slug, postsForTag, label)) ??
       `<head>
   <SEO title="Tag: ${safeLabel}" description="Posts tagged ${safeLabel}." path="/tags/${tagSlug}/" />
 </head>
@@ -131,8 +128,7 @@ export async function autoGenerateIndexes(
   <h1>Tag: <code>${safeLabel}</code></h1>
   ${postLinkList(postsForTag)}
   <p><a href="/tags/">← All tags</a></p>
-</Section>`,
-    )
+</Section>`
     await routeGraph.compose({ slug, kind: 'generated', source: `generated:tag:${tagSlug}` }, body, {
       schemas: ['CollectionPage'],
     })

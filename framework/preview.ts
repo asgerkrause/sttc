@@ -1,5 +1,6 @@
 import { stat } from 'fs/promises'
 import { extname, join } from 'path'
+import { redirectResponse } from './build/redirects'
 import { findDistFile, requestPath } from './build/dist-file'
 import { isAssetPath } from './runtime/lib/paths.js'
 
@@ -61,6 +62,8 @@ async function handleRequest(req: Request) {
   const response = await fileResponse(req, path)
   if (response) return response
   if (isAssetPath(path)) return new Response('Not found', { status: 404 })
+  const redirect = await redirectResponse(dist, req)
+  if (redirect) return redirect
   const notFound = await fileResponse(req, '/404/index.html', 404)
   if (notFound) return notFound
   return new Response('Not found', { status: 404 })
