@@ -137,7 +137,7 @@ function readTag(html: string, { kind, name, attrs, index, end }: HtmlToken) {
 
 type PostCopy = PostBody['copies'][number] & {
   started?: boolean
-  preformatted?: boolean
+  preformatted?: 'code' | 'separator'
   output: string
   visible?: boolean
   chunks: (PostBlock | string)[]
@@ -354,7 +354,7 @@ function preText(element: Element, parent?: Element): string {
   let body = renderAll(element, null)
   if (parent && element.copy && !parent.copy) {
     // Preserve authored newlines separately from the outer block breaks added below.
-    element.copy.preformatted = true
+    element.copy.preformatted = !element.name && body.endsWith('\n') ? 'separator' : 'code'
     body = body.replaceAll('\n', '&#10;')
   }
   return BREAK_TAGS.has(element.name) ? `\n${body}\n` : body
@@ -580,13 +580,20 @@ function codeSpan(code: string) {
 
 // A template supplies the code delimiters. Decode the whole post together so a
 // CRLF split across elements stays one break and prose trimming never touches indentation.
-function copyText(copy: PostCopy) {
-  return copy.preformatted ? decodeCode(copy.output.replace(/^\n+|\n+$/g, '')) : markdown(copy.output)
+function copyText(copy: PostCopy, output = copy.output) {
+  return copy.preformatted ? decodeCode(output.replace(/^\n+|\n+$/g, '')) : markdown(output)
 }
 
 /** Escape native tags only in converted prose, leaving code and source blocks intact. */
 function generated(copy: PostCopy) {
-  return escapeNativeExamples(copyText(copy)).replaceAll(CODE_ANGLE, '<')
+  const value = copyText(copy)
+  const escaped = escapeNativeExamples(value)
+  if (copy.preformatted && value.includes('<') && (escaped !== value || scanBlocks(value).markup.size)) {
+    // Protect the whole example from prose escaping and component expansion.
+    // The fence supplies its own closing newline after the last visible block.
+    return fenced(copy.preformatted === 'separator' ? copyText(copy, copy.output.replace(/&#10;$/, '')) : value)
+  }
+  return escaped.replaceAll(CODE_ANGLE, '<')
 }
 
 function markup(html: string) {

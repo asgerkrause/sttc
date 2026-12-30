@@ -88,6 +88,8 @@ When a component drops slot text, a conditional or empty loop skips an attribute
 
 STTC converts generated, transformed or partly hidden blocks from the visible output. Formatting can change in these blocks. The feed escapes literal punctuation separately from the links and code spans it generates. When a template prints the body as text, the feed can keep a complete code example in its original Markdown. When STTC converts a table, it includes only the displayed cells. A post kept as source Markdown retains any surplus cells. The feed describes what the template showed. Rebuilding it as a new post can apply the template a second time and produce different HTML.
 
+If the template wraps the post in `code` or `pre`, the feed keeps the displayed program. When Markdown would require escaping a literal HTML or component tag, STTC fences the entire example so the program contains no added backslashes.
+
 Multiline code that would interrupt a Markdown paragraph or break a heading, link, list or table becomes a fenced block. STTC chooses a fence longer than any run of backticks in the example. A link keeps its destination next to the block. Tables with multiple cells refer to numbered examples below the table.
 
 A loop's item and index names refer to that loop alone, even if they print the same text as the post. Visible table captions precede their rows in both the feed conversion and route Markdown. Hidden HTML is still public in the page source. Never put secrets there.

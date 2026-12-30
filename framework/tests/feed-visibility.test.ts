@@ -1545,8 +1545,74 @@ for (const [encoded, literal] of [
   })
 }
 
-test.each(['<pre>{{body}}</pre>', '<pre><code>{{body}}</code></pre>'])(
-  'converted feed boundaries inside %s have no template fence on readback',
+test.each(['<pre>{{body}}</pre>', '<code>{{body}}</code>', '<pre><code>{{body}}</code></pre>'])(
+  'template code keeps the executable characters of generated and authored programs in %s',
+  async (layout) => {
+    const story = 'content/posts/story.md'
+    await withSite(
+      {
+        ...files,
+        [note]: '<span hidden>{{slot}}</span>',
+        'src/templates/post.html': layout,
+        'src/components/Copy.html': '{{slot}}',
+        'src/components/Snippet.html': '<span>{{slot}}</span>',
+      },
+      async (site) => {
+        for (const [language, program] of [
+          ['js', 'const tag = String.raw`<input>`\nconst high = tag.length'],
+          ['sh', "echo '<input>'\necho '<span>OK</span>'"],
+        ]) {
+          const encoded = program.replaceAll('<', '&lt;').replaceAll('>', '&gt;')
+          for (const body of [
+            '<Snippet>' + encoded.replaceAll('\n', '<br>') + '</Snippet>',
+            '<Copy>' + encoded.replaceAll('\n', '<br>') + '</Copy>',
+            '```' + language + '\n' + program + '\n```',
+          ]) {
+            await site.write({ [story]: post(body + '\n\n' + secret) })
+            await site.build()
+            const feed: string = JSON.parse(await site.dist('feed.json')).items[0].content_text
+            expect(feed).toBe('```\n' + program + '\n```')
+            expect(render(feed)).toBe('<pre><code>' + encoded + '</code></pre>')
+            // Only execute the fixed fixture after checking every published character.
+            const code = feed.slice(4, -4)
+            if (language === 'js') {
+              const result = Bun.spawnSync([process.execPath, '-e', code + '\nconsole.log(high)'])
+              expect(result.exitCode).toBe(0)
+              expect(result.stdout.toString()).toBe('7\n')
+            } else {
+              expect(await Bun.$`${{ raw: code }}`.quiet().text()).toBe('<input>\n<span>OK</span>\n')
+            }
+          }
+        }
+      },
+    )
+  },
+)
+
+test('template code protects embedded fences and authored breaks without fencing ordinary comparisons', async () => {
+  const story = 'content/posts/story.md'
+  await withSite(
+    {
+      ...files,
+      'src/templates/post.html': '<code><span>{{body}}</span></code>',
+      'src/components/Snippet.html': '<span>{{slot}}<i hidden>OMIT</i></span>',
+    },
+    async (site) => {
+      const code = 'print(1)<br>```<br>&lt;input&gt;<br>&lt;Missing /&gt;<br>'
+      await site.write({ [story]: post('<Snippet>' + code + '</Snippet>') })
+      await site.build()
+      const feed = JSON.parse(await site.dist('feed.json')).items[0].content_text
+      expect(feed).toBe('````\nprint(1)\n```\n<input>\n<Missing />\n\n````')
+      expect(render(feed)).toBe('<pre><code>' + code.replaceAll('<br>', '\n') + '</code></pre>')
+      await site.write({ [story]: post('<Snippet>if (low &lt; high) return high</Snippet>') })
+      await site.build()
+      expect(JSON.parse(await site.dist('feed.json')).items[0].content_text).toBe('if (low < high) return high')
+    },
+  )
+})
+
+test.each(['<pre>{{body}}</pre>', '<code>{{body}}</code>', '<pre><code>{{body}}</code></pre>'])(
+  'template code in %s keeps component examples literal on readback',
   async (layout) => {
     const story = 'content/posts/story.md'
     await withSite(
@@ -1559,8 +1625,8 @@ test.each(['<pre>{{body}}</pre>', '<pre><code>{{body}}</code></pre>'])(
       async (site) => {
         await site.build()
         const feed = JSON.parse(await site.dist('feed.json')).items[0].content_text
-        expect(feed).toBe('Preview\n\\<Missing />')
-        expect(render(feed)).toBe('<p>Preview &lt;Missing /&gt;</p>')
+        expect(feed).toBe('```\nPreview\n<Missing />\n```')
+        expect(render(feed)).toBe('<pre><code>Preview\n&lt;Missing /&gt;</code></pre>')
         await site.write({ [story]: post(feed) })
         await site.build()
         expect(await site.dist('insights/story/index.html')).toContain(layout.replace('{{body}}', render(feed)))
