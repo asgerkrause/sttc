@@ -1,0 +1,184 @@
+import { expect, test } from 'bun:test'
+import { rm } from 'fs/promises'
+import { join } from 'path'
+import { createBuildContext } from '../build/build-context'
+import { runChecks } from '../build/check'
+import { auditPublication } from '../build/discovery-audit'
+import { buildForDiscovery, buildWithDependencies } from '../build/index'
+import { withSite } from './site'
+
+const url = 'https://cafe.test'
+const site = { name: 'Cafe', url, description: 'Our menu.', scroll: 'native' }
+const rows = [
+  { path: '/', locale: 'en', group: 'home' },
+  { path: '/da/', locale: 'da-dk', group: 'home' },
+  { path: '/café&茶/', locale: 'zh-hant', group: 'home' },
+  { path: '/prices/', locale: 'en', group: 'prices' },
+  { path: '/da/priser/', locale: 'da-DK', group: 'prices' },
+  { path: '/insights/', locale: 'en', group: 'news' },
+  { path: '/da/nyt/', locale: 'da-DK', group: 'news' },
+  { path: '/insights/kaffe/', locale: 'da-DK' },
+]
+const config = (localization: unknown) => JSON.stringify({ ...site, localization }, null, 2)
+const feed = '<link rel="alternate" type="application/rss+xml" href="/feed.xml">'
+const files = {
+  'src/site.json': config(rows),
+  'src/shell.html': `<html lang="{{locale}}"><head>${feed}</head><body><main></main></body></html>`,
+  'src/pages/da.html': '<head><meta name="author" content="Cafe"></head><h1>Forside</h1>',
+  'src/pages/café&茶.html': '<h1>茶</h1>',
+  'src/pages/prices.html': '<h1>Prices</h1>',
+  'src/pages/da/priser.html': '<h1>Priser</h1>',
+  'src/pages/da/nyt.html': '<h1>Nyt</h1>',
+  'src/pages/private.html': '<head><SEO unlisted /></head><h1>Private</h1>',
+  'src/components/Section.html': '<section>{{slot}}</section>',
+  'src/templates/post.html': '<h1>{{title}}</h1>{{body}}',
+  'content/posts/kaffe.md': '---\ntitle: Kaffe\ndescription: Smag.\ndate: 2026-01-01\n---\nSmag.',
+  'content/posts/draft.md': '---\ntitle: Draft\ndescription: Preview.\ndraft: true\ndate: 2026-01-02\n---\nLater.',
+}
+
+test('group membership errors identify the source row before publication', async () => {
+  await withSite(files, async ({ write, build }) => {
+    async function rejects(member: unknown, error: string, line: number) {
+      await write({ 'src/site.json': config([rows[0], member]) })
+      await expect(build(['--allow-broken-links'])).rejects.toMatchObject({
+        file: 'src/site.json',
+        line,
+        message: expect.stringContaining(error),
+        hint: expect.any(String),
+      })
+    }
+    await rejects({ ...rows[1], locale: 'EN' }, 'Duplicate locale en', 14)
+    await rejects({ ...rows[1], group: ' ' }, 'Invalid translation group', 15)
+    for (const path of ['/404/', '/private/', '/insights/draft/', '/missing/'])
+      await rejects({ ...rows[1], path }, path, 13)
+  })
+})
+
+const home = ['da-DK /da/', 'en /', 'zh-Hant /caf%C3%A9&amp;%E8%8C%B6/']
+const prices = ['da-DK /da/priser/', 'en /prices/']
+const news = ['da-DK /da/nyt/', 'en /insights/']
+const logger = { log() {}, warn() {} }
+
+test('every member publishes exactly its group including self in both outputs, outside body links', async () => {
+  await withSite(files, async ({ dir, dist }) => {
+    expect(await buildForDiscovery({ rootDir: dir, logger }, auditPublication)).toEqual([])
+    const xml = await dist('sitemap.xml')
+    expect(xml).toContain('xmlns:xhtml="http://www.w3.org/1999/xhtml"')
+    const groups = [home, prices, news, ['da-DK /insights/kaffe/']]
+    for (const group of groups) {
+      for (const member of group) {
+        const [locale, path] = member.split(' ')
+        const html = await dist(decodeURIComponent(path.slice(1).replace('&amp;', '&')) + 'index.html')
+        expect(html).toContain(`lang="${locale}"`)
+        expect(html).toContain(`rel="canonical" href="${url}${path}"`)
+        expect(html).toContain(feed)
+        expect(html).toContain('rel="alternate" type="text/markdown"')
+        const entry = xml.split(`<loc>${url}${path}</loc>`)[1]?.split('</url>')[0]
+        if (entry === undefined) throw new Error('Missing sitemap entry for ' + path)
+        for (const [source, tag] of [
+          [html.split('</head>')[0], 'link'],
+          [entry, 'xhtml:link'],
+        ]) {
+          const links = [
+            ...source.matchAll(/<([\w:]+) rel="alternate" hreflang="([^"]*)" href="https:\/\/cafe\.test([^"]*)"/g),
+          ]
+          expect(links.map(([, name, language, href]) => name + ' ' + language + ' ' + href)).toEqual(
+            group.length === 1 ? [] : group.map((target) => tag + ' ' + target),
+          )
+        }
+      }
+    }
+    for (const file of ['404.html', '404/index.html', 'private/index.html'])
+      expect(await dist(file)).not.toContain('hreflang')
+    const { dependencies } = await buildWithDependencies({ rootDir: dir, logger })
+    expect(dependencies.lookup('src/pages/café&茶.html').linkedFrom).toEqual(['/', '/da/'])
+    expect(dependencies.lookup('src/pages/da/nyt.html').linkedFrom).toEqual(['/insights/'])
+    const record: unknown = JSON.parse(await dist('routes/index.json'))
+    expect(record).toMatchObject({ internalLinks: [] })
+    expect(await dist('index.md')).not.toContain('cafe.test')
+  })
+})
+
+async function check(dir: string, problem?: string) {
+  for (const allowBrokenLinks of [false, true]) {
+    const { errors } = await runChecks({ context: createBuildContext({ rootDir: dir }), allowBrokenLinks })
+    if (problem) expect(errors.join('\n')).toContain(problem)
+    else expect(errors).toEqual([])
+    const command = [process.execPath, join(import.meta.dir, '../cli/sttc.ts'), 'check', '--skip-build', '--json']
+    if (allowBrokenLinks) command.push('--allow-broken-links')
+    const child = Bun.spawn(command, { cwd: dir, stdout: 'pipe' })
+    const output = await new Response(child.stdout).text()
+    const result: unknown = JSON.parse(output)
+    expect(await child.exited).toBe(problem ? 1 : 0)
+    expect(result).toMatchObject({ version: 1, command: 'check', outcome: problem ? 'failure' : 'success' })
+    if (problem) expect(output).toContain(problem)
+  }
+}
+
+test('skip-build compares active HTML and sitemap links to source even when all copies agree', async () => {
+  await withSite(files, async ({ dir, build, write, dist }) => {
+    const publication = await buildForDiscovery({ rootDir: dir, logger }, (output) => output)
+    const html = await dist('da/index.html')
+    const xml = await dist('sitemap.xml')
+    const link = '<link rel="alternate" hreflang="en" href="https://cafe.test/" data-snz-head>'
+    const alternate = '<xhtml:link rel="alternate" hreflang="en" href="https://cafe.test/" />'
+    const example = link.replace(url, '/missing')
+    const inert = `<!--${link}--><template>${link}${example}</template><script type="application/json">${JSON.stringify(link)}</script>`
+    const equivalent = '<link href="https://cafe.test/" hreflang="&#101;n" rel="other&#9;ALTernAte">'
+    expect(html).toContain(link)
+    expect(xml).toContain(alternate)
+    await write({ 'dist/da/index.html': html.replace(link, inert + equivalent) })
+    await check(dir)
+    for (const changed of [
+      inert,
+      link + equivalent,
+      link.replace('="en"', '="fr"'),
+      link.replace('cafe.test', 'foreign.test'),
+      link.replace('test/', 'test/prices/'),
+    ]) {
+      await write({ 'dist/da/index.html': html.replace(link, changed) })
+      await check(dir, '/da/ hreflang')
+    }
+    await write({ 'dist/da/index.html': html.replace('</head>', '<meta name="ROBOTS" content="NOINDEX"></head>') })
+    await check(dir, 'Cannot localize /da/')
+    await write({ 'dist/da/index.html': html })
+    for (const changed of [
+      xml.replace(alternate, ''),
+      xml.replace(alternate, alternate + alternate),
+      xml.replace(alternate, alternate.replace('="en"', '="fr"')),
+      xml.replace(alternate, '<!--' + alternate + '-->'),
+      xml.replace('http://www.w3.org/1999/xhtml', 'https://foreign.test/'),
+      xml.replace('<url>', '<url xmlns:xhtml="https://foreign.test/">'),
+      xml.replaceAll('&amp;', '&'),
+    ]) {
+      await write({ 'dist/sitemap.xml': changed })
+      await check(dir, 'sitemap.xml hreflang')
+    }
+    await write({ 'dist/sitemap.xml': xml })
+    const copy = await dist('404.html')
+    await write({ 'dist/404.html': copy.replace('</head>', equivalent + '</head>') })
+    await check(dir, '/404/ hreflang')
+    await write({ 'dist/404.html': copy })
+    for (const path of ['private/', '404/', 'insights/kaffe/']) {
+      const file = path + 'index.html'
+      const original = await dist(file)
+      await write({ ['dist/' + file]: original.replace('</head>', equivalent + '</head>') })
+      await check(dir, '/' + path + ' hreflang')
+      await write({ ['dist/' + file]: original })
+    }
+    for (const page of ['index.html', 'da/index.html', 'café&茶/index.html']) {
+      await write({ ['dist/' + page]: (await dist(page)).replace(link, '') })
+    }
+    await write({ 'dist/sitemap.xml': xml.replaceAll(alternate, '') })
+    await check(dir, '/da/ hreflang')
+    const findings = auditPublication(publication)
+    expect(findings.map(({ file }) => file)).toContain('dist/da/index.html')
+    expect(findings.map(({ file }) => file)).toContain('dist/sitemap.xml')
+    await build()
+    await rm(join(dir, 'dist/da/index.html'))
+    await check(dir, 'No public page owns /da/')
+    await build()
+    await rm(join(dir, 'src/pages/da.html'))
+    await check(dir, 'No public page owns /da/')
+  })
+}, 30000)

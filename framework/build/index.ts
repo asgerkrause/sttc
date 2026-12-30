@@ -1178,9 +1178,9 @@ async function buildInto(
   if (dependencies)
     for (const { slug, internalLinks } of routeRecords) {
       const owner = routeGraph.get(slug)
-      if (owner) dependencies.route(owner, internalLinks)
+      if (owner) dependencies.route(owner, internalLinks, languages?.forPath(publicPathFromSlug(slug)).alternates)
     }
-  await writeSitemap(context.distDir, site.url, routeRecords.filter(isPublicRoute), outputs?.write)
+  await writeSitemap(context.distDir, site.url, routeRecords.filter(isPublicRoute), outputs?.write, languages)
   await writeRobots(context.distDir, site.url, site.robots?.groups, outputs?.write)
   const feedPosts = posts.map((post) => {
     const body = feedBodies.get(post.slug)

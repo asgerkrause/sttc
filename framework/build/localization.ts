@@ -1,10 +1,12 @@
 import { publicPathFromSlug, slugFromPath } from '../runtime/lib/paths.js'
 import { BuildError, lineOf } from './errors'
+import { decodeEntities } from './html'
 import { isJsonObject, type Json } from './json'
 import { absoluteUrl, isPublicRoute, type PublicRoutePolicy, type SiteConfig } from './seo'
+import { blankComments, documentTokens, htmlTokens, readAttr, type HtmlToken } from './tags'
 
-type Alternate = { readonly locale: string; readonly canonical: string }
-type Language = { locale: string; ogLocale: string; alternates: readonly Alternate[] }
+export type Alternate = { readonly locale: string; readonly canonical: string }
+export type Language = { locale: string; ogLocale: string; alternates: readonly Alternate[] }
 type Assignment = { path: string; row: number; language: Language }
 type Owner = PublicRoutePolicy & { draft?: boolean; redirect?: boolean }
 
@@ -31,18 +33,7 @@ function sourceLine(raw: string, key: string, row?: number) {
   return lineOf(raw, start)
 }
 
-export function parseSiteLocalization(raw: string, site: SiteConfig, rows: Json) {
-  if (Array.isArray(rows)) {
-    const row = rows.findIndex((entry) => isJsonObject(entry) && Object.hasOwn(entry, 'group'))
-    if (row >= 0)
-      throw new BuildError('Translation groups are not supported yet', {
-        file: 'src/site.json',
-        line: sourceLine(raw, 'group', row),
-        hint: 'Remove group and keep path and locale until reciprocal alternates are supported.',
-      })
-  }
-  return parseLocalization(raw, site, rows)
-}
+export { parseLocalization as parseSiteLocalization }
 
 export function parseLocalization(raw: string, site: Pick<SiteConfig, 'url' | 'locale'>, rows: Json | undefined) {
   function fail(row: number | undefined, key: string, message: string, hint: string): never {
@@ -155,4 +146,57 @@ export function parseLocalization(raw: string, site: Pick<SiteConfig, 'url' | 'l
       }
     },
   }
+}
+
+// Read the actual link list, including repetitions, without relying on renderer markers or tag order.
+function alternate(token: HtmlToken) {
+  const locale = readAttr(token.attrs, 'hreflang')
+  if (locale === undefined) return
+  const rel = decodeEntities(readAttr(token.attrs, 'rel') ?? '')
+  if (!/(?:^|[\t\n\f\r ])alternate(?:[\t\n\f\r ]|$)/i.test(rel)) return
+  return { locale: decodeEntities(locale), canonical: decodeEntities(readAttr(token.attrs, 'href') ?? '') }
+}
+
+export function headAlternates(tokens: Iterable<HtmlToken>) {
+  const links: Alternate[] = []
+  let head = false
+  for (const token of documentTokens(tokens)) {
+    const name = token.name.toLowerCase()
+    if (name === 'body' || (name === 'head' && token.kind === 'close')) break
+    if (token.kind !== 'open') continue
+    if (name === 'head') head = true
+    if (!head || name !== 'link') continue
+    const link = alternate(token)
+    if (link) links.push(link)
+  }
+  return links
+}
+
+function sitemapAlternates(entry: string, namespace: string | undefined) {
+  const links: Alternate[] = []
+  for (const token of htmlTokens(entry)) {
+    if (token.name !== 'xhtml:link' || token.kind !== 'open') continue
+    const link = alternate(token)
+    if (!link || (readAttr(token.attrs, 'xmlns:xhtml') ?? namespace) !== 'http://www.w3.org/1999/xhtml') return null
+    if (/&(?!(?:amp|lt|gt|quot|apos|#\d+|#x[\da-fA-F]+);)/.test(token.attrs)) return null
+    links.push(link)
+  }
+  return links
+}
+
+export function readSitemap(xml: string, localized: boolean) {
+  const source = localized ? blankComments(xml) : xml
+  const namespace = localized ? readAttr(source.match(/<urlset\b([^>]*)>/)?.[1] ?? '', 'xmlns:xhtml') : undefined
+  return [...source.matchAll(/<url\b([^>]*)>([\s\S]*?)<\/url>/g)].map(([, attrs, entry]) => ({
+    canonical: decodeEntities(entry.match(/<loc\b[^>]*>([\s\S]*?)<\/loc>/)?.[1]?.trim() ?? ''),
+    lastModified: entry.match(/<lastmod\b[^>]*>([\s\S]*?)<\/lastmod>/)?.[1]?.trim(),
+    alternates: localized ? sitemapAlternates(entry, readAttr(attrs, 'xmlns:xhtml') ?? namespace) : undefined,
+  }))
+}
+
+export function matchesAlternates(expected: readonly Alternate[], actual: readonly Alternate[] | null = []) {
+  if (!actual || actual.length !== expected.length) return false
+  if (!expected.length) return true
+  const targets = new Map(actual.map(({ locale, canonical }) => [locale, canonical]))
+  return expected.every(({ locale, canonical }) => targets.get(locale) === canonical)
 }

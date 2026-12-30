@@ -12,6 +12,7 @@ import type { Publication } from './index'
 import { BuildError } from './errors'
 import { decodeEntities, extractHtmlMetadata } from './html'
 import { isJsonObject, type Json, type JsonObject } from './json'
+import { headAlternates, matchesAlternates, readSitemap } from './localization'
 import { htmlToMarkdown } from './markdown-output'
 import { absoluteUrl, buildSchemaGraph, type SiteConfig } from './seo'
 import { localization, type BuildSiteConfig } from './site-config'
@@ -325,6 +326,8 @@ export function auditDiscovery(dist: string, slugs: string[], site: BuildSiteCon
     )
   const entries = Map.groupBy(manifest, (entry) => entry.slug)
   const xml = load('sitemap.xml') ?? ''
+  const languages = site[localization]
+  const translations = languages && new Map(readSitemap(xml, true).map((entry) => [entry.canonical, entry.alternates]))
   const sitemap = [...xml.matchAll(/<loc\b[^>]*>([\s\S]*?)<\/loc>/g)].map((m) => decodeEntities(m[1].trim()))
   // Even a site with no listed routes publishes a urlset.
   if (!sitemap.length && !/^\s*(?:<\?xml[^>]*>\s*)?<urlset\b[^>]*>\s*<\/urlset>\s*$/.test(xml))
@@ -358,6 +361,15 @@ export function auditDiscovery(dist: string, slugs: string[], site: BuildSiteCon
     facts.description = original(facts.description, record?.description)
     const canonical = absoluteUrl(site.url, route)
     const listed = slug !== '404' && !facts.unlisted
+    if (languages) {
+      const expected = listed ? languages.forPath(route).alternates : []
+      const hint =
+        'Rebuild from the translation groups in src/site.json. Include each member once, including this page.'
+      if (!matchesAlternates(expected, headAlternates(htmlTokens(html ?? ''))))
+        report(route, file, 'Inconsistent hreflang links', hint)
+      if (!matchesAlternates(expected, translations?.get(canonical)))
+        report(route, 'sitemap.xml', 'Inconsistent hreflang links', hint)
+    }
     const count = listed ? 1 : 0
     for (const [name, actual] of Object.entries({
       'site.manifest.json': entries.get(slug)?.length ?? 0,

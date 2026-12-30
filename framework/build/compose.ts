@@ -5,6 +5,7 @@ import { rejectStyleInRoute } from './extract-css'
 import { extractShellHeadScripts, HEAD_WRAPPER_RE } from './extract-js'
 import { absoluteUrl, buildSchemaGraph } from './seo'
 import { loadSiteConfig as readSiteConfig, localization } from './site-config'
+import type { Language } from './localization'
 import { buildYear } from './source-files'
 import {
   publicPath,
@@ -1239,11 +1240,14 @@ export function createComposer(
     return `\n<meta name="twitter:site" content="${escapeAttr(site)}">`
   }
 
-  async function expandSeoMarkup(attrs: Record<string, string>, unlisted = false, ogLocale?: string) {
+  async function expandSeoMarkup(attrs: Record<string, string>, unlisted: boolean, language?: Readonly<Language>) {
     const seo = await enrichSeoAttrs(attrs)
     const schemaJson = seo.schemaJson.replace(/</g, '\\u003c')
     const robots = unlisted ? '\n<meta name="robots" content="noindex,nofollow">' : ''
     const slug = slugFromPath(attrs.path ?? '/')
+    const translations = (language?.alternates ?? [])
+      .map(({ locale, canonical }) => `\n<link rel="alternate" hreflang="${locale}" href="${escapeAttr(canonical)}">`)
+      .join('')
     const representations = unlisted
       ? ''
       : `
@@ -1253,14 +1257,14 @@ export function createComposer(
     return `<title>${escapeAttr(seo.title)}</title>
 <meta name="description" content="${escapeAttr(seo.description)}">${robots}
 <meta name="generator" content="STTC">
-<link rel="canonical" href="${escapeAttr(seo.canonical)}">${representations}
+<link rel="canonical" href="${escapeAttr(seo.canonical)}">${translations}${representations}
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="${escapeAttr(seo.siteName)}">
 <meta property="og:title" content="${escapeAttr(seo.title)}">
 <meta property="og:description" content="${escapeAttr(seo.description)}">
 <meta property="og:url" content="${escapeAttr(seo.canonical)}">
 <meta property="og:image" content="${escapeAttr(seo.image)}">
-<meta property="og:locale" content="${escapeAttr(ogLocale ?? seo.locale)}">${twitterSiteMeta(seo.twitter)}
+<meta property="og:locale" content="${escapeAttr(language?.ogLocale ?? seo.locale)}">${twitterSiteMeta(seo.twitter)}
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="${escapeAttr(seo.title)}">
 <meta name="twitter:description" content="${escapeAttr(seo.description)}">
@@ -1304,7 +1308,7 @@ export function createComposer(
     const language = site[localization]?.forPath(publicPathFromSlug(slug))
     if (language && seoHead) rejectLocaleMeta(routedRaw, fileHint)
     const attrs = mergeSeoAttrs(site, slug, seoOverrides, fileHint)
-    const seoMarkup = await expandSeoMarkup(attrs, unlisted || slug === '404', language?.ogLocale)
+    const seoMarkup = await expandSeoMarkup(attrs, unlisted || slug === '404', language)
     const composedBody = ensureHeadingIds(await composeAuthored(body, fileHint, ranges), fileHint).trimStart()
     const headExtras = [seoHead, ...headLinks].filter(Boolean)
     const extraHead = headExtras.length ? `\n${headExtras.join('\n')}` : ''

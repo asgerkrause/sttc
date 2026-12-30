@@ -11,7 +11,7 @@ import { BuildError, lineOf, diagnostic, printJsonResult, type BuildErrorFrame }
 import { prepareComponents } from './components'
 import { RouteGraph } from './route-graph'
 import { routeSchemaExtras } from './discovery'
-import { createComposer, staticNavigation, type ComposeInstance } from './compose'
+import { createComposer, isUnlisted, staticNavigation, type ComposeInstance } from './compose'
 import { indexGroups, renderIndexOverride } from './generated-routes'
 import {
   contentIdentities,
@@ -33,10 +33,11 @@ import { createBuildContext, type BuildContext, type BuildLogger } from './build
 import { findDistFile, requestPath } from './dist-file'
 import { loadRedirects, publishedTable, readPublishedRedirects } from './redirects'
 import { loadSiteConfig, localization, type BuildSiteConfig } from './site-config'
+import { headAlternates, matchesAlternates, readSitemap } from './localization'
 import { IO_CONCURRENCY, mapConcurrent } from './concurrency'
 import { extractInlineScripts } from './extract-js'
 import { decodeEntities } from './html'
-import { absoluteUrl, authorsFor, type SiteConfig } from './seo'
+import { absoluteUrl, authorsFor } from './seo'
 import {
   blankComments,
   documentTokens,
@@ -91,7 +92,7 @@ export async function runChecks(opts: CheckOptions = {}): Promise<CheckReport> {
     files.publicPages,
     (page, readFailure) => ({
       readFailure,
-      ...pageChecks(page, !!opts.allowBrokenLinks, site?.url),
+      ...pageChecks(page, !!opts.allowBrokenLinks, site?.url, !!site?.[localization]),
       launch: opts.launch ? inspectLaunchPage(page) : undefined,
     }),
     opts.launch,
@@ -104,7 +105,7 @@ export async function runChecks(opts: CheckOptions = {}): Promise<CheckReport> {
     site?.redirects ? context : null,
     new Set(drafts.map((route) => route.slug)),
   )
-  const frames = await checkBuiltFiles(context.distDir, files, fail, pages, moves, site?.url, opts.linkSources)
+  const frames = await checkBuiltFiles(context.distDir, files, fail, pages, moves, site, opts.linkSources)
   await checkEmittedFiles(context.distDir, context.srcDir, fail, opts.launch ? warn : () => {}, pages)
   await checkDiscoveryArtifacts(context, site, fail, pages)
   if (opts.launch) {
@@ -303,7 +304,12 @@ function imageSizeWarnings({ file, html, tags }: Page) {
   return warnings
 }
 
-function inspectBuiltPage({ file, html, tokens, tags }: Page, allowBrokenLinks: boolean, siteUrl?: string) {
+function inspectBuiltPage(
+  { file, html, tokens, tags }: Page,
+  allowBrokenLinks: boolean,
+  siteUrl?: string,
+  active?: Set<HtmlToken>,
+) {
   const errors: string[] = []
   if (!html) return { file, errors: [`missing ${file}`], assets: [], links: [], direct: [] }
   const blocks = openTags(tags, 'script').filter((token) => attrOf(token, 'type') === 'application/ld+json')
@@ -318,16 +324,24 @@ function inspectBuiltPage({ file, html, tokens, tags }: Page, allowBrokenLinks: 
   }
   errors.push(...placeholderErrors(file, blankComments(html, tokens)))
   const links = allowBrokenLinks ? [] : openTags(tags, 'a', 'area').flatMap(rootLinks)
-  const direct = allowBrokenLinks ? [] : openTags(tags, 'link').flatMap(rootLinks)
+  const direct = allowBrokenLinks
+    ? []
+    : openTags(tags, 'link').flatMap((link) =>
+        active && !active.has(link) && readAttr(link.attrs, 'hreflang') !== undefined ? [] : rootLinks(link),
+      )
   return { file, errors, assets: pageAssetRefs(tokens, siteUrl), links, direct }
 }
 
-function pageChecks(page: Page, allowBrokenLinks: boolean, siteUrl?: string) {
+function pageChecks(page: Page, allowBrokenLinks: boolean, siteUrl?: string, localized = false) {
+  const active =
+    localized && (page.tags.has('template') || page.tags.has('noscript'))
+      ? new Set(documentTokens(page.tokens))
+      : undefined
   return {
-    ...inspectBuiltPage(page, allowBrokenLinks, siteUrl),
+    ...inspectBuiltPage(page, allowBrokenLinks, siteUrl, active),
     imageWarnings: imageSizeWarnings(page),
     emitted: inspectEmittedPage(page),
-    discovery: readDiscoveryHead(page),
+    discovery: readDiscoveryHead(page, localized, active),
   }
 }
 
@@ -402,9 +416,10 @@ async function checkBuiltFiles(
   fail: (m: string) => void,
   pages: ReturnType<typeof inspectBuiltPage>[],
   moves: Set<string>,
-  siteUrl?: string,
+  site?: BuildSiteConfig,
   linkSources?: Map<string, BuildErrorFrame | null>,
 ) {
+  const siteUrl = site?.url
   if (!(await isFile(join(distDir, '404.html')))) {
     fail('missing dist/404.html\n  hint: Add src/pages/404.html. Hosts serve dist/404.html for unmatched paths.')
   }
@@ -421,10 +436,14 @@ async function checkBuiltFiles(
     }
   }
 
-  // Other HTML (raw public files, the root 404.html copy) is scanned for unresolved placeholders only.
+  // Raw public files receive placeholder checks. The host’s 404 copy must also stay outside translation groups.
   const extraResults = await mapConcurrent(extraHtml, IO_CONCURRENCY, async (file) => {
     const html = await readFile(file, 'utf8').catch(() => null)
-    return html ? placeholderErrors(file, blankComments(html)) : []
+    if (!html) return []
+    const errors = placeholderErrors(file, blankComments(html))
+    if (site?.[localization] && file === join(distDir, '404.html') && headAlternates(htmlTokens(html)).length)
+      errors.push(`${file}: route /404/ hreflang links are not allowed on the error page`)
+    return errors
   })
   for (const errors of extraResults) {
     for (const error of errors) fail(error)
@@ -607,8 +626,8 @@ async function checkSourceContracts(
     })
 
   let contentRoutes: ContentRoute[] | undefined
+  const routeSlugs = new Map<string, string>()
   if (!validatedBuildInputs) {
-    const routeSlugs = new Map<string, string>()
     for (const route of await discoverSourceRoutes({ srcDir: context.srcDir })) {
       routeSlugs.set(route.slug, route.sourceRel)
     }
@@ -640,6 +659,26 @@ async function checkSourceContracts(
     fail(err instanceof Error ? err.message : String(err))
     return []
   })
+  // An old dist can still contain a deleted translation or a post since moved to draft.
+  // Reuse the content already compiled for this check, including the inputs to generated indexes.
+  if (site?.[localization] && contentRoutes) {
+    const owners = [...routeSlugs.keys()].map((slug) => ({ slug, unlisted: false }))
+    for (const route of contentRoutes)
+      if (!route.draft) owners.push({ slug: route.slug, unlisted: isUnlisted(route.body) })
+    const posts = contentRoutes.filter((route) => isPublicPost(route, { localized: true }))
+    if (posts.length) {
+      const { indexSlug, byTag } = indexGroups(posts, customCollections.find((c) => c.name === 'posts')?.route)
+      if (indexSlug) owners.push({ slug: indexSlug, unlisted: false })
+      if (byTag.size) owners.push({ slug: 'tags', unlisted: false })
+      for (const tag of byTag.keys()) owners.push({ slug: 'tags/' + tag, unlisted: false })
+    }
+    try {
+      site[localization].validate(owners)
+    } catch (error) {
+      if (!(error instanceof BuildError)) throw error
+      fail(error.toPretty())
+    }
+  }
   for (const collection of customCollections) {
     const rel = `src/templates/${collection.template}`
     const raw = await readFile(join(context.srcDir, 'templates', collection.template), 'utf8').catch(() => '')
@@ -1415,22 +1454,26 @@ function discoveryRoute(value: unknown, file: string, fail: (m: string) => void)
   return undefined
 }
 
-function readDiscoveryHead(page: Page) {
+function readDiscoveryHead(page: Page, localized = false, active?: Set<HtmlToken>) {
   const { head } = page
   const links = new Map<string, string[]>()
   let unlisted = false
   let modified: string | undefined
   let description = ''
   for (const meta of openTags(head, 'meta')) {
+    if (active && !active.has(meta)) continue
     // Only these values affect discovery. An entity can spell any part of one.
-    if (!/description|robots|article:modified_time|&/.test(meta.attrs)) continue
+    if (!/description|robots|article:modified_time|&/i.test(meta.attrs)) continue
     const name = attrOf(meta, 'name')
     const content = () => attrOf(meta, 'content') ?? ''
     if (name === 'description' && !description) description = content()
-    if (name === 'robots' && /(?:^|[\s,])noindex(?:[\s,]|$)/.test(content())) unlisted = true
+    if (localized && name?.toLowerCase() === 'robots') {
+      if (/(?:^|[\s,])(?:noindex|none)(?:[\s,]|$)/i.test(content().replace(/:\s+/g, ':'))) unlisted = true
+    } else if (name === 'robots' && /(?:^|[\s,])noindex(?:[\s,]|$)/.test(content())) unlisted = true
     if (attrOf(meta, 'property') === 'article:modified_time') modified = content()
   }
   for (const link of openTags(head, 'link')) {
+    if (active && !active.has(link)) continue
     const key = `${attrOf(link, 'rel')}:${attrOf(link, 'type') ?? ''}`
     links.set(key, [...(links.get(key) ?? []), attrOf(link, 'href') ?? ''])
   }
@@ -1438,6 +1481,7 @@ function readDiscoveryHead(page: Page) {
   const [title] = openTags(head, 'title')
   return {
     links,
+    alternates: localized ? headAlternates(page.tokens) : undefined,
     unlisted,
     markedSlug: (root && attrOf(root, 'data-snz-route')) ?? '',
     modified,
@@ -1448,7 +1492,7 @@ function readDiscoveryHead(page: Page) {
 
 async function checkDiscoveryArtifacts(
   context: BuildContext,
-  site: SiteConfig | undefined,
+  site: BuildSiteConfig | undefined,
   fail: (m: string) => void,
   pages: { file: string; discovery: ReturnType<typeof readDiscoveryHead>; readFailure?: PageReadFailure }[],
 ) {
@@ -1471,10 +1515,18 @@ async function checkDiscoveryArtifacts(
   const publicSlugs = new Set<string>()
   const noindexSlugs = new Set<string>()
   const sitemap = await readFile(join(distDir, 'sitemap.xml'), 'utf8').catch(() => '')
-  const sitemapEntries = [...sitemap.matchAll(/<url\b[^>]*>([\s\S]*?)<\/url>/g)].map((match) => ({
-    canonical: decodeEntities(match[1].match(/<loc\b[^>]*>([\s\S]*?)<\/loc>/)?.[1]?.trim() ?? ''),
-    lastModified: match[1].match(/<lastmod\b[^>]*>([\s\S]*?)<\/lastmod>/)?.[1]?.trim(),
-  }))
+  const languages = site[localization]
+  if (languages) {
+    try {
+      languages.validate(
+        pages.map(({ file, discovery }) => ({ slug: builtSlug(distDir, file), unlisted: discovery.unlisted })),
+      )
+    } catch (error) {
+      if (!(error instanceof BuildError)) throw error
+      fail(error.toPretty())
+    }
+  }
+  const sitemapEntries = readSitemap(sitemap, !!languages)
   const sameText = (value: string) => value.replace(/\s+/g, ' ').trim()
   const sameDate = (a: string | undefined, b: string | undefined) =>
     a === b || (a !== undefined && b !== undefined && Number.isFinite(Date.parse(a)) && Date.parse(a) === Date.parse(b))
@@ -1492,6 +1544,12 @@ async function checkDiscoveryArtifacts(
     if (markedSlug !== slug) problem('HTML route identity disagrees with output path')
     if (links.get('canonical:')?.length !== 1 || links.get('canonical:')?.[0] !== canonical)
       problem(`canonical must be ${canonical}`)
+    if (languages) {
+      const expected = unlisted || slug === '404' ? [] : languages.forPath(path).alternates
+      if (!matchesAlternates(expected, discovery.alternates)) problem('hreflang links disagree with src/site.json')
+      if (!matchesAlternates(expected, entriesByCanonical.get(canonical)?.[0]?.alternates))
+        problem('sitemap.xml hreflang links disagree with src/site.json')
+    }
     if (slug !== '404' && unlisted) noindexSlugs.add(slug)
     if (slug === '404' || unlisted) return errors
     publicSlugs.add(slug)

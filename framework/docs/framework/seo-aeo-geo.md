@@ -85,9 +85,19 @@ To opt in, use `<html lang="{{locale}}">` in the shell and add `localization` to
 ```json
 {
   "locale": "en-US",
-  "localization": [{ "path": "/insights/kaffe/", "locale": "da-DK" }]
+  "localization": [
+    { "path": "/", "locale": "en-US", "group": "home" },
+    { "path": "/da/", "locale": "da-DK", "group": "home" },
+    { "path": "/insights/kaffe/", "locale": "da-DK" }
+  ]
 }
 ```
+
+The two home pages share a `group`. Each keeps its own canonical URL and links to both languages, including itself, in the HTML head and `sitemap.xml`. The Danish post has no group and receives no `hreflang` links.
+
+Use a nonempty group name without leading or trailing whitespace. List at least two public paths per group, each with a distinct locale after normalization. List a default-language page explicitly when it belongs to a group. STTC never infers translations from paths. Remove hand-written language alternates when enabling localization. Keep Markdown and feed links.
+
+`bun run check --skip-build` compares each page and sitemap entry with the configured group, even with `--allow-broken-links`. The dependency report lists incoming translations in `linkedFrom`. Route JSON keeps `internalLinks` for authored links.
 
 Unassigned paths use the site locale or `en`. The manifest and route JSON report each route’s `locale`. The page graph and `site.jsonld` carry the same tag in `inLanguage` on generated `WebPage` and `BlogPosting` nodes. Component schemas keep their authored values. Markdown and both LLM files keep the text you wrote.
 
