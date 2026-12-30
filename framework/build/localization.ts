@@ -194,7 +194,9 @@ function htmlIntegrationPoint(parent: string | undefined, name: string, attrs: s
 // Published HTML has no components. Attribute values end at their own quote,
 // even when they contain matching component names in separate tags. Retain
 // source offsets for the route head, title and main content comparisons.
-export function* markupTokens(html: string, scripting = false): Generator<HtmlToken> {
+type MarkupToken = HtmlToken & { foreign?: boolean }
+
+export function* markupTokens(html: string, scripting = false): Generator<MarkupToken> {
   // Only namespace boundaries change how we read text. An SVG foreignObject
   // can contain HTML, which can in turn contain another SVG or MathML tree.
   const scopes: string[] = []
@@ -244,7 +246,8 @@ export function* markupTokens(html: string, scripting = false): Generator<HtmlTo
     } else if (!slash && (name === 'svg' || name === 'math' || htmlIntegrationPoint(parent, name, attrs))) {
       scopes.push(name)
     }
-    const token: HtmlToken = {
+    const token: MarkupToken = {
+      foreign,
       kind: match[1] ? 'close' : 'open',
       name,
       attrs,

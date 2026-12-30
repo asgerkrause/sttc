@@ -44,7 +44,7 @@ import {
 import { IO_CONCURRENCY, mapConcurrent } from './concurrency'
 import { extractInlineScripts } from './extract-js'
 import { decodeEntities } from './html'
-import { absoluteUrl, authorsFor } from './seo'
+import { absoluteUrl, authorsFor, buildSchemaGraph } from './seo'
 import {
   blankComments,
   documentTokens,
@@ -81,7 +81,8 @@ export async function runChecks(opts: CheckOptions = {}): Promise<CheckReport> {
   const warn = (m: string) => warnings.push(m)
 
   const site = await checkSiteJson(context.srcDir, fail)
-  const localized = !!site?.[localization]
+  const expectedSite = site?.[localization] && siteSchema(site)
+  const localized = !!expectedSite
   const compiled = await checkSourceContracts(context, fail, warn, !!opts.validatedBuildInputs, site)
   const drafts =
     site?.redirects || opts.launch
@@ -100,7 +101,7 @@ export async function runChecks(opts: CheckOptions = {}): Promise<CheckReport> {
     files.publicPages,
     (page, readFailure) => ({
       readFailure,
-      ...pageChecks(page, !!opts.allowBrokenLinks, site?.url, localized),
+      ...pageChecks(page, !!opts.allowBrokenLinks, site?.url, expectedSite),
       launch: opts.launch ? inspectLaunchPage(page) : undefined,
     }),
     opts.launch,
@@ -371,12 +372,12 @@ function inspectBuiltPage(
   return { file, errors, assets: pageAssetRefs(tokens, siteUrl), links, direct }
 }
 
-function pageChecks(page: Page, allowBrokenLinks: boolean, siteUrl?: string, localized = false) {
+function pageChecks(page: Page, allowBrokenLinks: boolean, siteUrl?: string, expectedSite?: SiteSchema) {
   return {
-    ...inspectBuiltPage(page, allowBrokenLinks, siteUrl, localized),
+    ...inspectBuiltPage(page, allowBrokenLinks, siteUrl, !!expectedSite),
     imageWarnings: imageSizeWarnings(page),
     emitted: inspectEmittedPage(page),
-    discovery: readDiscoveryHead(page, localized),
+    discovery: readDiscoveryHead(page, expectedSite),
   }
 }
 
@@ -486,7 +487,7 @@ async function checkBuiltFiles(
       errors.push(`${file}: route /404/ hreflang links are not allowed on the error page`)
     const language = site?.[localization]?.forPath('/404/')
     if (site && language) {
-      const actual = pageLanguages(head, markupTokens(html), absoluteUrl(site.url, '/404.html'))
+      const actual = pageLanguages(head, markupTokens(html), absoluteUrl(site.url, '/404.html'), siteSchema(site))
       const canonical = absoluteUrl(site.url, '/404/')
       if (errorPost && actual.graph.get(canonical + '#article') !== language.locale)
         errors.push(file + ': HTML JSON-LD #article requires inLanguage ' + language.locale)
@@ -1596,24 +1597,36 @@ function checkFeedLanguages(distDir: string, expected: Map<string, string>, fail
 // The renderer emits direct Schema.org graph nodes. Authored facts may refer to
 // them, but cannot supply a missing renderer node or contradict its language.
 const schemaContext = 'https://schema.org'
-function graphLanguages(graph: unknown, base: string, documentUrl = base, extras: unknown[] = []) {
+
+// Derive shared claims from the same configuration as the renderer. Additional
+// authored facts may extend these nodes but cannot replace required fields.
+function siteSchema(site: BuildSiteConfig) {
+  const graph = buildSchemaGraph(site, { canonical: site.url, title: site.name, description: site.description })
+  const website = absoluteUrl(site.url, '/#website')
+  const organization = absoluteUrl(site.url, '/#organization')
+  const nodes = graph['@graph'].filter((node) => node['@id'] === organization || node['@id'] === website)
+  return { nodes, website, organization }
+}
+type SiteSchema = ReturnType<typeof siteSchema>
+
+function containsClaims(actual: unknown, expected: unknown): boolean {
+  if (!jsonObject(expected)) return Bun.deepEquals(actual, expected)
+  return jsonObject(actual) && Object.entries(expected).every(([key, value]) => containsClaims(actual[key], value))
+}
+
+function graphLanguages(graph: unknown, base: string, site: SiteSchema, extras: unknown[] = []) {
   const owners = new Map<string, string | undefined>()
   const claims = new Map<string, string | undefined>()
   const generated =
     jsonObject(graph) && graph['@context'] === schemaContext && Array.isArray(graph['@graph']) ? graph['@graph'] : []
-  // A matching authored WebPage alone cannot replace the renderer's connected graph.
-  const origin = URL.parse(documentUrl)?.origin
-  const website = origin && absoluteUrl(origin, '/#website')
-  const connected =
-    website !== undefined &&
+  const connected = site.nodes.every((expected) =>
     generated.some(
       (node: unknown) =>
         jsonObject(node) &&
-        node['@type'] === 'WebSite' &&
-        node['@id'] === website &&
-        node.url === origin &&
-        (node['@context'] === undefined || node['@context'] === schemaContext),
-    )
+        (node['@context'] === undefined || node['@context'] === schemaContext) &&
+        containsClaims(node, expected),
+    ),
+  )
   for (const node of generated) {
     if (!jsonObject(node) || typeof node.url !== 'string' || !Object.hasOwn(node, 'inLanguage')) continue
     const article = node['@type'] === 'BlogPosting'
@@ -1624,8 +1637,15 @@ function graphLanguages(graph: unknown, base: string, documentUrl = base, extras
       !owners.has(id) &&
       (node['@context'] === undefined || node['@context'] === schemaContext) &&
       (article
-        ? jsonObject(node.mainEntityOfPage) && node.mainEntityOfPage['@id'] === node.url + '#webpage'
-        : connected && jsonObject(node.isPartOf) && node.isPartOf['@id'] === website)
+        ? jsonObject(node.mainEntityOfPage) &&
+          node.mainEntityOfPage['@id'] === node.url + '#webpage' &&
+          jsonObject(node.publisher) &&
+          node.publisher['@id'] === site.organization
+        : connected &&
+          jsonObject(node.isPartOf) &&
+          node.isPartOf['@id'] === site.website &&
+          typeof node.name === 'string' &&
+          typeof node.description === 'string')
     owners.set(id, valid && typeof node.inLanguage === 'string' ? node.inLanguage : undefined)
   }
 
@@ -1660,13 +1680,23 @@ function graphLanguages(graph: unknown, base: string, documentUrl = base, extras
   return { owners, claims }
 }
 
-function pageLanguages(head: ReturnType<typeof translationHead>, tokens: Iterable<HtmlToken>, documentUrl: string) {
+function pageLanguages(
+  head: ReturnType<typeof translationHead>,
+  tokens: Iterable<HtmlToken>,
+  documentUrl: string,
+  site: SiteSchema,
+) {
   const { lang, og, graphIndex } = head.language ?? {}
   let generated: Record<string, unknown> | null | undefined
   const extras: unknown[] = []
   let base: string | undefined
   for (const token of documentTokens(tokens)) {
-    if (base === undefined && token.name === 'base' && token.kind === 'open') {
+    if (
+      base === undefined &&
+      token.name === 'base' &&
+      token.kind === 'open' &&
+      !('foreign' in token && token.foreign)
+    ) {
       const href = attrOf(token, 'href')
       if (href !== undefined) {
         const url = URL.parse(href, documentUrl)
@@ -1689,13 +1719,14 @@ function pageLanguages(head: ReturnType<typeof translationHead>, tokens: Iterabl
       if (owned) generated = null
     }
   }
-  const { owners } = graphLanguages(generated, base ?? documentUrl, documentUrl, extras)
+  const { owners } = graphLanguages(generated, base ?? documentUrl, site, extras)
   // Do not mistake authored additions to a page for another copy of the renderer block.
   if (extras.some((extra) => Bun.deepEquals(extra, generated))) owners.clear()
   return { lang, og, graph: owners }
 }
 
-function readDiscoveryHead(page: Page, localized = false) {
+function readDiscoveryHead(page: Page, expectedSite?: SiteSchema) {
+  const localized = !!expectedSite
   const { head } = page
   const active =
     localized && (page.tags.has('template') || page.tags.has('noscript'))
@@ -1733,7 +1764,9 @@ function readDiscoveryHead(page: Page, localized = false) {
   const [title] = openTags(head, 'title')
   return {
     links,
-    language: localized ? pageLanguages(translations, page.tokens, links.get('canonical:')?.[0] ?? '') : undefined,
+    language: expectedSite
+      ? pageLanguages(translations, page.tokens, links.get('canonical:')?.[0] ?? '', expectedSite)
+      : undefined,
     alternates: translations.alternates,
     unlisted,
     markedSlug: (root && attrOf(root, 'data-snz-route')) ?? '',
@@ -1780,9 +1813,11 @@ async function checkDiscoveryArtifacts(
       fail(error.toPretty())
     }
   }
+  const expectedSite = languages && siteSchema(site)
   const siteGraph =
-    languages &&
-    graphLanguages(discoveryJson(distDir, 'site.jsonld', fail), absoluteUrl(site.url, '/site.jsonld')).owners
+    expectedSite &&
+    graphLanguages(discoveryJson(distDir, 'site.jsonld', fail), absoluteUrl(site.url, '/site.jsonld'), expectedSite)
+      .owners
   const sitemapEntries = readSitemap(sitemap, !!languages)
   if (!sitemapEntries) fail('dist/sitemap.xml hreflang validation failed: invalid sitemap XML or link structure')
   const sameText = (value: string) => value.replace(/\s+/g, ' ').trim()
@@ -1823,7 +1858,7 @@ async function checkDiscoveryArtifacts(
           id +
           ' requires inLanguage ' +
           language.locale +
-          (suffix === '#webpage' ? ' and an isPartOf reference to the WebSite node' : '')
+          (suffix === '#webpage' ? ' and a WebSite linked to the configured Organization' : '')
         if (discovery.language?.graph.get(id) !== language.locale) problem('HTML JSON-LD ' + requirement)
         if (!unlisted && slug !== '404' && siteGraph?.get(id) !== language.locale) problem('site.jsonld ' + requirement)
       }
@@ -1846,10 +1881,11 @@ async function checkDiscoveryArtifacts(
     const metadataJson = discoveryJson(distDir, metadataFile, fail)
     const metadata = metadataJson && discoveryRoute(metadataJson, metadataFile, fail)
     if (metadataJson && metadataJson.schemaVersion !== 2) problem(`${metadataFile}: unsupported schemaVersion`)
-    if (language) {
+    if (language && expectedSite) {
       const { owners, claims } = graphLanguages(
         { '@context': schemaContext, '@graph': metadataJson?.extraJsonLd },
         absoluteUrl(site.url, expectedRepresentations.metadata),
+        expectedSite,
       )
       const pageId = canonical + '#webpage'
       if (claims.has(pageId) && claims.get(pageId) !== language.locale)

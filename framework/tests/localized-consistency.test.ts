@@ -65,6 +65,11 @@ for (const [file, pattern, replacement] of [
   ['site.jsonld', '"@context": "https://schema.org"', '"@context":"https://other.test"'],
   ['site.jsonld', '"@type": "WebSite"', '"@type": "Book"'],
   ['site.jsonld', '"isPartOf":', '"missing":'],
+  ['site.jsonld', '"@type": "Organization"', '"@type": "Book"'],
+  ['site.jsonld', '"publisher":', '"missing":'],
+  [metadata, '"publisher":', '"missing":'],
+  [page, '"name":"Cafe","url":"https://cafe.test","publisher"', '"name":"Other","url":"https://cafe.test","publisher"'],
+  [page, '"@id":"https://cafe.test/#organization"', '"@id":"https://other.test/#organization"'],
   [page, '"@id":"https://cafe.test/#website"', '"@id":"https://other.test/#website"'],
   [page, '"url":"https://cafe.test","publisher"', '"url":"https://other.test","publisher"'],
   ['site.jsonld', '"@type": "WebPage"', '"@context":{"inLanguage":null},"@type": "WebPage"'],
@@ -354,7 +359,18 @@ for (const file of ['index.html', '404/index.html', '404.html']) {
     const canonical = site.url + (file === 'index.html' ? '/' : '/404/')
     const graph = {
       '@context': 'https://schema.org',
-      '@graph': [{ '@type': 'WebPage', '@id': canonical + '#webpage', url: canonical, inLanguage: 'en' }],
+      '@graph': [
+        { '@type': 'WebSite', '@id': site.url + '/#website', url: site.url, name: site.name },
+        {
+          '@type': 'WebPage',
+          '@id': canonical + '#webpage',
+          url: canonical,
+          name: 'Cafe',
+          description: site.description,
+          inLanguage: 'en',
+          isPartOf: { '@id': site.url + '/#website' },
+        },
+      ],
     }
     const source = '<head><script type="application/ld+json">' + JSON.stringify(graph) + '</script></head><h1>Page</h1>'
     await withSite(
@@ -365,6 +381,9 @@ for (const file of ['index.html', '404/index.html', '404.html']) {
         const renderer = /<script type="application\/ld\+json" data-snz-head>[^]*?<\/script>/
         for (const changed of [
           original.replace(renderer, ''),
+          original.replace('type="application/ld+json"', 'type="text/plain"'),
+          original.replace('"@type":"Organization"', '"@type":"Book"'),
+          original.replace('"publisher":', '"missing":'),
           original.replace(renderer, '<template>$&</template>'),
           original.replace('"@type":"WebSite"', '"@type":"Book"'),
           original.replace('"isPartOf":', '"missing":'),
@@ -379,3 +398,47 @@ for (const file of ['index.html', '404/index.html', '404.html']) {
     )
   })
 }
+
+for (const [prefix, suffix, active] of [
+  ['<svg>', '</svg>', false],
+  ['<math>', '</math>', false],
+  ['<svg><foreignObject>', '</foreignObject></svg>', true],
+  ['<svg><desc>', '</desc></svg>', true],
+  ['<math><mtext>', '</mtext></math>', true],
+  ['<math><annotation-xml encoding="text/html">', '</annotation-xml></math>', true],
+  ['<math><annotation-xml encoding="text/plain">', '</annotation-xml></math>', false],
+  ['<svg><foreignObject><math>', '</math></foreignObject></svg>', false],
+] as const) {
+  test('only HTML bases resolve JSON-LD in ' + prefix, async () => {
+    await withSite({ ...files, ...posts }, async ({ dir, dist, write, build }) => {
+      await build()
+      const original = await dist('index.html')
+      const fragment =
+        prefix + '<base href="https://other.test/"></base>' + suffix + '<script ' + jsonType + '>' + claim + '</script>'
+      await write({ 'dist/index.html': original.replace('</body>', fragment + '</body>') })
+      await check(dir, active ? undefined : 'index.html')
+      await write({ 'src/pages/index.html': '<h1>Home</h1>' + fragment })
+      if (active) await build()
+      else await expect(build()).rejects.toThrow('#webpage')
+    })
+  })
+}
+
+test('configured organization fields survive authored facts and remain required', async () => {
+  const organization = { name: 'Cafe Ltd', legalName: 'Cafe Limited', contact: { email: 'info@cafe.test' } }
+  await withSite(
+    { ...files, ...posts, 'src/site.json': JSON.stringify({ ...site, organization, localization: [tea] }) },
+    async ({ dir, dist, write, build }) => {
+      await build()
+      const original = await dist('index.html')
+      const extended = original.replace('"name":"Cafe Ltd"', '"name":"Cafe Ltd","additionalType":"Cafe"')
+      expect(extended).not.toBe(original)
+      await write({ 'dist/index.html': extended })
+      await check(dir)
+      for (const field of ['Cafe Ltd', 'Cafe Limited', 'info@cafe.test']) {
+        await write({ 'dist/index.html': extended.replace(field, 'wrong') })
+        await check(dir, 'index.html')
+      }
+    },
+  )
+})
