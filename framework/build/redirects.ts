@@ -144,14 +144,22 @@ export function matchRedirect(rules: readonly Redirect[], pathname: string, sear
   return { status: rule.status, location: rule.destination + search }
 }
 
-export async function loadRedirects(root: string, routes: Routes) {
-  const raw = await readFile(join(root, 'vercel.json'), 'utf8').catch(() => {
+/** Tags need the source slugs before composition. Publication still checks both ends against the full inventory. */
+export function redirectSourceSlugs(raw: string) {
+  return decode(raw, false).map(({ source }) => source.slice(1, -1))
+}
+
+export async function readRedirectConfig(root: string) {
+  return readFile(join(root, 'vercel.json'), 'utf8').catch(() => {
     throw new BuildError('Cannot read redirect configuration', {
       file: 'vercel.json',
       hint: 'Provide the project redirect array or remove redirects from src/site.json.',
     })
   })
-  return parseRedirects(raw, routes)
+}
+
+export async function loadRedirects(root: string, routes: Routes) {
+  return parseRedirects(await readRedirectConfig(root), routes)
 }
 
 // A legacy project may have a route directory named redirects.json.

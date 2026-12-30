@@ -98,7 +98,7 @@ import {
 } from './build-context'
 import { IO_CONCURRENCY, mapConcurrent } from './concurrency'
 import { escapeHtml } from './html'
-import { loadRedirects } from './redirects'
+import { parseRedirects, readRedirectConfig, redirectSourceSlugs } from './redirects'
 import { loadSiteConfig, localization } from './site-config'
 import { documentTokens, htmlTokens, markLines, scriptSource, setAttr, type HtmlToken } from './tags'
 
@@ -1030,6 +1030,8 @@ async function buildInto(
   })
   scriptBlocks.push(...routeScripts.flat())
 
+  const redirectConfig = languages && site.redirects ? await readRedirectConfig(context.rootDir) : undefined
+  const redirectSlugs = redirectConfig === undefined ? undefined : redirectSourceSlugs(redirectConfig)
   const feedBodies = new Map<string, PostBody>()
   const afterLoad = context.beforeLoad?.()
   const contentRoutes = await compileContentFrom({
@@ -1038,6 +1040,7 @@ async function buildInto(
     srcDir: context.srcDir,
     siteUrl: site.url,
     localized: !!languages,
+    redirectSlugs,
     markLinks: true,
     dependencies,
   }).finally(afterLoad)
@@ -1162,7 +1165,7 @@ async function buildInto(
       slug,
       unlisted: unlisted || contentByslug.get(slug)?.draft,
     }))
-    const rules = await loadRedirects(context.rootDir, routes)
+    const rules = parseRedirects(redirectConfig ?? (await readRedirectConfig(context.rootDir)), routes)
     await writeFile(join(context.distDir, 'redirects.json'), JSON.stringify(rules))
   }
   const excluded = new Set<string>()

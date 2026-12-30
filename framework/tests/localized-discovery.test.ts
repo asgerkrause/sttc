@@ -187,11 +187,95 @@ const tagged = {
 }
 const drink = '<a href="/tags/drinks/">Drinks</a>'
 
+const privatePost = {
+  ...legacy,
+  'src/shell.html': files['src/shell.html'],
+  'src/components/Section.html': files['src/components/Section.html'],
+  'src/templates/post.html':
+    '<head>{#if unlisted}<SEO unlisted="&#116;rue" />{/if}</head><h1>{{title}}</h1><p>{{tagsHtml}}</p>{{body}}',
+  'content/posts/private.md': files['content/posts/private.md'].replace('unlisted:', 'tags: [Drinks]\nunlisted:'),
+}
+
+test('a tag can link to the posts index only when a public post generates it', async () => {
+  await withSite(
+    {
+      ...privatePost,
+      'content/posts/coffee.md': posts['content/posts/coffee.md'],
+      'content/collections.json': JSON.stringify([{ name: 'posts', route: 'tags/drinks/{slug}' }]),
+    },
+    async ({ dir, dist, write }) => {
+      for (const config of [legacy, settings()]) {
+        await write(config)
+        await checked(dir)
+        expect(await dist('tags/drinks/private/index.html')).toContain(drink)
+        const index = await dist('tags/drinks/index.html')
+        expect(index).toContain('/tags/drinks/coffee/')
+        expect(index).not.toContain('/tags/drinks/private/')
+      }
+      await rm(join(dir, 'content/posts/coffee.md'))
+      await checked(dir)
+      expect(await dist('tags/drinks/private/index.html')).toContain('<p>Drinks</p>')
+      await expect(dist('tags/drinks/index.html')).rejects.toMatchObject({ code: 'ENOENT' })
+    },
+  )
+})
+
+test('a tag can link through a configured redirect only to a public destination', async () => {
+  const config = { ...site, redirects: 'vercel.json' }
+  const redirects = (destination: string) => ({
+    'vercel.json': JSON.stringify({
+      trailingSlash: true,
+      redirects: [{ source: '/tags/drinks/', destination, permanent: true }],
+    }),
+  })
+  await withSite({ ...privatePost, ...redirects('/') }, async ({ dir, dist, write, build }) => {
+    const context = createBuildContext({ rootDir: dir })
+    for (const options of [config, { ...config, localization: [] }]) {
+      await write({ 'src/site.json': JSON.stringify(options) })
+      await checked(dir)
+      expect(await dist('insights/private/index.html')).toContain(drink)
+      expect(await dist('redirects.json')).toBe('[{"source":"/tags/drinks/","destination":"/","status":308}]')
+      expect((await runChecks({ context })).errors).toEqual([])
+    }
+    for (const target of ['/missing/', '/insights/private/']) {
+      await write(redirects(target))
+      expect((await runChecks({ context })).errors.join()).toContain('Missing or nonpublic destination')
+      await expect(build()).rejects.toThrow('Missing or nonpublic destination')
+    }
+    await write({ ...settings(), ...redirects('/') })
+    await checked(dir)
+    expect(await dist('insights/private/index.html')).toContain('<p>Drinks</p>')
+  })
+})
+
+for (const value of ['false', '&#102;alse']) {
+  test('legacy tag text survives an overridden unlisted flag ending in ' + value, async () => {
+    await withSite(
+      {
+        ...privatePost,
+        'src/templates/post.html': privatePost['src/templates/post.html'].replace(
+          'unlisted="&#116;rue"',
+          'unlisted unlisted="' + value + '"',
+        ),
+      },
+      async ({ dir, dist, write }) => {
+        for (const localized of [false, true]) {
+          if (localized) await write(settings())
+          await checked(dir)
+          expect(await dist('insights/private/index.html')).toContain(localized ? drink : '<p>Drinks</p>')
+          expect(await dist('tags/drinks/index.html')).toContain('/insights/private/')
+          expect(await dist('feed.json')).toContain('/insights/private/')
+        }
+      },
+    )
+  })
+}
+
 function sharedTag(directive: string) {
   return {
     ...tagged,
     'src/templates/post.html': tagged['src/templates/post.html'].replace('<SEO unlisted />', directive),
-    'content/posts/private.md': files['content/posts/private.md'].replace('unlisted:', 'tags: [Drinks]\nunlisted:'),
+    'content/posts/private.md': privatePost['content/posts/private.md'],
   }
 }
 

@@ -9,7 +9,7 @@ import { BuildError, lineOf } from './errors'
 import { isUnlisted, renderPostTemplate, type PostBlock, type PostBody } from './compose'
 import type { DependencyCapture } from './dependencies'
 import { fmString, fmStringArray, normalizeSource, render as renderMarkdown, slugify } from './markdown'
-import { htmlTokens, isComponentOpen } from './tags'
+import { htmlTokens, isComponentOpen, readAttr } from './tags'
 import { dropLines } from './marks'
 import { exists, root } from './paths'
 import { discoverSourceRoutes } from './source-files'
@@ -480,6 +480,11 @@ function routeSlugFor(pattern: string, basename: string) {
   return pattern.replace('{slug}', basename).replace(/^\/+|\/+$/g, '')
 }
 
+/** The literal prefix before {slug}: blog/{slug}/entry indexes at /blog/. */
+export function postsIndexSlug(route = POSTS_COLLECTION.route) {
+  return route.split('{slug}')[0].replace(/^\/+|\/+$/g, '')
+}
+
 /** Title and description print as text, so a list or an object there is as good as missing. */
 function hasValue(data: Record<string, unknown>, field: string) {
   const value = data[field]
@@ -498,6 +503,15 @@ export function isPublicPost(
 
 function tagPage(tag: string) {
   return `tags/${slugify(tag)}`
+}
+
+/** Legacy tagsHtml used the first raw flag on uppercase SEO, even when composition decoded a different value. */
+function legacyUnlisted(body: string) {
+  for (const token of htmlTokens(body)) {
+    if (token.kind === 'close' && token.name.toLowerCase() === 'head') return false
+    if (token.name === 'SEO') return ['', '1', 'true'].includes(readAttr(token.attrs, 'unlisted') ?? 'false')
+  }
+  return false
 }
 
 type ContentInput = {
@@ -673,6 +687,7 @@ export async function compileContentFrom(
     /** Site origin, so absolute URLs to the site's own images count as site images. */
     siteUrl?: string
     localized?: boolean
+    redirectSlugs?: string[]
     dependencies?: DependencyCapture
     /** Published component posts and their rendered ranges for JSON Feed. */
     feedBodies?: Map<string, PostBody>
@@ -698,7 +713,8 @@ export async function compileContentFrom(
     options.dependencies?.reference,
   )
   const inputs: ContentInput[] = []
-  for (const collection of await loadContentCollections(projectRoot)) {
+  const collections = await loadContentCollections(projectRoot)
+  for (const collection of collections) {
     const dir = join(projectRoot, collection.path)
     if (!(await exists(dir))) continue
     const files = await contentFiles(dir, collection.loader)
@@ -731,12 +747,19 @@ export async function compileContentFrom(
     out.push(file)
   }
 
-  // The build adds a page for each tag of a public post. A tag without a page stays text.
+  // Keep the legacy link decision separate from actual publication and author checks.
+  const posts = out.filter(({ route }) =>
+    options.localized
+      ? isPublicPost(route, options)
+      : route.collection === 'posts' && !route.draft && !legacyUnlisted(route.body),
+  )
   const pages = new Set([
     ...(await discoverSourceRoutes({ srcDir: sourceRoot })).map((route) => route.slug),
     ...out.map(({ route }) => route.slug),
-    ...out.filter(({ route }) => isPublicPost(route, options)).flatMap(({ route }) => route.tags.map(tagPage)),
+    ...posts.flatMap(({ route }) => route.tags.map(tagPage)),
+    ...(options.redirectSlugs ?? []),
   ])
+  if (options.localized && posts.length) pages.add(postsIndexSlug(collections.find((c) => c.name === 'posts')?.route))
   return out.map(({ route, compose }) =>
     route.tags.every((tag) => pages.has(tagPage(tag))) ? route : { ...route, body: compose(pages) },
   )
