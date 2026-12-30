@@ -5,6 +5,7 @@ import { compare } from '../benchmarks/incremental/site'
 import { auditPublication } from '../build/discovery-audit'
 import { serializeJsonFeed } from '../build/feeds'
 import { buildForDiscovery } from '../build/index'
+import { isJsonObject, type Json } from '../build/json'
 import { withSite } from './site'
 
 const site = { name: 'Cafe', url: 'https://cafe.test', description: 'Our menu.', locale: 'en-US' }
@@ -48,8 +49,9 @@ async function checked(rootDir: string) {
 test('both graphs and route inventories distinguish site, page, generated article and authored languages', async () => {
   await withSite({ ...files, ...posts }, async ({ dir, dist }) => {
     await checked(dir)
-    const manifest: unknown = JSON.parse(await dist('site.manifest.json'))
-    const graph: unknown = JSON.parse(await dist('site.jsonld'))
+    const manifest: Json = JSON.parse(await dist('site.manifest.json'))
+    const graph: Json = JSON.parse(await dist('site.jsonld'))
+    if (!isJsonObject(manifest) || !Array.isArray(manifest.routes)) throw new Error('Missing route inventory')
     expect(manifest).toMatchObject({ site: { locale: 'en-US' } })
     for (const output of [manifest, graph]) expect(JSON.stringify(output)).not.toMatch(/\/(private|draft|404)\//)
     const routes = [
@@ -62,19 +64,21 @@ test('both graphs and route inventories distinguish site, page, generated articl
     for (const [slug, path, locale] of routes) {
       const canonical = site.url + path
       const record = { slug, canonical, locale }
-      expect(manifest).toMatchObject({ routes: expect.arrayContaining([expect.objectContaining(record)]) })
+      expect(manifest.routes).toContainEqual(expect.objectContaining(record))
       const route: unknown = JSON.parse(await dist('routes/' + slug + '.json'))
       expect(route).toMatchObject(record)
       const html = await dist(slug === 'index' ? 'index.html' : slug + '/index.html')
       const json = html.match(/<script type="application\/ld\+json"[^>]*>(.*?)<\/script>/)?.[1]
       if (!json) throw new Error('Missing graph for ' + slug)
-      const page: unknown = JSON.parse(json)
+      const page: Json = JSON.parse(json)
       for (const output of [graph, page]) {
-        const nodes = [expect.objectContaining({ '@id': canonical + '#webpage', inLanguage: locale })]
+        if (!isJsonObject(output) || !Array.isArray(output['@graph'])) throw new Error('Missing graph nodes')
+        const nodes = output['@graph']
+        expect(nodes).toContainEqual(expect.objectContaining({ '@id': canonical + '#webpage', inLanguage: locale }))
         if (slug.endsWith('/entry'))
-          nodes.push(expect.objectContaining({ '@id': canonical + '#article', inLanguage: locale }))
-        if (slug === 'index') nodes.push(expect.objectContaining({ '@type': 'Book', inLanguage: 'ja' }))
-        expect(output).toMatchObject({ '@graph': expect.arrayContaining(nodes) })
+          expect(nodes).toContainEqual(expect.objectContaining({ '@id': canonical + '#article', inLanguage: locale }))
+        if (slug === 'index')
+          expect(nodes).toContainEqual(expect.objectContaining({ '@type': 'Book', inLanguage: 'ja' }))
       }
     }
     const markdown = await dist('journal/tea/entry/index.md')
