@@ -498,3 +498,78 @@ test('unlisted generated owners retain responsive image markup without a build c
     },
   )
 })
+
+for (const optIn of [false, true]) {
+  const settings = optIn ? articles['src/site.json'] : JSON.stringify({ ...site, image: '/assets/og.webp' })
+  test(`unlisted index normalizes same-site covers with redirects ${optIn}`, async () => {
+    const image = await launchImage()
+    await withSite(
+      {
+        ...articles,
+        'src/site.json': settings,
+        'src/shell.html':
+          '<!doctype html><html><head><title>Shell</title><script type="application/ld+json">{}</script><meta name="theme-color" content="red"></head><body><main></main></body></html>',
+        'src/images/og.png': image,
+        'src/images/guide.png': image,
+        'content/posts/story.md': post
+          .replace('Fun, Deep Work', 'Fun')
+          .replace('tags:', 'cover: ' + site.url + '/src/images/guide.png\ntags:'),
+        'src/templates/tags.html':
+          '<head><SEO title="Fun" unlisted /><meta name="keywords" content="Public"></head><h1>Fun</h1>{#each posts as post}<img src="{{post.cover}}" alt="Photo">{/each}',
+        'vercel.json': config({ ...english, destination: '/' }),
+      },
+      async ({ dir, build, dist, write }) => {
+        const context = createBuildContext({ rootDir: dir })
+        await build(['--launch'])
+        const html = await dist('tags/fun/index.html')
+        expect(html).toContain('/assets/images/guide.webp')
+        for (const launch of [false, true]) expect((await runChecks({ context, launch })).errors).toEqual([])
+        for (const changed of [
+          html.replace('content="Public"', 'content="Private"'),
+          html.replace('<meta name="theme-color"', '<!-- Private --><meta name="theme-color"'),
+        ]) {
+          await write({ 'dist/tags/fun/index.html': changed })
+          expect((await runChecks({ context, launch: true })).errors.join()).toContain(
+            'draft content emitted to dist/tags/fun/',
+          )
+        }
+      },
+    )
+  })
+
+  test(`stale draft head alone fails launch with redirects ${optIn}`, async () => {
+    await withSite(
+      {
+        ...articles,
+        'src/site.json': settings,
+        'src/images/og.png': await launchImage(),
+        'content/collections.json': JSON.stringify([{ ...topics, path: 'content/disputed', template: 'topic.html' }]),
+        'content/disputed/fun.md': '---\ntitle: Fun\ndraft: true\n---\n',
+        'content/posts/story.md': post.replace('Fun, Deep Work', ''),
+        'src/templates/topic.html':
+          '<head><SEO title="{{title}}" unlisted /><meta name="keywords" content="Private"></head><h1>{{title}}</h1>{{body}}',
+        'src/templates/tags.html': '<head><SEO title="Fun" unlisted /></head><h1>Fun</h1>',
+        'vercel.json': config({ ...english, destination: '/' }),
+      },
+      async ({ dir, build, dist, write }) => {
+        const context = createBuildContext({ rootDir: dir })
+        const child = Bun.spawn([process.execPath, join(repo, 'framework/cli/sttc.ts'), 'build'], {
+          cwd: dir,
+          env: { ...Bun.env, SNZ_DEV: '1' },
+          stdout: 'ignore',
+        })
+        expect(await child.exited).toBe(0)
+        const stale = await dist('tags/fun/index.html')
+        expect(stale).toContain('content="Private"')
+        await write({ 'content/posts/story.md': post.replace('Fun, Deep Work', 'Fun') })
+        const errors = (await runChecks({ context, launch: true })).errors
+        await build(['--launch'])
+        const clean = await dist('tags/fun/index.html')
+        expect(clean).not.toContain('content="Private"')
+        expect(clean.split('<main>')[1]).toEqual(stale.split('<main>')[1])
+        expect(errors.join()).toContain('draft content emitted to dist/tags/fun/')
+        expect((await runChecks({ context, launch: true })).errors).toEqual([])
+      },
+    )
+  })
+}

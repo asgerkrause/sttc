@@ -9,7 +9,9 @@ import { packageRoot, root } from './paths'
 import { discoverSourceRoutes } from './source-files'
 import { BuildError, lineOf, diagnostic, printJsonResult, type BuildErrorFrame } from './errors'
 import { prepareComponents } from './components'
-import { createComposer, staticNavigation } from './compose'
+import { RouteGraph } from './route-graph'
+import { routeSchemaExtras } from './discovery'
+import { createComposer, staticNavigation, type ComposeInstance } from './compose'
 import { indexGroups, renderIndexOverride } from './generated-routes'
 import {
   contentIdentities,
@@ -32,7 +34,7 @@ import { findDistFile, requestPath } from './dist-file'
 import { loadRedirects, publishedTable, readPublishedRedirects } from './redirects'
 import { loadSiteConfig } from './site-config'
 import { IO_CONCURRENCY, mapConcurrent } from './concurrency'
-import { extractInlineScripts, HEAD_WRAPPER_RE } from './extract-js'
+import { extractInlineScripts } from './extract-js'
 import { decodeEntities } from './html'
 import { absoluteUrl, authorsFor, type SiteConfig } from './seo'
 import {
@@ -71,7 +73,7 @@ export async function runChecks(opts: CheckOptions = {}): Promise<CheckReport> {
   const warn = (m: string) => warnings.push(m)
 
   const site = await checkSiteJson(context.srcDir, fail)
-  const compiled = await checkSourceContracts(context, fail, warn, !!opts.validatedBuildInputs)
+  const compiled = await checkSourceContracts(context, fail, warn, !!opts.validatedBuildInputs, site?.url)
   const drafts =
     site?.redirects || opts.launch
       ? await draftOnly(
@@ -581,6 +583,7 @@ async function checkSourceContracts(
   fail: (m: string) => void,
   warn: (m: string) => void,
   validatedBuildInputs: boolean,
+  siteUrl?: string,
 ) {
   await checkVercelConfig(context.rootDir, warn)
 
@@ -610,10 +613,12 @@ async function checkSourceContracts(
       routeSlugs.set(route.slug, route.sourceRel)
     }
 
-    contentRoutes = await compileContentFrom({ rootDir: context.rootDir, srcDir: context.srcDir }).catch((err) => {
-      fail(err instanceof Error ? err.message : String(err))
-      return []
-    })
+    contentRoutes = await compileContentFrom({ rootDir: context.rootDir, srcDir: context.srcDir, siteUrl }).catch(
+      (err) => {
+        fail(err instanceof Error ? err.message : String(err))
+        return []
+      },
+    )
     for (const route of contentRoutes) {
       const existing = routeSlugs.get(route.slug)
       if (existing) fail(`${route.source}: content route collides with ${existing} at /${route.slug}/`)
@@ -1132,16 +1137,21 @@ function privateAttrUrl({ file, html, tokens }: Page) {
 
 type ContentIdentities = Awaited<ReturnType<typeof contentIdentities>>
 
+// SEO begins the route block. Include the shell suffix so even unmarked
+// draft markup after the last SEO tag invalidates an otherwise exact match.
+function routeHeadTail(html: string) {
+  let start: number | undefined
+  for (const token of documentTokens(htmlTokens(html))) {
+    if (token.kind === 'close' && token.name.toLowerCase() === 'head')
+      return start === undefined ? undefined : html.slice(start, token.index)
+    if (start === undefined && readAttr(token.attrs, 'data-snz-head') !== undefined) start = token.index
+  }
+}
+
 // Unlisted indexes have no discovery JSON. Recompose only disputed overrides
 // from the already loaded posts: an old dev draft can also carry noindex.
-async function matchesUnlistedIndex(
-  context: BuildContext,
-  page: Page,
-  source: string,
-  actual: ReturnType<typeof readDiscoveryHead>,
-) {
-  const { file, html } = page
-  const slug = actual.markedSlug
+async function matchesUnlistedIndex(context: BuildContext, page: Page, source: string, slug: string) {
+  const { html } = page
   for (const path of [routeJsonPathFromSlug(slug), routeMarkdownPathFromSlug(slug), publicMarkdownPathFromSlug(slug)])
     if (await isFile(join(context.distDir, path))) return false
   const [open, close, ...rest] = [...documentTokens(page.tokens)].filter((token) => token.name.toLowerCase() === 'main')
@@ -1154,15 +1164,38 @@ async function matchesUnlistedIndex(
     if (name) names.add(name)
   }
   const images = await publishedImageMeta(context.rootDir, context.distDir, names)
-  const composer = createComposer(templates, schemas, () => images, undefined, new Set(scripts.keys()), data, {
-    siteFile: context.siteFile,
-  })
-  const expected = await composer.prepareRoute(source, { slug, fileHint: 'generated:' + slug })
-  if (!expected.unlisted) return false
-  const head = readDiscoveryHead(readPage(file, expected.html, true))
-  if (actual.title !== head.title || actual.description !== head.description) return false
+  const instances: ComposeInstance[] = []
+  const composer = createComposer(
+    templates,
+    schemas,
+    () => images,
+    (instance) => instances.push(instance),
+    new Set(scripts.keys()),
+    data,
+    { siteFile: context.siteFile },
+  )
+  const graph = new RouteGraph({ composer, instancesFor: () => instances })
+  await graph.compose({ slug, kind: 'generated', source: 'generated:' + slug }, source, { schemas: ['CollectionPage'] })
+  const [record] = graph.records()
+  if (!record?.unlisted) return false
   const site = await loadSiteConfig(context.siteFile)
-  const body = expected.html.replace(HEAD_WRAPPER_RE, '').trim()
+  const { extraJsonLd } = routeSchemaExtras(record, schemas, undefined, site)
+  // Breadcrumbs use the public ancestor titles from this stage.
+  const manifest = discoveryJson(context.distDir, 'site.manifest.json', () => {})
+  if (!Array.isArray(manifest?.routes)) return false
+  const titles = Object.fromEntries(
+    manifest.routes.flatMap((route: unknown) =>
+      jsonObject(route) && typeof route.slug === 'string' && typeof route.title === 'string'
+        ? [[route.slug, route.title]]
+        : [],
+    ),
+  )
+  const { renderRoute, publishedShellHead } = await import('./index')
+  const shellHead = await publishedShellHead(context, composer, site.runtime === 'none')
+  if (!shellHead) return false
+  const { top, body } = renderRoute(shellHead, record, site, extraJsonLd, titles)
+  const expected = routeHeadTail(top)
+  if (!expected || routeHeadTail(html) !== expected) return false
   const rendered = site.runtime === 'none' ? staticNavigation(body, new URL(publicPathFromSlug(slug), site.url)) : body
   return html.slice(open.end, close.index).trim() === rendered
 }
@@ -1195,7 +1228,7 @@ async function generatedOwners(
     if (!group && slug !== indexSlug) continue
     try {
       const source = await renderIndexOverride(context.srcDir, slug, group?.posts ?? posts, group?.label)
-      if (source && (await matchesUnlistedIndex(context, page, source, actual))) {
+      if (source && (await matchesUnlistedIndex(context, page, source, slug))) {
         owners.add(slug)
         continue
       }

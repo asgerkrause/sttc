@@ -9,9 +9,10 @@ import {
   unlinkSync,
   writeFileSync,
 } from 'fs'
-import { mkdir, readFile, rename, rm, writeFile } from 'fs/promises'
+import { mkdir, readdir, readFile, rename, rm, writeFile } from 'fs/promises'
 import { join } from 'path'
 import { createComposer, runtimeRequired, staticMarkup, staticNavigation } from './compose'
+import { fontPreloadsFromCss } from './fonts'
 import { DependencyCapture } from './dependencies'
 import { prepareComponents } from './components'
 import {
@@ -167,8 +168,39 @@ function markRouteHead(routeHead: string, slug: string, dependencies?: Dependenc
   return out + routeHead.slice(cursor)
 }
 
+const seoBlock = /<title>[\s\S]*?<script type="application\/ld\+json">[\s\S]*?<\/script>/
+
+function shellStyles(shell: string, styles: string | null, components: string | null, fonts: string[]) {
+  return injectFontPreloads(injectComponentStylesLink(injectGlobalStylesLink(shell, styles), components), fonts)
+}
+
+// Only a shell with an existing SEO block can have shared assets after the route head.
+export async function publishedShellHead(
+  context: BuildContext,
+  composer: ReturnType<typeof createComposer>,
+  noRuntime: boolean,
+) {
+  const shell = extractShellHeadScripts(await readFile(context.shellFile, 'utf8')).html
+  const end = shell.indexOf('</head>')
+  if (end < 0) return
+  const head = await composer.prepareShellSource(shell.slice(0, end) + '</head>')
+  if (!seoBlock.test(head)) return '</head>'
+  const cssDir = join(context.distDir, 'assets/css')
+  const css = await readdir(cssDir)
+  const styles = css.find((file) => /^styles\.[a-f0-9]+\.css$/.test(file)) ?? null
+  const components = css.find((file) => /^components\.[a-f0-9]+\.css$/.test(file)) ?? null
+  const fonts = styles ? fontPreloadsFromCss(await readFile(join(cssDir, styles), 'utf8')) : []
+  const styled = shellStyles(head, styles, components, fonts)
+  if (noRuntime) return staticMarkup(styled, 'src/shell.html', true)
+  const jsDir = join(context.distDir, 'assets/js')
+  const js = await readdir(jsDir)
+  const app = js.find((file) => /^app\.[a-f0-9]+\.js$/.test(file))
+  const router = js.find((file) => /^router\.[a-f0-9]+\.js$/.test(file))
+  if (!app || !router) return
+  return withHashedScripts(styled, app, router, Bun.file(join(jsDir, app)).size === 0)
+}
+
 function applyRouteHead(shellHtml: string, markedHead: string) {
-  const seoBlock = /<title>[\s\S]*?<script type="application\/ld\+json">[\s\S]*?<\/script>/
   if (seoBlock.test(shellHtml)) return shellHtml.replace(seoBlock, () => markedHead)
   return shellHtml.replace('</head>', () => `  ${markedHead.replace(/\n/g, '\n  ')}\n</head>`)
 }
@@ -282,6 +314,25 @@ function markStaticRoute(html: string, slug: string) {
   return html.replace(/<html(?=\s|>)/i, () => `<html data-snz-route="${escapeHtml(slug)}"`)
 }
 
+export function renderRoute(
+  shellBefore: string,
+  record: RouteRecord,
+  site: SiteConfig,
+  extras: JsonLdNode[],
+  titlesBySlug: Record<string, string>,
+  dependencies?: DependencyCapture,
+) {
+  const { head, body } = splitRouteHtml(record.renderedHtml ?? '')
+  const routeHead = enrichRouteHead(head, site, record, extras, titlesBySlug)
+  // Generated attributes escape angle brackets and JSON-LD escapes "<". Inspection still needs every token.
+  const markedHead =
+    record.renderedBody !== undefined && !dependencies
+      ? routeHead.replace(/<(?:title|meta|link|script)\b[^>]*>/g, (tag) => tag.slice(0, -1) + ' data-snz-head>')
+      : markRouteHead(routeHead, record.slug, dependencies)
+  const top = markStaticRoute(moveRouteCssLinksLast(applyRouteHead(shellBefore, markedHead)), record.slug)
+  return { top, body }
+}
+
 function writeStaticRoutes(
   distDir: string,
   shellHtml: string | ReturnType<typeof splitShell>,
@@ -299,14 +350,14 @@ function writeStaticRoutes(
 ) {
   const shell = typeof shellHtml === 'string' ? splitShell(shellHtml) : shellHtml
   for (const record of records) {
-    const { head, body } = splitRouteHtml(record.renderedHtml ?? '')
-    const routeHead = enrichRouteHead(head, site, record, extrasBySlug.get(record.slug) ?? [], titlesBySlug)
-    // Generated attributes escape angle brackets and JSON-LD escapes "<". Inspection still needs every token.
-    const markedHead =
-      record.renderedBody !== undefined && !dependencies
-        ? routeHead.replace(/<(?:title|meta|link|script)\b[^>]*>/g, (tag) => tag.slice(0, -1) + ' data-snz-head>')
-        : markRouteHead(routeHead, record.slug, dependencies)
-    const top = markStaticRoute(moveRouteCssLinksLast(applyRouteHead(shell.before, markedHead)), record.slug)
+    const { top, body } = renderRoute(
+      shell.before,
+      record,
+      site,
+      extrasBySlug.get(record.slug) ?? [],
+      titlesBySlug,
+      dependencies,
+    )
     let html = `${top}\n${body}\n  ${shell.after}`
     if (staticRoutes) {
       staticMarkup(html, staticRoutes.get(record.slug)?.source ?? record.slug)
@@ -1025,11 +1076,10 @@ async function buildInto(
   const usedComponents = new Set(componentUseCounts.keys())
   const usedCssBlocks = cssBlocks.filter(({ source }) => usedComponents.has(source.replace(/\.html$/i, '')))
   const componentsCssFile = await bundleComponentCss(usedCssBlocks, componentsCssDir, outputs?.write)
-  const composedShell = injectFontPreloads(
-    injectComponentStylesLink(
-      injectGlobalStylesLink(composedShellWithoutStyles, projectCss?.filename ?? null),
-      componentsCssFile,
-    ),
+  const composedShell = shellStyles(
+    composedShellWithoutStyles,
+    projectCss?.filename ?? null,
+    componentsCssFile,
     projectCss?.fontPreloads ?? [],
   )
   // Component lifecycle scripts register before route scripts, but only when the component
