@@ -10,6 +10,8 @@ const buildFiles =
   'Rebuilds dist/ and updates .snz/. Caches images in node_modules/.cache/sttc/ and stages output in dist.__next-* and dist.__prev-*.'
 const inspectionFiles = buildFiles + ' Runs trusted project loaders in a fresh checked production build.'
 const checkFiles = buildFiles + ' With --skip-build only reads existing output.'
+const verifyFiles =
+  'Runs trusted project loaders, checks launch, publishes dist/ locally, then audits discovery and feeds.'
 
 type Command = {
   name: string
@@ -18,7 +20,7 @@ type Command = {
   options?: string[]
   files: string
   example: string
-  json?: 'commands' | 'build' | 'check' | 'types' | 'audit' | 'migrate' | 'inspect' | 'impact'
+  json?: 'commands' | 'build' | 'check' | 'types' | 'audit' | 'verify' | 'migrate' | 'inspect' | 'impact'
 }
 
 // The scaffold and skill parsers own their arguments. Describe each runnable form separately.
@@ -110,11 +112,20 @@ const definitions: Command[] = [
   {
     name: 'audit',
     entry: 'build/audit.ts',
-    argument: '--performance',
+    argument: '--performance|--discovery',
     options: ['--json'],
-    files: buildFiles + ' Reads optional performance.json and its baseline.',
+    files: inspectionFiles + ' Only --performance reads optional performance.json and its baseline.',
     example: 'audit --performance --json',
     json: 'audit',
+  },
+  {
+    name: 'verify',
+    entry: 'cli/json-worker.ts',
+    argument: '--launch',
+    options: ['--json'],
+    files: buildFiles + ' ' + verifyFiles,
+    example: 'verify --launch --json',
+    json: 'verify',
   },
   {
     name: 'build',
@@ -150,7 +161,7 @@ const descriptions = definitions.map(({ name, argument, options = [], files, exa
   entry,
   files: options.includes('--force') ? files + ' --force permits replacement.' : files,
   syntax: ['sttc', name, argument, ...options.map((option) => `[${option}]`)].filter(Boolean).join(' '),
-  flags: [...(argument?.startsWith('--') ? [argument] : []), ...options.map((option) => option.split(' ')[0])],
+  flags: [...(argument?.startsWith('--') ? argument.split('|') : []), ...options.map((option) => option.split(' ')[0])],
   example: 'sttc ' + example,
   output: { default: 'text', json: json && { version: jsonVersion, command: json } },
 }))
@@ -194,7 +205,11 @@ export const guide = `Usage: sttc <command> [options]
   sttc inspect [/route/] [--json]  List route owners or inspect one route
   sttc impact <project/relative/file> [--json]  Show direct and possible consumers
     ${inspectionFiles}
+  Choose exactly one audit mode:
+  sttc audit --discovery [--json]  Compare published metadata, route text and feeds
   sttc audit --performance [--json]  Measure local route files and check performance.json
+  sttc verify --launch [--json]
+    ${verifyFiles}
   sttc build  [${buildFlags.join('] [')}]
   sttc check  [${checkFlags.join('] [')}]
   sttc check --fix [--dry-run]  Repair one component call and recheck. Preview preserves source and dist.
@@ -204,5 +219,5 @@ export const guide = `Usage: sttc <command> [options]
 
 Pass --force to new only to replace existing source files.
 Check rebuilds by default. --skip-build inspects existing output, which can be stale.
-For launch, run bun run typecheck and bun run check --json --launch.
+For launch, run bun run typecheck and sttc verify --launch --json.
 For a site walkthrough, see .agents/skills/snz-marketing/SKILL.md.`

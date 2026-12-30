@@ -1,6 +1,6 @@
 # JSON command output, version 1
 
-`sttc --help`, `sttc help check` and `bun run new --help` print the command guide and exit zero without building or writing. Help takes precedence over `--json` and `--force`. An unsupported option such as `--lauch` fails before a build starts. With `--json`, inspect, impact, migrate, audit, types, build, check and doctor report the argument error in the same version 1 format.
+`sttc --help`, `sttc help check` and `bun run new --help` print the command guide and exit zero without building or writing. Help takes precedence over `--json` and `--force`. An unsupported option such as `--lauch` fails before a build starts. With `--json`, inspect, impact, migrate, audit, verify, types, build, check and doctor report the argument error in the same version 1 format.
 
 ## Discover the installed CLI
 
@@ -124,6 +124,68 @@ empty `errors` and both project-relative paths in `outputs`. Each warning has a 
 `file`, `line` and a suggested correction in `hint`. A caught failure exits 1, retains earlier warnings
 and omits `outputs`. Files can be stale or partially updated after a write error.
 
+## Verify a production handoff
+
+Run these commands in the trusted project, with other writers stopped.
+
+```sh
+bun run typecheck
+bunx --no-install sttc verify --launch --json
+```
+
+`sttc verify --launch [--json]` requires one `--launch` and accepts only one optional `--json`.
+Invalid arguments fail before writes. Help wins. Without `--json`, read the findings as text.
+The worker clears `SNZ_DEV`, checks for unsafe paths and runs the same loaders and strict checks
+as a fresh production `check --launch`. It publishes the checked stage to local `dist/`, then
+runs the [discovery and feed comparison](./discovery-audit.md) on that output under the build lock.
+It updates build caches. It never deploys, repairs source, runs TypeScript or reads performance budgets.
+
+```json
+{"version":1,"command":"verify","outcome":"success","errors":[],"warnings":[],"published":true,"discovery":{"routes":3,"posts":0}}
+```
+
+Require both commands to exit zero and all verification stdout to parse as one newline-terminated
+v1 `verify` result. Require success, empty errors, a warnings array, `published: true` and both
+nonnegative integer counts. Routes include 404 and unlisted pages. Posts count only public posts.
+
+- A failed stage exits 1 with `published: false`, preserves previous output and omits `discovery`.
+- A failed comparison exits 1 with `published: true`. The new checked output remains in place.
+  Only a completed comparison includes counts. Discard incomplete reports and fix source before retrying.
+- A build lock cleanup error exits 1 and preserves earlier findings. Check `published` to see
+  whether the new output remains in `dist/`. A rollback omits the counts. Confirm no build
+  is running and inspect `.snz/build.lock` and its permissions before retrying.
+- Worker stdout and stderr stay private. Findings use project-relative paths and lines when known,
+  fixed categories and repair hints. Unknown diagnostics get general guidance. Inspect ordinary
+  `sttc check --launch` locally for full details after confirming paths are safe. Loaders run trusted
+  code and can change files. Review duplicate IDs, author and product paths, skipped draft checks,
+  blocking stylesheets and individual deployment settings.
+
+Run `bun run preview` and open changed routes directly in a browser. Check a nested route,
+keyboard navigation and the 404. Get owner approval for claims, public URLs and deployment settings.
+
+## Audit modes
+
+Choose exactly one mode, `--performance` or `--discovery`. Either accepts one optional `--json`.
+Missing, mixed, repeated or unknown options fail before building with `INVALID_ARGUMENT`.
+Help takes precedence.
+
+## Discovery audit
+
+Run `sttc audit --discovery --json` to [compare a fresh publication](./discovery-audit.md).
+Read all stdout as one newline-terminated v1 `audit` object. Require exit zero, success,
+empty errors and a `discovery` summary. Its `routes` count includes all built routes, including
+404 and unlisted routes. Its `posts` count includes only public posts.
+
+```json
+{"version":1,"command":"audit","outcome":"success","errors":[],"warnings":[],"discovery":{"routes":2,"posts":0}}
+```
+
+Findings exit 1 and retain the summary. Each has `code`, `name`, `severity: "error"`,
+public `route`, project-relative `file`, `message` and repair `hint`. Site and feed findings
+use `/`. A failed build or incomplete comparison exits 1 without a summary. Discard stale
+results. Both text and JSON modes suppress worker stdout and stderr and replace build
+warnings with a safe message for each warning.
+
 ## Performance audit
 
 `sttc audit --performance --json` runs a fresh checked build and returns one v1 `audit` result.
@@ -135,6 +197,10 @@ A limit violation exits 1 with diagnostics and measurements. See [performance bu
 After a refusal or interruption, [verify project paths](#recover-after-a-refusal-or-interruption) before any build or check.
 
 `sttc build --json` and `sttc check --json` write exactly one JSON object and a newline to stdout on successful completion or caught failure. Human output remains the default. No global console methods are replaced.
+
+In JSON mode, build, check and doctor run the existing command in a child process. The CLI ignores child stdout, including console logs and direct writes by collection loaders. It accepts one report over IPC and checks it against the child exit status. A missing report fails the command. This adds a Bun startup to JSON builds without project environment files. Text builds keep their existing startup behavior.
+
+Loaders still run trusted project code. They can write to stderr and change files. Ordinary reports preserve diagnostic values, including local paths and loader error messages in hints. Review reports before sharing them. Even with `--skip-build`, source validation can run loaders.
 
 ```json
 {"version":1,"command":"build","outcome":"success","errors":[],"warnings":[]}
@@ -150,6 +216,6 @@ Warnings do not change the exit status. Caught build/check failures exit 1. Imag
 
 `sttc doctor --json` forwards to check and returns the check envelope. The repository's `bun run doctor` wrapper first invokes TypeScript: its compiler output and failures are **not** covered by this protocol. Use `sttc check --json` for a machine-readable check result and run typechecking separately.
 
-Caught build failures retain existing rollback and diagnostic-page behavior: previous site artifacts survive; `dist/__build-error.html` may be added or updated. `--launch` rejects that page because it can contain local paths and the remaining files may predate the edit. A subsequent successful CLI build removes it. For handoff unset `SNZ_DEV` and run `bun run check --json --launch` on the source being delivered. A clean `--skip-build` result cannot prove freshness. This is not crash durability. SIGKILL, OOM, startup/import failures, and broken output pipes may produce no complete result. Stderr is not part of the JSON protocol.
+Caught build failures retain existing rollback and diagnostic-page behavior: previous site artifacts survive; `dist/__build-error.html` may be added or updated. `--launch` rejects that page because it can contain local paths and the remaining files may predate the edit. A subsequent successful CLI build removes it. For handoff use [launch verification](#verify-a-production-handoff) on the source being delivered. A clean `--skip-build` result cannot prove freshness. This is not crash durability. SIGKILL, OOM, startup/import failures, and broken output pipes may produce no complete result. Stderr is not part of the JSON protocol.
 
 Regression coverage lives in `framework/tests/cli-json.test.ts`, `build-api.test.ts`, and `build-atomic.test.ts`: cold images, warnings, profile, nested and skip-build checks, launch/link flags, malformed configuration, unexpected filesystem errors, consumer rejection cases, and caught rollback.

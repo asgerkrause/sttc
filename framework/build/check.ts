@@ -757,6 +757,19 @@ async function checkEmittedFiles(
   }
 }
 
+export function vercelDefaults(): [keyof VercelConfig, unknown, string][] {
+  return [
+    ['framework', null, 'null'],
+    ['installCommand', 'bun install', '"bun install"'],
+    ['buildCommand', 'bun run build', '"bun run build"'],
+    ['devCommand', 'bun run dev', '"bun run dev"'],
+    ['outputDirectory', 'dist', '"dist"'],
+    ['bunVersion', '1.x', '"1.x"'],
+    ['cleanUrls', true, 'true'],
+    ['trailingSlash', true, 'true'],
+  ]
+}
+
 export async function checkVercelConfig(projectRoot: string, warn: (m: string) => void) {
   const rel = 'vercel.json'
   const path = join(projectRoot, rel)
@@ -771,17 +784,7 @@ export async function checkVercelConfig(projectRoot: string, warn: (m: string) =
     return
   }
 
-  const expected: [keyof VercelConfig, unknown, string][] = [
-    ['framework', null, 'null'],
-    ['installCommand', 'bun install', '"bun install"'],
-    ['buildCommand', 'bun run build', '"bun run build"'],
-    ['devCommand', 'bun run dev', '"bun run dev"'],
-    ['outputDirectory', 'dist', '"dist"'],
-    ['bunVersion', '1.x', '"1.x"'],
-    ['cleanUrls', true, 'true'],
-    ['trailingSlash', true, 'true'],
-  ]
-  for (const [key, value, label] of expected) {
+  for (const [key, value, label] of vercelDefaults()) {
     if (config[key] !== value) warn(`${rel}: ${key} should be ${label} for sttc Bun static deploys`)
   }
 

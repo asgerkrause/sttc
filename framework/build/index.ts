@@ -77,7 +77,7 @@ import { diagnostic, printJsonResult, BuildError, UnsafeBuildPath, type BuildErr
 import { copyAssetsTo, copyTree } from './assets'
 import { autoGenerateIndexes } from './generated-routes'
 import { extractTemplateData } from './template-data'
-import { runChecks, failOnReport } from './check'
+import { runChecks, failOnReport, type CheckReport } from './check'
 import { routeSchemaExtras, writeDiscovery, type RouteRecord } from './discovery'
 import type { ComposeInstance, PostBody } from './compose'
 import { writeComponentsReadme } from './docs'
@@ -283,7 +283,7 @@ function markStaticRoute(html: string, slug: string) {
 
 function writeStaticRoutes(
   distDir: string,
-  shellHtml: string,
+  shellHtml: string | ReturnType<typeof splitShell>,
   records: RouteRecord[],
   extrasBySlug: Map<string, JsonLdNode[]>,
   site: SiteConfig,
@@ -296,7 +296,7 @@ function writeStaticRoutes(
   dependencies?: DependencyCapture,
   write: (path: string, contents: string) => void = writeFileSync,
 ) {
-  const shell = splitShell(shellHtml)
+  const shell = typeof shellHtml === 'string' ? splitShell(shellHtml) : shellHtml
   for (const record of records) {
     const { head, body } = splitRouteHtml(record.renderedHtml ?? '')
     const routeHead = enrichRouteHead(head, site, record, extrasBySlug.get(record.slug) ?? [], titlesBySlug)
@@ -545,8 +545,13 @@ async function publishStagedDist(context: BuildContext, stageDir: string) {
   }
 }
 
-async function restorePublishedDist(context: BuildContext, backupDir: string) {
-  await rm(context.distDir, { recursive: true, force: true }).catch(() => {})
+async function restorePublishedDist(context: BuildContext, backupDir: string, launch?: LaunchReport) {
+  try {
+    await rm(context.distDir, { recursive: true, force: true })
+    if (launch) launch.published = false
+  } catch {
+    // Still try to rename the backup over an empty directory.
+  }
   if (await exists(backupDir)) await rename(backupDir, context.distDir)
 }
 
@@ -587,6 +592,27 @@ export async function buildWithDependencies(options: BuildOptions = {}) {
   return { ...result, dependencies: capture.current.result(capture.siteUrl) }
 }
 
+type FeedSource = { site: SiteConfig; posts: ContentRoute[] }
+export type Publication = FeedSource & { dist: string; routes: string[] }
+export type LaunchReport = { checks?: CheckReport; published: boolean; lockCleanupFailed: boolean }
+
+/** Internal discovery only. Compare the checked publication before releasing the build lock. */
+export async function buildForDiscovery<T>(
+  options: BuildOptions,
+  compare: (publication: Publication) => T,
+  launch?: LaunchReport,
+) {
+  let result: { value: T } | undefined
+  await checkedBuild(options, undefined, undefined, undefined, undefined, {
+    launch,
+    published(publication) {
+      result = { value: compare(publication) }
+    },
+  })
+  if (!result) throw new Error('Missing discovery result')
+  return result.value
+}
+
 const superseded = Symbol('superseded dev build')
 
 type Edit = { source: string; snapshot: Snapshot }
@@ -596,6 +622,11 @@ async function checkedBuild(
   edit?: Edit,
   inspection?: { current: DependencyCapture; siteUrl: string },
   repair?: Repair,
+  discovery?: {
+    source?: FeedSource
+    published: (publication: Publication) => void
+    launch?: LaunchReport
+  },
 ): Promise<BuildResult> {
   const context = options.context ?? createBuildContext(options)
   const logger = options.logger ?? console
@@ -668,6 +699,7 @@ async function checkedBuild(
         undefined,
         capture ? remember : undefined,
         inspection,
+        discovery,
       )
 
       // A dev request can arrive during validation. Never serve a build that may still fail checks.
@@ -686,6 +718,7 @@ async function checkedBuild(
     report.errors = report.errors.map(publicPath)
     report.warnings = report.warnings.map(publicPath)
     result.timings.lock = lockMs
+    if (discovery?.launch) discovery.launch.checks = report
     await failOnReport(report, logger)
     result.timings.check = Math.round(performance.now() - t)
     t = performance.now()
@@ -704,9 +737,11 @@ async function checkedBuild(
       if (changed) publishText(context.distDir, stageDir, changed.files)
       else {
         backupDir = await publishStagedDist(context, stageDir)
+        if (discovery?.launch) discovery.launch.published = true
         stage = undefined // The stage has moved, even on first publication without a backup.
       }
     }
+    if (discovery?.source) discovery.published({ ...discovery.source, dist: context.distDir, routes: result.routes })
     if (snapshot && process.send) {
       try {
         if (changed) snapshot.output = changed.stamp(changed.files)
@@ -730,7 +765,10 @@ async function checkedBuild(
     if (backupDir) await rm(backupDir, { recursive: true, force: true }).catch(() => {})
     return result
   } catch (err) {
-    if (backupDir) await restorePublishedDist(context, backupDir)
+    if (backupDir) {
+      await restorePublishedDist(context, backupDir, discovery?.launch)
+      if (discovery?.launch) discovery.launch.published = false
+    }
     throw err
   } finally {
     try {
@@ -740,7 +778,15 @@ async function checkedBuild(
           if (current) throw error
         })
     } finally {
-      lock.release()
+      // Verification reports cleanup separately, preserving either the publication or the original failure.
+      if (!discovery?.launch) lock.release()
+      else {
+        try {
+          lock.release()
+        } catch {
+          discovery.launch.lockCleanupFailed = true
+        }
+      }
     }
   }
 }
@@ -753,6 +799,7 @@ async function buildInto(
   encodePlan?: Record<string, ImageEncodeOptions>,
   capture?: (snapshot: Snapshot) => void,
   inspection?: { current: DependencyCapture; siteUrl: string },
+  discovery?: { source?: FeedSource },
 ): Promise<BuildResult> {
   assertImageApi()
   const inputs = capture && styleInputs(context)
@@ -958,7 +1005,16 @@ async function buildInto(
     }
     linkSources.clear()
     if (inspection) inspection.current = new DependencyCapture(context.rootDir)
-    const result = await buildInto(context, logger, linkSources, checkLock, imageOptions, capture, inspection)
+    const result = await buildInto(
+      context,
+      logger,
+      linkSources,
+      checkLock,
+      imageOptions,
+      capture,
+      inspection,
+      discovery,
+    )
     result.timings['image-plan'] = Math.round(performance.now() - t0 - result.totalMs)
     return result
   }
@@ -981,7 +1037,29 @@ async function buildInto(
     ...componentScriptBlocks(new Map([...componentScripts].filter(([name]) => usedComponents.has(name)))),
   )
 
+  const jsDir = join(context.distDir, 'assets', 'js')
+  const app = await sourceAppFile(context.rootDir)
+  const noRuntime = site.runtime === 'none'
+  if (noRuntime && scriptBlocks.length) runtimeRequired(scriptBlocks[0].file ?? app, scriptBlocks[0].label + ' script')
+  const appJsFile = await writeAppJs(app, jsDir, scriptBlocks)
+  const appPath = join(jsDir, appJsFile)
+  const emptyApp = Bun.file(appPath).size === 0
+  if (noRuntime) {
+    if (!emptyApp) runtimeRequired(app, 'a nonempty app bundle')
+    await rm(appPath)
+  }
+  const routerJsFile = noRuntime ? null : await writeRouterJs(sourceRouterFile(), jsDir)
+  tick('app', t)
+
+  t = performance.now()
+  const shellWithApp =
+    routerJsFile === null
+      ? staticMarkup(composedShell, 'src/shell.html', true)
+      : withHashedScripts(composedShell, appJsFile, routerJsFile, emptyApp)
+  const shell = splitShell(shellWithApp)
+  const excluded = shellExcludesMarkdown(shell.before)
   const routeRecords = routeGraph.records()
+  if (excluded) for (const record of routeRecords) record.excludeMarkdown = true
   dependencies?.posts(posts)
   if (dependencies)
     for (const { slug, internalLinks } of routeRecords) {
@@ -990,13 +1068,13 @@ async function buildInto(
     }
   await writeSitemap(context.distDir, site.url, routeRecords.filter(isPublicRoute), outputs?.write)
   await writeRobots(context.distDir, site.url, site.robots?.groups, outputs?.write)
-  const excluded = feedBodies.size > 0 && shellExcludesMarkdown(splitShell(composedShell).before)
   const feedPosts = posts.map((post) => {
     const body = feedBodies.get(post.slug)
     if (!body) return post
     return { ...post, markdown: excluded ? '' : feedMarkdown(body, post.markdown) }
   })
   await writeFeeds(context.distDir, site, feedPosts)
+  if (discovery) discovery.source = { site, posts: feedPosts }
 
   checkLock()
   await writeComponentsReadme(context.rootDir, templates, schemas)
@@ -1023,28 +1101,9 @@ async function buildInto(
   tick('discovery', t)
 
   t = performance.now()
-  const jsDir = join(context.distDir, 'assets', 'js')
-  const app = await sourceAppFile(context.rootDir)
-  const noRuntime = site.runtime === 'none'
-  if (noRuntime && scriptBlocks.length) runtimeRequired(scriptBlocks[0].file ?? app, scriptBlocks[0].label + ' script')
-  const appJsFile = await writeAppJs(app, jsDir, scriptBlocks)
-  const appPath = join(jsDir, appJsFile)
-  const emptyApp = Bun.file(appPath).size === 0
-  if (noRuntime) {
-    if (!emptyApp) runtimeRequired(app, 'a nonempty app bundle')
-    await rm(appPath)
-  }
-  const routerJsFile = noRuntime ? null : await writeRouterJs(sourceRouterFile(), jsDir)
-  tick('app', t)
-
-  t = performance.now()
-  const shellWithApp =
-    routerJsFile === null
-      ? staticMarkup(composedShell, 'src/shell.html', true)
-      : withHashedScripts(composedShell, appJsFile, routerJsFile, emptyApp)
   const titles = writeStaticRoutes(
     context.distDir,
-    shellWithApp,
+    shell,
     routeRecords,
     schemaExtrasBySlug,
     site,
