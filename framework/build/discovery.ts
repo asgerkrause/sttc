@@ -244,7 +244,9 @@ function llmsRouteLink(site: SiteConfig, route: { slug: string; title: string; d
   return `- [${route.title}](${absoluteUrl(site.url, publicMarkdownPathFromSlug(route.slug))}): ${route.description}`
 }
 
-export async function writeDiscovery(distDir: string, input: DiscoveryInput) {
+type Writer = (path: string, contents: string) => Promise<void>
+
+export async function writeDiscovery(distDir: string, input: DiscoveryInput, write: Writer = writeFile) {
   const { site, routes, componentSchemas, contentByslug, routeExtrasBySlug } = input
   const enrichedRoutes = routes.map((record) => ({
     ...record,
@@ -266,9 +268,9 @@ export async function writeDiscovery(distDir: string, input: DiscoveryInput) {
     const markdown = routeMarkdown(route)
     const markdownFile = `${markdown}\n`
     markdownBySlug.set(route.slug, markdown)
-    await writeFile(markdownPath, markdownFile)
-    await writeFile(publicMarkdownPath, markdownFile)
-    await writeFile(
+    await write(markdownPath, markdownFile)
+    await write(publicMarkdownPath, markdownFile)
+    await write(
       jsonPath,
       JSON.stringify(
         {
@@ -290,9 +292,9 @@ export async function writeDiscovery(distDir: string, input: DiscoveryInput) {
   })
 
   const writes = [
-    writeLlmsTxt(distDir, site, publicRoutes, contentByslug, markdownBySlug, featured),
-    writeManifest(distDir, { ...input, routes: publicRoutes }),
-    writeSiteGraph(distDir, site, publicRoutes),
+    writeLlmsTxt(distDir, site, publicRoutes, contentByslug, markdownBySlug, featured, write),
+    writeManifest(distDir, { ...input, routes: publicRoutes }, write),
+    writeSiteGraph(distDir, site, publicRoutes, write),
   ]
   try {
     await Promise.all(writes)
@@ -332,6 +334,7 @@ async function writeLlmsTxt(
   contentByslug: Map<string, ContentRoute>,
   markdownBySlug: Map<string, string>,
   featured: Array<RouteRecord & RouteSchemaExtras> | undefined,
+  write: Writer,
 ) {
   const lines = [
     `# ${site.name}`,
@@ -367,17 +370,17 @@ async function writeLlmsTxt(
   )
   lines.push(`- [Entity graph](${absoluteUrl(site.url, '/site.jsonld')}): Connected Schema.org site graph.`)
   lines.push('')
-  await writeFile(join(distDir, 'llms.txt'), lines.join('\n'))
+  await write(join(distDir, 'llms.txt'), lines.join('\n'))
 
   const full = [...lines]
   for (const route of routes) {
     full.push(llmsHeading(site, route))
     full.push(markdownBySlug.get(route.slug) ?? routeMarkdown(route), '')
   }
-  await writeFile(join(distDir, 'llms-full.txt'), full.join('\n'))
+  await write(join(distDir, 'llms-full.txt'), full.join('\n'))
 }
 
-async function writeManifest(distDir: string, input: DiscoveryInput) {
+async function writeManifest(distDir: string, input: DiscoveryInput, write: Writer) {
   const { site, routes, componentSchemas } = input
   const publicUseCounts = new Map<string, number>()
   for (const route of routes) {
@@ -406,10 +409,15 @@ async function writeManifest(distDir: string, input: DiscoveryInput) {
         schema: componentSchemas.get(name) ?? {},
       })),
   }
-  await writeFile(join(distDir, 'site.manifest.json'), JSON.stringify(manifest, null, 2))
+  await write(join(distDir, 'site.manifest.json'), JSON.stringify(manifest, null, 2))
 }
 
-async function writeSiteGraph(distDir: string, site: SiteConfig, routes: Array<RouteRecord & RouteSchemaExtras>) {
+async function writeSiteGraph(
+  distDir: string,
+  site: SiteConfig,
+  routes: Array<RouteRecord & RouteSchemaExtras>,
+  write: Writer,
+) {
   const nodes = new Map<string, JsonLdNode>()
   const titlesBySlug = Object.fromEntries(routes.map((route) => [route.slug, route.title]))
   for (const route of routes) {
@@ -430,7 +438,7 @@ async function writeSiteGraph(distDir: string, site: SiteConfig, routes: Array<R
       nodes.set(key, node)
     }
   }
-  await writeFile(
+  await write(
     join(distDir, 'site.jsonld'),
     JSON.stringify(
       {

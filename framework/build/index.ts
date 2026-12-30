@@ -82,7 +82,7 @@ import { routeSchemaExtras, writeDiscovery, type RouteRecord } from './discovery
 import type { ComposeInstance, PostBody } from './compose'
 import { writeComponentsReadme } from './docs'
 import { identity, outputStamp, publishText, pageMarkup, stageText, type Snapshot } from './incremental'
-import { pageDigest, pageInput, stageStyles, styleInputs } from './styles-edit'
+import { pageDigest, pageInput, stageStyles, styleInputs, styleOutputs } from './styles-edit'
 import { buildYear, discoverSourceRoutes } from './source-files'
 import { RouteGraph } from './route-graph'
 import { publicPathFromSlug } from '../runtime/lib/paths.js'
@@ -294,6 +294,7 @@ function writeStaticRoutes(
       .map((record) => [record.slug, record.title]),
   ),
   dependencies?: DependencyCapture,
+  write: (path: string, contents: string) => void = writeFileSync,
 ) {
   const shell = splitShell(shellHtml)
   for (const record of records) {
@@ -312,9 +313,9 @@ function writeStaticRoutes(
     }
     const path = publicRoutePath(distDir, record.slug)
     mkdirSync(join(path, '..'), { recursive: true })
-    writeFileSync(path, html)
+    write(path, html)
     // Hosts serve a root 404.html for unmatched paths (Vercel, Netlify, static file servers).
-    if (record.slug === '404') writeFileSync(join(distDir, '404.html'), html)
+    if (record.slug === '404') write(join(distDir, '404.html'), html)
   }
   return titlesBySlug
 }
@@ -755,6 +756,7 @@ async function buildInto(
 ): Promise<BuildResult> {
   assertImageApi()
   const inputs = capture && styleInputs(context)
+  const outputs = inputs && styleOutputs(context.distDir)
   const dependencies = inspection?.current
 
   const t0 = performance.now()
@@ -888,7 +890,7 @@ async function buildInto(
     })
     const { body: withoutScripts, scripts } = extractRouteTopScripts(routeHtml, route.sourceRel)
     const { html: body, css } = extractRouteStyleBlocks(withoutScripts)
-    const cssAsset = !planOnly && (await bundleRouteCss(route.slug, css, componentsCssDir))
+    const cssAsset = !planOnly && (await bundleRouteCss(route.slug, css, componentsCssDir, outputs?.writeSync))
     if (cssAsset) dependencies?.routeStyles.add(route.sourceRel)
     await routeGraph.compose(staticOwners[index]!, body, {
       headLinks: cssAsset ? [routeCssLink(cssAsset)] : undefined,
@@ -963,7 +965,7 @@ async function buildInto(
 
   const usedComponents = new Set(componentUseCounts.keys())
   const usedCssBlocks = cssBlocks.filter(({ source }) => usedComponents.has(source.replace(/\.html$/i, '')))
-  const componentsCssFile = await bundleComponentCss(usedCssBlocks, componentsCssDir)
+  const componentsCssFile = await bundleComponentCss(usedCssBlocks, componentsCssDir, outputs?.write)
   const composedShell = injectFontPreloads(
     injectComponentStylesLink(
       injectGlobalStylesLink(composedShellWithoutStyles, projectCss?.filename ?? null),
@@ -986,8 +988,8 @@ async function buildInto(
       const owner = routeGraph.get(slug)
       if (owner) dependencies.route(owner, internalLinks)
     }
-  await writeSitemap(context.distDir, site.url, routeRecords.filter(isPublicRoute))
-  await writeRobots(context.distDir, site.url, site.robots?.groups)
+  await writeSitemap(context.distDir, site.url, routeRecords.filter(isPublicRoute), outputs?.write)
+  await writeRobots(context.distDir, site.url, site.robots?.groups, outputs?.write)
   const excluded = feedBodies.size > 0 && shellExcludesMarkdown(splitShell(composedShell).before)
   const feedPosts = posts.map((post) => {
     const body = feedBodies.get(post.slug)
@@ -1007,13 +1009,17 @@ async function buildInto(
   )
   const schemaExtrasBySlug = new Map([...routeExtrasBySlug].map(([slug, extras]) => [slug, extras.extraJsonLd]))
 
-  await writeDiscovery(context.distDir, {
-    site,
-    routes: routeRecords,
-    componentSchemas: schemas,
-    contentByslug,
-    routeExtrasBySlug,
-  })
+  await writeDiscovery(
+    context.distDir,
+    {
+      site,
+      routes: routeRecords,
+      componentSchemas: schemas,
+      contentByslug,
+      routeExtrasBySlug,
+    },
+    outputs?.write,
+  )
   tick('discovery', t)
 
   t = performance.now()
@@ -1045,6 +1051,7 @@ async function buildInto(
     noRuntime ? routeGraph : undefined,
     undefined,
     dependencies,
+    outputs?.writeSync,
   )
   if (capture) {
     const pages: Record<string, string> = Object.create(null)
@@ -1056,8 +1063,8 @@ async function buildInto(
     const staticOnly = contentRoutes.length === 0 && imageRoots.length === 1 && images.length === 0 && !encodePlan
     capture({
       styles:
-        staticOnly && inputs && projectCss && !noRuntime && Bun.deepEquals(inputs, styleInputs(context))
-          ? { ...projectCss, inputs: inputs.digest + pageDigest(pageHashes) }
+        staticOnly && inputs && outputs && projectCss && !noRuntime && Bun.deepEquals(inputs, styleInputs(context))
+          ? { ...projectCss, reused: outputs.digest(), inputs: inputs.digest + pageDigest(pageHashes) }
           : undefined,
       shell: shellWithApp,
       scripts: scriptBlocks,

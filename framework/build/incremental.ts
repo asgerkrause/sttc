@@ -19,7 +19,7 @@ import { htmlTokens, markLines } from './tags'
 
 // Sent only between the dev server and its own children. No disk cache survives a restart.
 export type Snapshot = {
-  styles?: ProjectCssAsset & { inputs: string }
+  styles?: ProjectCssAsset & { inputs: string; reused: string }
   shell: string
   scripts: ScriptBlock[]
   images: Record<string, ImageMeta>

@@ -1,5 +1,6 @@
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'fs'
-import { join, sep } from 'path'
+import { writeFile } from 'fs/promises'
+import { dirname, join, sep } from 'path'
 import { copyAssetsTo } from './assets'
 import { runChecks } from './check'
 import { prepareComponents } from './components'
@@ -21,6 +22,33 @@ export function pageInput(path: string, source: string) {
 
 export function pageDigest(pages: string[]) {
   return Bun.CryptoHasher.hash('sha256', pages.sort().join(''), 'hex')
+}
+
+// Hash the renderer's own writes, including paths. A stage may already have been
+// edited by the time checks finish. Only this aggregate travels over dev IPC.
+export function styleOutputs(dir: string) {
+  const files: string[] = []
+  function record(path: string, bytes: string | Buffer) {
+    const hash = new Bun.CryptoHasher('sha256')
+    files.push(
+      hash
+        .update(JSON.stringify(path.slice(dir.length + 1)))
+        .update(bytes)
+        .digest('hex'),
+    )
+  }
+  return {
+    record,
+    write(path: string, contents: string) {
+      record(path, contents)
+      return writeFile(path, contents)
+    },
+    writeSync(path: string, contents: string) {
+      record(path, contents)
+      writeFileSync(path, contents)
+    },
+    digest: () => pageDigest(files),
+  }
 }
 
 // Static sites only. Include hidden data and reject links, CMS inputs and image planning.
@@ -110,15 +138,14 @@ export async function stageStyles(
     return html.replace(old, next)
   }
   const shell = replace(snapshot.shell)
+  const previous = styleOutputs(distDir)
+  const nextOutputs = styleOutputs(stage)
   const routes = []
   for (const path of names(distDir)) {
     const source = join(distDir, path)
     const target = join(stage, path)
     const entry = lstatSync(source)
-    if (entry.isDirectory()) {
-      mkdirSync(target, { recursive: true })
-      continue
-    }
+    if (entry.isDirectory()) continue
     if (!entry.isFile() || entry.nlink !== 1) return
     if (path === join('assets/css', prior.filename)) continue
     if (path.startsWith('assets' + sep)) {
@@ -127,15 +154,21 @@ export async function stageStyles(
         continue
       }
       if (!/^assets\/css\/(components\.[a-f0-9]{8}\.css|routes\/.*\.css)$/.test(path)) return
-    } else if (path.endsWith('.html')) {
-      writeFileSync(target, replace(readFileSync(source, 'utf8')))
+    }
+    const bytes = readFileSync(source)
+    previous.record(source, bytes)
+    mkdirSync(dirname(target), { recursive: true })
+    if (path.endsWith('.html')) {
+      nextOutputs.writeSync(target, replace(bytes.toString()))
       if (path !== '404.html')
         routes.push(path === 'index.html' ? 'index' : path.slice(0, -'/index.html'.length).split(sep).join('/'))
       continue
     }
-    copyFileSync(source, target)
+    nextOutputs.record(target, bytes)
+    writeFileSync(target, bytes)
   }
   if (
+    previous.digest() !== prior.reused ||
     outputStamp(distDir)() !== snapshot.output ||
     outputRootStamp(distDir) !== rootStamp ||
     !Bun.deepEquals(inputs, styleInputs(context, true))
@@ -144,5 +177,10 @@ export async function stageStyles(
   // Recompose on errors so link diagnostics retain their original source frames.
   const report = await runChecks({ context: staged, validatedBuildInputs: true })
   if (report.errors.length) return
-  return { report, warnings, routes, snapshot: { ...snapshot, shell, styles: { ...bundle, inputs: prior.inputs } } }
+  return {
+    report,
+    warnings,
+    routes,
+    snapshot: { ...snapshot, shell, styles: { ...bundle, inputs: prior.inputs, reused: nextOutputs.digest() } },
+  }
 }

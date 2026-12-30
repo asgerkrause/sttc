@@ -436,14 +436,12 @@ for (const kind of ['CSS', 'text']) {
         cpSync(join(repo, 'framework'), join(root, 'framework'), { recursive: true })
         cpSync(join(repo, 'package.json'), join(root, 'package.json'))
         const module = join(root, 'framework/build', css ? 'styles-edit.ts' : 'incremental.ts')
-        const read = css
-          ? "writeFileSync(target, replace(readFileSync(source, 'utf8')))"
-          : "const full = read('llms-full.txt').toString()"
+        const read = css ? 'const bytes = readFileSync(source)' : "const full = read('llms-full.txt').toString()"
         // Only the reused read sees the replacement. Both scans see the original inode and mtime.
         const before = "renameSync('dist','../saved'); renameSync('../temporary','dist')"
         const after = "renameSync('dist','../used'); renameSync('../saved','dist')"
         const swapped = css
-          ? `if (path === join('rooms','1','index.html')) { ${before}; $&; ${after} } else $&`
+          ? `if (path === join('rooms','1','index.html')) { ${before} }; $&; if (path === join('rooms','1','index.html')) { ${after} }`
           : `${before}; $&; ${after}`
         writeFileSync(
           module,
@@ -480,6 +478,74 @@ for (const kind of ['CSS', 'text']) {
         } finally {
           await server.stop()
         }
+      } finally {
+        rmSync(root, { recursive: true, force: true })
+      }
+    },
+    20000,
+  )
+}
+
+for (const target of ['llms-full.txt', 'rooms/1/index.html', 'component CSS', 'extra file']) {
+  test(
+    'CSS saves discard staged changes to ' + target,
+    async () => {
+      const root = mkdtempSync(join(tmpdir(), 'sttc-stage-'))
+      const project = join(root, 'site')
+      const messages: Diagnostic[] = []
+      try {
+        await site(project, 4, 'sttc')
+        writeFileSync(
+          join(project, 'src/components/Notice.html'),
+          '<aside>Check in at noon</aside><style>aside{color:red}</style>',
+        )
+        cpSync(join(repo, 'framework'), join(root, 'framework'), { recursive: true })
+        cpSync(join(repo, 'package.json'), join(root, 'package.json'))
+        const index = join(root, 'framework/build/index.ts')
+        writeFileSync(
+          index,
+          readFileSync(index, 'utf8').replace(
+            'await failOnReport(report, logger)',
+            `$&
+          if(await Bun.file('.once').exists()){
+            unlinkSync('.once')
+            const path = '${target}' === 'component CSS' ? Array.from(new Bun.Glob('assets/css/components.*.css').scanSync(stageDir))[0] : '${target}'
+            writeFileSync(join(stageDir,path),'External edit',{flag:'a'})
+          }`,
+          ),
+        )
+        const initial = target === 'llms-full.txt'
+        if (initial) writeFileSync(join(project, '.once'), '')
+        const server = await startServer(project, root, 'dev', messages)
+        try {
+          const events = await fetch(server.url + '/__snz/events', { signal: AbortSignal.timeout(15000) })
+          if (!events.body) throw new Error('Missing stream')
+          const reader = events.body.pipeThrough(new TextDecoderStream()).getReader()
+          expect((await reader.read()).value).toContain('hello')
+          if (!initial) {
+            writeFileSync(join(project, '.once'), '')
+            writeFileSync(join(project, 'src/styles.css'), 'body{color:blue}')
+            expect((await reader.read()).value).toContain('reload')
+          }
+          for (const color of ['salmon', 'navy']) {
+            writeFileSync(join(project, 'src/styles.css'), 'body{color:' + color + '}')
+            expect((await reader.read()).value).toContain('reload')
+            const clean = join(root, color)
+            cpSync(join(project, 'src'), join(clean, 'src'), { recursive: true })
+            const build = Bun.spawn([process.execPath, join(repo, 'framework/build/index.ts')], {
+              cwd: clean,
+              env: { ...process.env, SNZ_DEV: '1' },
+              stdout: 'ignore',
+              stderr: 'inherit',
+            })
+            expect(await build.exited).toBe(0)
+            compare(join(project, 'dist'), join(clean, 'dist'))
+          }
+          await reader.cancel()
+        } finally {
+          await server.stop()
+        }
+        expect(messages[0].stdout.match(/built styles/g)).toHaveLength(initial ? 1 : 2)
       } finally {
         rmSync(root, { recursive: true, force: true })
       }
