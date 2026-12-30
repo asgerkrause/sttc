@@ -5,6 +5,23 @@ import { join } from 'node:path'
 import type { Browser, Route } from 'playwright-core'
 import { startServer } from './fixture'
 
+function reloadReason(events: string[], from: string | null, current: string | null) {
+  if (!events.length) return 'no reload event observed for this save'
+  if (events.length > 1) return 'multiple reload events for this save'
+  if (events[0] === '{}') return 'server requested a full reload'
+  try {
+    const event: unknown = JSON.parse(events[0])
+    if (!event || typeof event !== 'object') return 'invalid reload event'
+    if ('from' in event && event.from === from && 'build' in event && event.build === current) {
+      if ('styles' in event) return 'client reloaded after a CSS patch event'
+      if ('slug' in event) return 'client reloaded after a text patch event'
+    }
+  } catch {
+    return 'malformed reload event'
+  }
+  return 'reload event did not match this save'
+}
+
 export async function checkDevStyles(browser: Browser, repo: string) {
   const dir = await mkdtemp(join(tmpdir(), 'sttc-styles-'))
   const root = join(dir, 'site')
@@ -33,6 +50,19 @@ export async function checkDevStyles(browser: Browser, repo: string) {
     const page = await browser.newPage()
     try {
       const url = dev.url + '/guide/start/'
+      // Empty reloads have no build IDs. Match the stream that received them to the pre-save document.
+      const cdp = await page.context().newCDPSession(page)
+      await cdp.send('Network.enable')
+      const streams = new Map<string, string | null>()
+      const reloads: string[] = []
+      let generation: string | null = null
+      cdp.on('Network.requestWillBeSent', ({ requestId, request }) => {
+        if (request.url.startsWith(dev.url + '/__snz/events?'))
+          streams.set(requestId, new URL(request.url).searchParams.get('build'))
+      })
+      cdp.on('Network.eventSourceMessageReceived', ({ requestId, eventName, data }) => {
+        if (eventName === 'reload' && generation && streams.get(requestId) === generation) reloads.push(data)
+      })
       const origin = () => page.evaluate(() => performance.timeOrigin)
       const build = () => page.locator('script[data-build]').getAttribute('data-build')
       const color = (selector: string) => page.locator(selector).evaluate((el) => getComputedStyle(el).color)
@@ -49,6 +79,8 @@ export async function checkDevStyles(browser: Browser, repo: string) {
       async function change<T>(save: () => Promise<T>, patch: boolean) {
         const previous = await origin()
         const from = await build()
+        generation = from
+        reloads.length = 0
         const [stream] = await Promise.all([
           page.waitForResponse((response) => response.request().resourceType() === 'eventsource', { timeout: 10000 }),
           save(),
@@ -57,7 +89,10 @@ export async function checkDevStyles(browser: Browser, repo: string) {
         const current = await build()
         assert.notEqual(current, from)
         assert.equal(new URL(stream.url()).searchParams.get('build'), current)
-        assert.equal((await origin()) === previous, patch, patch ? 'expected a patch' : 'expected a reload')
+        const patched = (await origin()) === previous
+        const expected = patch ? 'expected a patch' : 'expected a reload'
+        const detail = patch && !patched ? ', ' + reloadReason(reloads, from, current) : ''
+        assert.equal(patched, patch, expected + detail)
         assert.equal(page.url(), url)
         if (!patch) await waitForInitialHtml()
       }
