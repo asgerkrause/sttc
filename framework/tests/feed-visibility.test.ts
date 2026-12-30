@@ -606,6 +606,80 @@ const imagePost = {
   'src/templates/post.html': image,
 }
 
+test.each(['posts/a-draft', 'posts/z-draft', 'projects/alternate'])(
+  'a discarded %s sharing a slug leaves the published post intact',
+  async (path) => {
+    for (const [body, expected] of [
+      ['Intro\n\n<Note>OMIT</Note>\n\nAfter', 'Intro\n\nAfter'],
+      ['<Offer />', 'Annual plan'],
+      [articleText, articleText + '\n'],
+      ['<Note>OMIT</Note>', ''],
+      ['Plain', 'Plain\n'],
+    ]) {
+      await withSite(
+        {
+          ...posterPost,
+          'src/templates/post.html': '<article>{{body}}</article><footer>Template chrome</footer>',
+          'src/components/Offer.html': '<p>Annual plan</p><div hidden>OMIT</div>',
+          'content/posts/story.md': post(body),
+          'content/collections.json': JSON.stringify([
+            { name: 'projects', path: 'content/projects', template: 'project.html', route: 'insights/{slug}' },
+          ]),
+          'src/templates/project.html': '<aside>Project {{body}}</aside>',
+        },
+        async (site) => {
+          const read = () =>
+            Promise.all(
+              ['feed.json', 'insights/story/index.html', 'insights/story/index.md'].map((file) => site.dist(file)),
+            )
+          await site.build()
+          const published = await read()
+          expect(JSON.parse(published[0]).items).toMatchObject([{ content_text: expected }])
+          for (const draft of ['Draft', 'draft '.repeat(30)]) {
+            await site.write({ ['content/' + path + '.md']: post(draft, 'slug: story\ndraft: true\n') })
+            await site.build()
+            expect(await read()).toEqual(published)
+          }
+          await expect(
+            compileContentFrom({ rootDir: site.dir, includeDrafts: true, feedBodies: new Map() }),
+          ).rejects.toThrow('Duplicate content route slug "/insights/story/"')
+        },
+      )
+    }
+  },
+)
+
+test.each([
+  '<p>{{slot | lower}}</p>',
+  `<img ${imageSource} alt="{{slot | lower}}">`,
+  '<Image src="pic" alt="{{slot | lower}}" />',
+])('mixed copies follow rendered order through %s', async (preview) => {
+  const lower = '<text>annual plan</text>'
+  const slug = 'text-annual-plan-text'
+  await withSite(
+    {
+      ...imagePost,
+      'src/templates/post.html': '<dialog>{{body}}</dialog><Frame text="{{body | slug}}">{{body}}</Frame>',
+      'src/components/Preview.html': preview,
+      'src/components/Image.html': await Bun.file('templates/default/src/components/Image.html').text(),
+    },
+    async (site) => {
+      for (const [first, second, expected, tail] of [
+        ['{{slot}}', '{{slot | slug}}', lower, slug],
+        ['{{slot | slug}}', '{{slot}}', slug, lower],
+        ['{{slot}}', '{{text}}', lower, slug],
+        ['{{text}}', '{{slot}}', slug, lower],
+        ['{{slot}}', '{{slot}}', lower, lower],
+      ]) {
+        await site.write({ 'src/components/Frame.html': '<Preview>' + first + ' — ' + second + '</Preview>' })
+        await site.build()
+        expect(JSON.parse(await site.dist('feed.json')).items[0].content_text).toBe(expected)
+        expect(await site.dist('insights/story/index.md')).toContain(expected + ' — ' + tail)
+      }
+    },
+  )
+})
+
 const framed = '<Frame text="{{body}} LABEL{{body | slug}}" />'
 
 test.each([

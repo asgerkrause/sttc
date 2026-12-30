@@ -229,6 +229,12 @@ class PostRanges {
   copies: PostRange[] = []
   points: PostPoint[] = []
 
+  /** Raw slots are filled after filtered bindings. Readers that advance a
+   * cursor through the output need page order, independent of insertion order. */
+  renderedCopies() {
+    return this.copies.length < 2 ? this.copies : this.copies.sort((a, b) => a.start - b.start)
+  }
+
   append(other: PostRanges, offset: number) {
     for (const { start, end, plain } of other.copies)
       this.copies.push({ start: start + offset, end: end + offset, plain })
@@ -357,7 +363,7 @@ function finishPost(post: PostBody, ranges: PostRanges, html: string) {
   post.html = dropLines(html)
   post.copies = []
   ranges.points.sort((a, b) => a.at - b.at)
-  for (const copy of ranges.copies.sort((a, b) => a.start - b.start)) {
+  for (const copy of ranges.renderedCopies()) {
     const omissions: number[] = []
     const originals = new Map<number, PostBlock>()
     let convert = copy.plain
@@ -402,7 +408,7 @@ function printedRanges(
     cursor = end
     return width
   }
-  for (const copy of input.copies) {
+  for (const copy of input.renderedCopies()) {
     const prefix = measure(copy.start)
     from += prefix
     const width = measure(copy.end)
@@ -841,8 +847,7 @@ export function createComposer(
       const end = match.index + match[0].length - 1
       const value = input.slice(end - raw.length, end)
       value.lines(raw, false)
-      value.copies.sort((a, b) => a.start - b.start)
-      references(dropLines(raw), value.copies, true)
+      references(dropLines(raw), value.renderedCopies(), true)
       value.copies = value.copies.filter((copy) => copy.start < copy.end)
       values.set(name, value)
     }

@@ -511,20 +511,13 @@ type ContentInput = {
   load: () => Record<string, unknown>
 }
 
-/** Only the build needs to follow component-bearing post bodies through the template and its slots. */
-function postBody(
-  { html, blocks, original }: ReturnType<typeof renderBody>,
-  slug: string,
-  posts?: Map<string, PostBody>,
-) {
-  if (posts && /<[A-Z]/.test(html)) {
-    for (const token of htmlTokens(html)) {
-      if (!isComponentOpen(token)) continue
-      posts.set(slug, { original, html: '', blocks, copies: [] })
-      break
-    }
+/** The template can render again for tag links. Keep its offsets with the
+ * input that produced them, even if a discarded draft has the same slug. */
+function postBody({ html, blocks, original }: ReturnType<typeof renderBody>): PostBody | undefined {
+  if (!/<[A-Z]/.test(html)) return
+  for (const token of htmlTokens(html)) {
+    if (isComponentOpen(token)) return { original, html: '', blocks, copies: [] }
   }
-  return safeHtml(dropLines(html), html)
 }
 
 /** `compose` renders the template; with `pages`, only tags whose page is listed there become links. */
@@ -533,7 +526,7 @@ function compileFile(
   siteUrl?: string,
   markLinks?: boolean,
   dependencies?: DependencyCapture,
-  feedBodies?: Map<string, PostBody>,
+  trackPosts = false,
 ) {
   const { collection, template, sourceRel, raw, body, basename, draft } = input
   const data = input.load()
@@ -565,7 +558,7 @@ function compileFile(
     typedData[k] = normalized
     flat[k] = typeof normalized === 'string' ? normalized : normalized == null ? '' : JSON.stringify(normalized)
   }
-  const rendered = postBody(content, slug, collection.name === 'posts' && !draft ? feedBodies : undefined)
+  const post = trackPosts && collection.name === 'posts' && !draft ? postBody(content) : undefined
   const vars: TemplateContext = {
     ...typedData,
     title: fmString(data, 'title'),
@@ -573,7 +566,7 @@ function compileFile(
     slug,
     basename,
     collection: collection.name,
-    body: rendered,
+    body: safeHtml(dropLines(html), html),
   }
   const compose = (pages?: Set<string>) => {
     const links = tags.map((tag) => {
@@ -584,7 +577,7 @@ function compileFile(
       template,
       { ...vars, tagsHtml: safeHtml(links.join(' ')) },
       { allowEach: true, placeholders: true, preserveUnknownPlaceholders: true, file: sourceRel },
-      feedBodies?.get(slug),
+      post,
     )
     if (!draft || !process.env.SNZ_DEV) return composed
     return composed.replace(
@@ -606,7 +599,7 @@ function compileFile(
     tags,
     draft,
   }
-  return { route, compose }
+  return { route, compose, post }
 }
 
 /** The line of the source file for a line of `route.body`, or undefined when its tags may come from the template. */
@@ -680,7 +673,7 @@ export async function compileContentFrom(
     /** Site origin, so absolute URLs to the site's own images count as site images. */
     siteUrl?: string
     dependencies?: DependencyCapture
-    /** Post slugs whose bodies carry boundaries for JSON Feed. */
+    /** Published component posts and their rendered ranges for JSON Feed. */
     feedBodies?: Map<string, PostBody>
     includeDrafts?: boolean
     markLinks?: boolean
@@ -722,7 +715,7 @@ export async function compileContentFrom(
     }
   }
   for (const input of inputs) {
-    const file = compileFile(input, options.siteUrl, options.markLinks, options.dependencies, options.feedBodies)
+    const file = compileFile(input, options.siteUrl, options.markLinks, options.dependencies, !!options.feedBodies)
     const { route } = file
     if (route.draft && !includeDrafts) continue
     const existing = seenSlugs.get(route.slug)
@@ -733,6 +726,7 @@ export async function compileContentFrom(
       })
     }
     seenSlugs.set(route.slug, route.source)
+    if (file.post) options.feedBodies?.set(route.slug, file.post)
     out.push(file)
   }
 
