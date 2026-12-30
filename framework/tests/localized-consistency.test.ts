@@ -39,7 +39,7 @@ async function check(dir: string, file?: string) {
     else expect(report.errors).toEqual([])
     const command = [process.execPath, join(import.meta.dir, '../cli/sttc.ts'), 'check', '--skip-build', '--json']
     if (allowBrokenLinks) command.push('--allow-broken-links')
-    const child = Bun.spawn(command, { cwd: dir, stdout: 'pipe' })
+    const child = Bun.spawn(command, { cwd: dir, stdout: 'pipe', env: process.env })
     const output = await new Response(child.stdout).text()
     const result: unknown = JSON.parse(output)
     expect(await child.exited).toBe(file ? 1 : 0)
@@ -49,9 +49,13 @@ async function check(dir: string, file?: string) {
 }
 
 const page = 'journal/tea/entry/index.html'
+const conflict = '{"@type":"WebPage","@id":"https://cafe.test/journal/tea/entry/#webpage","inLanguage":"fr"},'
 for (const [file, pattern, replacement] of [
   ['index.html', 'lang="en"', 'lang="fr"'],
   ['404.html', 'lang="en"', 'lang="fr"'],
+  ['404.html', /[^]+/, ''],
+  [page, '"@graph":[', '$&' + conflict],
+  ['site.jsonld', '"@graph": [', '$&' + conflict],
   [page, /<script type="application\/ld\+json"[^>]*>[^]*?<\/script>/, '<template>$&</template>'],
   ['journal/index.html', 'lang="fr"', 'lang="en"'],
   [page, 'content="da_DK"', 'content="da"'],
@@ -137,6 +141,71 @@ test('localized feeds require the shared language and disappear with the last pu
         await check(dir, file)
         await rm(join(dir, 'dist', file))
       }
+    },
+  )
+})
+
+for (const dev of [false, true]) {
+  test('rendered post graphs include error pages and exclude drafts from feeds, dev=' + dev, async () => {
+    const previous = process.env.SNZ_DEV
+    try {
+      if (dev) process.env.SNZ_DEV = '1'
+      else delete process.env.SNZ_DEV
+      await withSite(
+        {
+          ...files,
+          ...posts,
+          'src/site.json': JSON.stringify({ ...site, localization: [] }),
+          'content/collections.json': JSON.stringify([{ name: 'posts', route: '{slug}' }]),
+          'content/posts/404.md': posts['content/posts/tea.md'],
+        },
+        async ({ dir, dist, write, build }) => {
+          await rm(join(dir, 'src/pages/404.html'))
+          await build()
+          for (const feed of ['feed.json', 'feed.xml']) expect(await dist(feed)).not.toMatch(/\/(404|draft|private)\//)
+          for (const file of [
+            '404.html',
+            '404/index.html',
+            'private/index.html',
+            ...(dev ? ['draft/index.html', 'site.jsonld'] : []),
+          ]) {
+            const original = await dist(file)
+            const changed = original.replace(/(\/(?:404|private|draft)\/#article"[^]*?"inLanguage":\s*)"en"/, '$1"da"')
+            expect(changed).not.toBe(original)
+            await write({ ['dist/' + file]: changed })
+            await check(dir, file)
+            await write({ ['dist/' + file]: original })
+          }
+          await check(dir)
+        },
+      )
+    } finally {
+      if (previous === undefined) delete process.env.SNZ_DEV
+      else process.env.SNZ_DEV = previous
+    }
+  })
+}
+
+test('RSS language and identity fields require unqualified elements and the reserved xml binding', async () => {
+  await withSite(
+    { ...files, 'content/posts/tea.md': posts['content/posts/tea.md'] },
+    async ({ dir, dist, write, build }) => {
+      await build()
+      const original = await dist('feed.xml')
+      for (const tag of ['rss', 'channel', 'language', 'item', 'link', 'guid']) {
+        const changed = original.replace(new RegExp('<' + tag + '(?=[ >])', 'g'), '$& xmlns="urn:other"')
+        expect(changed).not.toBe(original)
+        await write({ 'dist/feed.xml': changed })
+        await check(dir, 'feed.xml')
+      }
+      for (const tag of ['channel', 'item']) {
+        await write({ 'dist/feed.xml': original.replace('<' + tag, '<' + tag + ' xmlns:xml="urn:other"') })
+        await check(dir, 'feed.xml')
+      }
+      await write({
+        'dist/feed.xml': original.replace('<item ', '<item xmlns="" xmlns:xml="http://www.w3.org/XML/1998/namespace" '),
+      })
+      await check(dir)
     },
   )
 })

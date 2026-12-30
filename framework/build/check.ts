@@ -107,9 +107,28 @@ export async function runChecks(opts: CheckOptions = {}): Promise<CheckReport> {
     site?.redirects ? context : null,
     new Set(drafts.map((route) => route.slug)),
   )
-  const frames = await checkBuiltFiles(context.distDir, files, fail, pages, moves, site, opts.linkSources)
+  // Standalone checks already compiled the sources. A checked build must not run loaders again.
+  const posts = new Map<string, PostOwner>()
+  if (localized) {
+    const sources: (ContentIdentities[number] & { body?: string })[] =
+      compiled ?? (await contentIdentities(context.rootDir, fail))
+    for (const { collection, draft, slug, body } of sources) {
+      if (collection === 'posts' && (!draft || process.env.SNZ_DEV))
+        posts.set(slug, { draft, published: body === undefined ? undefined : !isUnlisted(body) })
+    }
+  }
+  const frames = await checkBuiltFiles(
+    context.distDir,
+    files,
+    fail,
+    pages,
+    moves,
+    site,
+    opts.linkSources,
+    posts.has('404'),
+  )
   await checkEmittedFiles(context.distDir, context.srcDir, fail, opts.launch ? warn : () => {}, pages)
-  await checkDiscoveryArtifacts(context, site, fail, pages, compiled)
+  await checkDiscoveryArtifacts(context, site, fail, pages, posts)
   if (opts.launch) {
     await checkLaunchReadiness(context, fail, warn, pages, site)
     await checkDraftLeakage(context, fail, drafts)
@@ -418,6 +437,7 @@ async function checkBuiltFiles(
   moves: Set<string>,
   site?: BuildSiteConfig,
   linkSources?: Map<string, BuildErrorFrame | null>,
+  errorPost = false,
 ) {
   const siteUrl = site?.url
   if (!(await isFile(join(distDir, '404.html')))) {
@@ -439,7 +459,10 @@ async function checkBuiltFiles(
   // Raw public files receive placeholder checks. The host’s 404 copy must also stay outside translation groups.
   const extraResults = await mapConcurrent(extraHtml, IO_CONCURRENCY, async (file) => {
     const html = await readFile(file, 'utf8').catch(() => null)
-    if (!html) return []
+    if (!html)
+      return site?.[localization] && file === join(distDir, '404.html')
+        ? [file + ': empty or unreadable localized error page']
+        : []
     const errors = placeholderErrors(file, blankComments(html))
     if (file !== join(distDir, '404.html')) return errors
     const head = translationHead(html, !!site?.[localization])
@@ -448,10 +471,13 @@ async function checkBuiltFiles(
     const language = site?.[localization]?.forPath('/404/')
     if (site && language) {
       const actual = pageLanguages(head)
+      const canonical = absoluteUrl(site.url, '/404/')
+      if (errorPost && actual.graph.get(canonical + '#article') !== language.locale)
+        errors.push(file + ': HTML JSON-LD #article requires inLanguage ' + language.locale)
       if (
         actual.lang !== language.locale ||
         actual.og !== language.ogLocale ||
-        actual.graph.get(absoluteUrl(site.url, '/404/') + '#webpage') !== language.locale
+        actual.graph.get(canonical + '#webpage') !== language.locale
       )
         errors.push(
           `${file}: expected HTML lang and WebPage inLanguage ${language.locale} and og:locale ${language.ogLocale}`,
@@ -1200,6 +1226,7 @@ function privateAttrUrl({ file, html, tokens }: Page) {
 }
 
 type ContentIdentities = Awaited<ReturnType<typeof contentIdentities>>
+type PostOwner = { draft: boolean; published: boolean | undefined }
 
 // SEO begins the route block. Include the shell suffix so even unmarked
 // draft markup after the last SEO tag invalidates an otherwise exact match.
@@ -1478,6 +1505,12 @@ function discoveryRoute(value: unknown, file: string, fail: (m: string) => void)
 }
 
 function rssLanguages(xml: string) {
+  // RSS 2.0 elements are unqualified. Check every level of the path, including
+  // ancestors that could change the inherited default namespace or xml:lang.
+  function rssElement(node: Bun.XML.Node) {
+    const binding = node.attributes['xmlns:xml']
+    return !node.attributes.xmlns && (binding === undefined || binding === 'http://www.w3.org/XML/1998/namespace')
+  }
   function children(parent: Bun.XML.Node, name: string) {
     return parent.children
       .filter((child) => typeof child !== 'string' && 'name' in child)
@@ -1487,16 +1520,18 @@ function rssLanguages(xml: string) {
     const nodes = children(parent, name)
     if (!nodes.length) return undefined
     const [node] = nodes
-    if (nodes.length !== 1 || node.children.some((child) => typeof child !== 'string')) return null
+    if (!rssElement(node) || nodes.length !== 1 || node.children.some((child) => typeof child !== 'string')) return null
     return node.children.join('')
   }
   const root = Bun.XML.parse(xml, { compact: false })
   const channels = children(root, 'channel')
   if (root.name !== 'rss' || channels.length !== 1) return
   const [channel] = channels
+  const items = children(channel, 'item')
+  if (!rssElement(root) || !rssElement(channel) || !items.every(rssElement)) return
   return {
     language: field(channel, 'language'),
-    items: children(channel, 'item').map((item) => ({
+    items: items.map((item) => ({
       url: field(item, 'link'),
       id: field(item, 'guid'),
       language: item.attributes['xml:lang'],
@@ -1547,14 +1582,13 @@ function graphLanguages(graph: unknown) {
     for (const node of graph['@graph']) {
       if (!jsonObject(node)) continue
       const id = node['@id']
-      if (
-        typeof id !== 'string' ||
-        typeof node.url !== 'string' ||
-        (id !== node.url + '#webpage' && id !== node.url + '#article')
-      )
-        continue
-      const type = id.endsWith('#article') ? 'BlogPosting' : 'WebPage'
-      const valid = !values.has(id) && node['@type'] === type
+      if (typeof id !== 'string' || (!id.endsWith('#article') && !id.endsWith('#webpage'))) continue
+      const article = id.endsWith('#article')
+      const valid =
+        !values.has(id) &&
+        node['@type'] === (article ? 'BlogPosting' : 'WebPage') &&
+        typeof node.url === 'string' &&
+        id === node.url + (article ? '#article' : '#webpage')
       values.set(id, valid && typeof node.inLanguage === 'string' ? node.inLanguage : undefined)
     }
   }
@@ -1625,7 +1659,7 @@ async function checkDiscoveryArtifacts(
   site: BuildSiteConfig | undefined,
   fail: (m: string) => void,
   pages: { file: string; discovery: ReturnType<typeof readDiscoveryHead>; readFailure?: PageReadFailure }[],
-  compiled?: ContentRoute[],
+  posts: ReadonlyMap<string, PostOwner>,
 ) {
   const { distDir } = context
   for (const rel of ['llms.txt', 'llms-full.txt', 'site.manifest.json', 'site.jsonld']) {
@@ -1658,16 +1692,6 @@ async function checkDiscoveryArtifacts(
     }
   }
   const siteGraph = languages && graphLanguages(discoveryJson(distDir, 'site.jsonld', fail))
-  const posts = new Map<string, boolean | undefined>()
-  if (languages) {
-    // Standalone checks already compiled the sources. A checked build must not run loaders again.
-    const sources: (ContentIdentities[number] & { body?: string })[] =
-      compiled ?? (await contentIdentities(context.rootDir, fail))
-    for (const { collection, draft, slug, body } of sources) {
-      if (collection === 'posts' && !draft && slug !== '404')
-        posts.set(slug, body === undefined ? undefined : !isUnlisted(body))
-    }
-  }
   const sitemapEntries = readSitemap(sitemap, !!languages)
   if (!sitemapEntries) fail('dist/sitemap.xml hreflang validation failed: invalid sitemap XML or link structure')
   const sameText = (value: string) => value.replace(/\s+/g, ' ').trim()
@@ -1779,7 +1803,8 @@ async function checkDiscoveryArtifacts(
   }
   if (languages) {
     const expected = new Map<string, string>()
-    for (const [slug, published] of posts) {
+    for (const [slug, { draft, published }] of posts) {
+      if (draft || slug === '404') continue
       const path = publicPathFromSlug(slug)
       const listed = publicSlugs.has(slug)
       if (published !== undefined && published !== listed)
