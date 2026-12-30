@@ -191,6 +191,10 @@ const english = '<xhtml:link rel="alternate" hreflang="en" href="https://cafe.te
 const alias = english.replace('xhtml:link', 'h:link xmlns:h="http://www.w3.org/1999/xhtml"')
 for (const [name, replacement] of Object.entries({
   equivalent: alias,
+  unicodeAlias: alias.replace('h:link xmlns:h', 'æ·x:link xmlns:æ·x'),
+  middleDot: english.replace(' rel=', ' xmlns:·="urn:t" rel='),
+  middleDotStart: english.replace(' rel=', ' xmlns:·x="urn:t" rel='),
+  combiningStart: english.replace(' rel=', ' xmlns:\u0301x="urn:t" rel='),
   xmlLang: alias.replace(' rel=', ' xml:lang="en" rel='),
   defaultNamespace: english.replace('xhtml:link', 'link xmlns="http://www.w3.org/1999/xhtml"'),
   unboundAttribute: english.replace(' rel=', ' bad:href="https://foreign.test/" rel='),
@@ -212,7 +216,7 @@ for (const [name, replacement] of Object.entries({
       expect(xml).toContain(english)
       await write({ 'dist/sitemap.xml': xml.replace(english, replacement) })
       const findings = auditPublication(publication)
-      const valid = ['equivalent', 'xmlLang', 'defaultNamespace'].includes(name)
+      const valid = ['equivalent', 'unicodeAlias', 'xmlLang', 'defaultNamespace'].includes(name)
       await check(dir, valid ? undefined : 'sitemap.xml hreflang')
       if (valid) expect(findings).toEqual([])
       else expect(findings.map(({ file }) => file)).toContain('dist/sitemap.xml')
@@ -284,6 +288,10 @@ for (const [name, anchor, markup, problem] of [
   ],
   ['div', '<head>', '<head><div></div>', '/da/ hreflang'],
   ['image', '<head>', '<head><img src="/tracking.gif">', '/da/ hreflang'],
+  ['nonbreaking separator', '<head>', '<head><meta\u00a0charset="UTF-8">', '/da/ hreflang'],
+  ['ASCII separators', '<head>', '<head><meta\tcharset="UTF-8"><meta\fname="author" content="A\u00a0B">'],
+  ['slash script', '<head>', '<head><script src="https://cafe.test/tools.js" />', '/da/ hreflang'],
+  ['slash style', '<head>', '<head><style />', '/da/ hreflang'],
   ['text', '<head>', '<head>Not metadata', '/da/ hreflang'],
   ['template', '<head>', '<head><template><div><noscript>' + robots + foreign + '</noscript></div></TEMPLATE>'],
   ['before head', '<head>', foreign + '<head>', '/da/ hreflang'],
@@ -314,17 +322,87 @@ for (const [name, anchor, markup, problem] of [
   })
 }
 
-test('an alternate inside noscript alone is missing when scripts are enabled', async () => {
-  await withSite(files, async ({ dir, dist, write }) => {
-    const publication = await buildForDiscovery({ rootDir: dir, logger }, (output) => output)
-    const html = await dist('da/index.html')
-    await write({
-      'dist/da/index.html': html.replace(/<link rel="alternate" hreflang=[^>]+>/, '<noscript>$&</noscript>'),
+for (const [name, replacement] of Object.entries({
+  noscript: '<noscript>$&</noscript>',
+  script: '<script src="https://cafe.test/tools.js" />$&',
+  wrappedScript: '<script src="https://cafe.test/tools.js" />$&</script>',
+  wrappedStyle: '<style />$&</style>',
+  nbsp: '$1\u00a0$2',
+  verticalTab: '$1\u000b$2',
+})) {
+  test('translation links hidden from the browser: ' + name, async () => {
+    await withSite(files, async ({ dir, dist, write }) => {
+      const publication = await buildForDiscovery({ rootDir: dir, logger }, (output) => output)
+      const html = await dist('da/index.html')
+      await write({
+        'dist/da/index.html': html.replace(/(<link rel="alternate") (hreflang=[^>]+>)/, replacement),
+      })
+      await check(dir, '/da/ hreflang')
+      expect(auditPublication(publication).map(({ route }) => route)).toContain('/da/')
     })
-    await check(dir, '/da/ hreflang')
-    expect(auditPublication(publication).map(({ route }) => route)).toContain('/da/')
   })
+}
+
+for (const [type, href] of [
+  ['application/rss+xml', '/feed.xml'],
+  ['application/atom+xml', 'https://cafe.test/atom.xml'],
+  ['Application/Feed+JSON; charset=utf-8', '/feed.json'],
+  ['text/markdown', '/da/index.md'],
+]) {
+  test('language-tagged representations survive on grouped and ungrouped pages: ' + type, async () => {
+    const tag = '<link rel="alternate" type="' + type + '" hreflang="en" href="' + href + '">'
+    await withSite(
+      {
+        ...files,
+        'src/pages/da.html': '<head>' + tag + '</head><h1>Forside</h1>',
+        'src/pages/about.html': '<head>' + tag + '</head><h1>About</h1>',
+        'src/site.json': config([...rows, { path: '/about/', locale: 'da' }]),
+      },
+      async ({ dir, dist }) => {
+        expect(await buildForDiscovery({ rootDir: dir, logger }, auditPublication)).toEqual([])
+        for (const file of ['da/index.html', 'about/index.html']) expect(await dist(file)).toContain(tag.slice(0, -1))
+        await check(dir)
+      },
+    )
+  })
+}
+
+test('language-tagged shell representations leave each route’s own Markdown target checked', async () => {
+  const rss = feed.replace(' href=', ' hreflang="en" href=')
+  const markdown = '<link rel="alternate" type="text/markdown" hreflang="en" href="/index.md">'
+  await withSite(
+    { ...files, 'src/shell.html': files['src/shell.html'].replace(feed, rss + markdown) },
+    async ({ dir, dist, write }) => {
+      expect(await buildForDiscovery({ rootDir: dir, logger }, auditPublication)).toEqual([])
+      const html = await dist('da/index.html')
+      expect(html).toContain(rss + markdown)
+      await check(dir)
+      await write({ 'dist/da/index.html': html.replace('href="/da/index.md"', 'href="/index.md"') })
+      await check(dir, 'HTML Markdown target')
+    },
+  )
 })
+
+for (const type of ['text/html', 'application/xhtml+xml', 'application/rss+xml', 'text/markdown', 'unknown']) {
+  test('a type cannot hide a generated wrong-language link: ' + type, async () => {
+    await withSite(files, async ({ dir, dist, write }) => {
+      const publication = await buildForDiscovery({ rootDir: dir, logger }, (output) => output)
+      const html = await dist('da/index.html')
+      const link = html.match(/<link rel="alternate" hreflang="en"[^>]+>/)?.[0]
+      if (!link) throw new Error('Missing translation')
+      const wrong = link.replace('hreflang="en"', 'hreflang="fr" type="' + type + '"')
+      const replacements = [wrong, link + wrong]
+      if (type === 'application/rss+xml' || type === 'text/markdown') {
+        replacements.push(link.replace('hreflang=', 'type="' + type + '" hreflang='))
+      }
+      for (const replacement of replacements) {
+        await write({ 'dist/da/index.html': html.replace(link, replacement) })
+        await check(dir, '/da/ hreflang')
+        expect(auditPublication(publication).map(({ route }) => route)).toContain('/da/')
+      }
+    })
+  })
+}
 
 test('opting out rejects stale generated links and preserves legacy authored alternates', async () => {
   await withSite(files, async ({ dir, write, dist }) => {

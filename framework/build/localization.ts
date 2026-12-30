@@ -167,6 +167,11 @@ function alternate(token: HtmlToken) {
   if (locale === undefined) return
   const rel = decodeEntities(readAttr(token.attrs, 'rel') ?? '')
   if (!/(?:^|[\t\n\f\r ])alternate(?:[\t\n\f\r ]|$)/i.test(rel)) return
+  // A feed or Markdown document can have a language of its own. It cannot
+  // substitute for a renderer-owned HTML translation, even with the same URL.
+  const type = decodeEntities(readAttr(token.attrs, 'type') ?? '')
+  if (/^[\t\n\f\r ]*(?:application\/(?:rss\+xml|atom\+xml|feed\+json)|text\/markdown)[\t\n\f\r ]*(?:;|$)/i.test(type))
+    return readAttr(token.attrs, 'data-snz-hreflang') === undefined ? undefined : null
   return { locale: decodeEntities(locale), canonical: decodeEntities(readAttr(token.attrs, 'href') ?? '') }
 }
 
@@ -189,12 +194,16 @@ export function noindex(content: string) {
 // body starts. Text can start the body even before the shell's opening <head>.
 export function translationHead(html: string, localized: boolean) {
   if (!localized && !html.includes('data-snz-hreflang')) return { alternates: undefined, unlisted: false }
+  // The component scanner accepts JS whitespace. Only ASCII whitespace separates
+  // HTML names and attributes. Character references preserve the other characters
+  // as data until the normal value decoding step.
+  html = html.replace(/^\uFEFF/, '').replace(/[^\S\t\n\f\r ]/g, (char) => '&#' + char.charCodeAt(0) + ';')
   const links: Alternate[] = []
   const tokens = normalizedTags(html)
-  let cursor = html.startsWith('\uFEFF') ? 1 : 0
+  let cursor = 0
   let afterHead = false
   let noscript = false
-  let conditional = false
+  let invalid = false
   let unlisted = false
   for (const token of tokens) {
     const { name } = token
@@ -214,7 +223,9 @@ export function translationHead(html: string, localized: boolean) {
       continue
     }
     if (!HEAD_TAG.test(name)) break
-    if (name === 'title' || name === 'template' || name === 'noframes') {
+    // Paired script/style elements arrive as one raw token. In HTML a trailing
+    // slash on an opening tag still leaves the following text inside the element.
+    if (token.kind === 'open' && /^(?:title|template|noframes|script|style)$/.test(name)) {
       const end = closingToken(tokens, name)
       if (!end) break
       cursor = end.end
@@ -224,11 +235,11 @@ export function translationHead(html: string, localized: boolean) {
       unlisted ||= noindex(decodeEntities(readAttr(token.attrs, 'content') ?? ''))
     if (name !== 'link' || (!localized && readAttr(token.attrs, 'data-snz-hreflang') === undefined)) continue
     const link = alternate(token)
-    if (!link) continue
-    if (noscript) conditional = true
-    links.push(link)
+    if (link === undefined) continue
+    if (noscript || link === null) invalid = true
+    else links.push(link)
   }
-  return { alternates: conditional ? null : links, unlisted }
+  return { alternates: invalid ? null : links, unlisted }
 }
 
 function elements(node: Bun.XML.Node) {
@@ -243,7 +254,9 @@ function sitemapName(node: Bun.XML.Node, ...parents: Bun.XML.Node[]) {
   // Accept only STTC's link fields, xml:lang and namespace declarations.
   for (const [key, uri] of Object.entries(node.attributes)) {
     if (key === 'xml:lang' || (name === 'link' && ['rel', 'hreflang', 'href'].includes(key))) continue
-    if (key !== 'xmlns' && (!/^xmlns:(?![.\d-])[^:]+$/.test(key) || !uri.trim())) return
+    // Bun already validates XML NameChar throughout the attribute. A prefix is
+    // an NCName: no colon, and no continuation-only NameChar at its start.
+    if (key !== 'xmlns' && (!/^xmlns:(?![\u0300-\u036f.\d\u00b7\u203f\u2040-])[^:]+$/u.test(key) || !uri.trim())) return
     if (key === 'xmlns:xmlns' || uri === 'http://www.w3.org/2000/xmlns/') return
     if ((key === 'xmlns:xml') !== (uri === 'http://www.w3.org/XML/1998/namespace')) return
   }

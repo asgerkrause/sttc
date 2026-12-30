@@ -95,7 +95,7 @@ To opt in, use `<html lang="{{locale}}">` in the shell and add `localization` to
 
 The two home pages share a `group`. Each keeps its own canonical URL and links to both languages, including itself, in the HTML head and `sitemap.xml`. The Danish post has no group and receives no `hreflang` links.
 
-Use a nonempty group name without leading or trailing whitespace. List at least two public paths per group, each with a distinct locale after normalization. List a default-language page explicitly when it belongs to a group. STTC never infers translations from paths. Remove hand-written language alternates when enabling localization. Keep Markdown and feed links.
+Use a nonempty group name without leading or trailing whitespace. List at least two public paths per group, each with a distinct locale after normalization. List a default-language page explicitly when it belongs to a group. STTC never infers translations from paths. Remove hand-written HTML language alternates when enabling localization. Markdown, RSS, Atom and JSON Feed links can keep their own `hreflang` when you set their `type` to `text/markdown`, `application/rss+xml`, `application/atom+xml` or `application/feed+json`, respectively.
 
 Put visible text and body elements such as `<img>` and `<div>` inside `<body>`. They can start the body before the generated links. Browsers can still attach `<link>` and `<meta>` tags between `</head>` and `<body>` to the head. Translation links must work with and without JavaScript. A link inside `<noscript>` works only when scripts are disabled. Rebuild after removing localization to clear the generated links.
 

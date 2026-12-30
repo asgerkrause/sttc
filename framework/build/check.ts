@@ -1485,6 +1485,14 @@ function readDiscoveryHead(page: Page, localized = false, active?: Set<HtmlToken
   for (const link of openTags(head, 'link')) {
     if (active && !active.has(link)) continue
     const key = `${attrOf(link, 'rel')}:${attrOf(link, 'type') ?? ''}`
+    // A translated Markdown link in the shell can precede this route's own alias.
+    if (
+      localized &&
+      key === 'alternate:text/markdown' &&
+      readAttr(link.attrs, 'hreflang') !== undefined &&
+      readAttr(link.attrs, 'data-snz-head') === undefined
+    )
+      continue
     links.set(key, [...(links.get(key) ?? []), attrOf(link, 'href') ?? ''])
   }
   const [root] = openTags(head, 'html')
@@ -1557,7 +1565,8 @@ async function checkDiscoveryArtifacts(
       problem(`canonical must be ${canonical}`)
     const listed = entriesByCanonical.get(canonical) ?? []
     const expected = !languages || unlisted || slug === '404' ? [] : languages.forPath(path).alternates
-    if (discovery.alternates === null) problem('hreflang links must stay in the document head with and without scripts')
+    if (discovery.alternates === null)
+      problem('hreflang links must represent HTML in the head with and without scripts')
     else if (!matchesAlternates(expected, discovery.alternates)) problem('hreflang links disagree with src/site.json')
     if (!matchesAlternates(expected, listed[0]?.alternates))
       problem('sitemap.xml hreflang links disagree with src/site.json')
