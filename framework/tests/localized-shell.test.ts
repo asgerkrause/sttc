@@ -464,6 +464,44 @@ for (const runtime of [undefined, 'none']) {
     })
   }
 
+  test(`og:locale follows the rejected tag through shell composition (${mode})`, async () => {
+    const file = 'src/shell.html'
+    const meta = '<meta property="og:locale" content="en_US">'
+    const example = (tag: string) => `<Example>${tag}</Example>`
+    await withSite(
+      {
+        ...pages,
+        'src/site.json': config([danish], { runtime }),
+        'src/components/Example.html': '<template>{{slot}}</template>',
+        'src/components/Generated.html': meta,
+      },
+      async ({ build, write }) => {
+        for (const before of [
+          example(meta),
+          example(meta.replace('en_US', 'da_DK')),
+          '<meta name="generator" property="og:locale" content="Other">',
+        ]) {
+          const source = (tag: string) =>
+            shell.replace(
+              '<meta charset="UTF-8">',
+              `${before}\n{#if isLocale.fr}\nunused{:else if isLocale.da-DK}\n${tag}\n{/if}`,
+            )
+          await write({ [file]: source('') })
+          await build()
+          for (const tag of [meta, `<noscript>${meta}</noscript>`, '<Generated />']) {
+            await write({ [file]: source(tag) })
+            await expect(build()).rejects.toMatchObject({
+              file,
+              line: tag === '<Generated />' ? 6 : 7,
+              message: expect.stringContaining('og:locale'),
+              hint: expect.stringMatching(/remove/i),
+            })
+          }
+        }
+      },
+    )
+  })
+
   for (const file of ['src/shell.html', 'src/pages/da.html']) {
     test(`rejects an active authored og:locale in ${file} only on localized sites (${mode})`, async () => {
       const meta = '<meta content="en_US" property="og&#58;locale">'

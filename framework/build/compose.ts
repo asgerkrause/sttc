@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from 'async_hooks'
 import { buildErrorAt, BuildError, lineOf, type BuildErrorFrame } from './errors'
 import { resolveImageAttrs, type ImageMeta } from './images'
 import { rejectStyleInRoute } from './extract-css'
-import { HEAD_WRAPPER_RE } from './extract-js'
+import { extractShellHeadScripts, HEAD_WRAPPER_RE } from './extract-js'
 import { absoluteUrl, buildSchemaGraph } from './seo'
 import { loadSiteConfig as readSiteConfig, localization } from './site-config'
 import { buildYear } from './source-files'
@@ -29,7 +29,7 @@ import {
   type ComponentMatch,
   type HtmlToken,
 } from './tags'
-import { dropLines, LINE_MARK_END_RE, lineMark, readLine, signLines, SLOT_MARK_RE, slotMark } from './marks'
+import { dropLines, LINE_MARK_END_RE, readLine, signLines, SLOT_MARK_RE, slotMark } from './marks'
 import { decodeEntities, escapeHtml } from './html'
 import {
   html as safeHtml,
@@ -204,18 +204,10 @@ function localeMetaIndex(html: string) {
   }
 }
 
-function rejectLocaleMeta(html: string, file: string, source = html, locale?: string) {
+function rejectLocaleMeta(html: string, file: string, source = html, ranges?: PostRanges) {
   const index = localeMetaIndex(html)
   if (index === undefined) return
-  // Only on failure, replay branch selection with source offsets before identical meta tags.
-  let at: number | undefined
-  if (locale && source !== html) {
-    const marked = source.replace(/<meta\b/gi, (tag: string, offset: number) => lineMark(offset) + tag)
-    const selected = renderTemplate(marked, { isLocale: { [locale]: true } }, { file })
-    const active = localeMetaIndex(selected)
-    const mark = active === undefined ? undefined : selected.slice(0, active).match(LINE_MARK_END_RE)
-    if (mark) at = Number(mark[1])
-  }
+  const at = ranges?.copies.find((copy) => copy.start === index)?.origin
   throw buildErrorAt(
     'The renderer supplies og:locale for localized routes',
     at === undefined ? html : source,
@@ -225,7 +217,7 @@ function rejectLocaleMeta(html: string, file: string, source = html, locale?: st
 }
 
 /** STTC supplies the generator for every page, including pages without a route head. */
-function withoutGenerator(html: string) {
+function withoutGenerator(html: string, ranges?: PostRanges) {
   let out = ''
   let cursor = 0
   for (const { kind, name, attrs, index, end } of documentTokens(htmlTokens(html))) {
@@ -234,6 +226,7 @@ function withoutGenerator(html: string) {
     if (name.toLowerCase() !== 'meta' || decodeEntities(readAttr(attrs, 'name') ?? '').toLowerCase() !== 'generator')
       continue
     out += html.slice(cursor, index)
+    ranges?.replace(out.length, out.length + end - index, 0)
     cursor = end
   }
   return out + html.slice(cursor)
@@ -270,7 +263,7 @@ export type RouteComposeInput = {
 
 export type PostBlock = { start: number; end: number; html: string }
 
-type PostRange = { start: number; end: number; plain: boolean }
+type PostRange = { start: number; end: number; plain: boolean; origin?: number }
 type PostPoint = { at: number; kind: 'gap' | 'discarded' | 'block'; block?: PostBlock; owner?: PostRange }
 // The same diagnostic marks as LINE_MARK_END_RE, anywhere in a fragment.
 const LINE_MARKS = new RegExp(LINE_MARK_END_RE.source.slice(0, -1), 'g')
@@ -287,8 +280,7 @@ class PostRanges {
   }
 
   append(other: PostRanges, offset: number) {
-    for (const { start, end, plain } of other.copies)
-      this.copies.push({ start: start + offset, end: end + offset, plain })
+    for (const copy of other.copies) this.copies.push({ ...copy, start: copy.start + offset, end: copy.end + offset })
     for (const point of other.points) this.points.push({ ...point, at: point.at + offset })
   }
 
@@ -298,7 +290,7 @@ class PostRanges {
     const part = new PostRanges()
     for (const copy of this.copies) {
       if (copy.start >= start && copy.end <= end)
-        part.copies.push({ start: offset + copy.start - start, end: offset + copy.end - start, plain: copy.plain })
+        part.copies.push({ ...copy, start: offset + copy.start - start, end: offset + copy.end - start })
     }
     for (const point of this.points) {
       if (!point.owner && point.at >= start && point.at <= end)
@@ -1104,6 +1096,7 @@ export function createComposer(
     ranges?.lines(signed, true)
     const composed = await compose(pruneUnsetFields(signed, file, ranges), file, [], ranges)
     if (post && ranges) finishPost(post, ranges, composed)
+    else ranges?.lines(composed, false)
     // A slot can move a link into a comment or text. Match only tags the checker sees after expansion.
     const links = options.linkSources
     if (
@@ -1329,22 +1322,45 @@ export function createComposer(
       locale: locale ?? site.locale ?? 'en',
       scroll,
     }
-    let substituted = renderPlaceholders(raw, shellVars, {
-      site,
-      placeholders: true,
-      preserveUnknownPlaceholders: true,
-    })
-    if (scroll === 'native') {
-      substituted = substituted.replace(/\s+data-scroll=(['"])[^'"]*\1/i, '')
-      if (site.runtime !== 'none')
-        substituted = substituted.replace(
-          /\n?[ \t]*<script\b[^>]*\bsrc=(['"])\/assets\/js\/scroll\.js\1[^>]*><\/script>[ \t]*/i,
-          '',
-        )
+    function substitute(input: string) {
+      let substituted = renderPlaceholders(input, shellVars, {
+        site,
+        placeholders: true,
+        preserveUnknownPlaceholders: true,
+      })
+      if (scroll === 'native') {
+        substituted = substituted.replace(/\s+data-scroll=(['"])[^'"]*\1/i, '')
+        if (site.runtime !== 'none')
+          substituted = substituted.replace(
+            /\n?[ \t]*<script\b[^>]*\bsrc=(['"])\/assets\/js\/scroll\.js\1[^>]*><\/script>[ \t]*/i,
+            '',
+          )
+      }
+      return substituted
     }
-    const shell = withoutGenerator(await composeAuthored(substituted, fileHint))
+    const substituted = substitute(raw)
+    // Only trace potential conflicts. Replay selection and extraction on a separate
+    // copy, then carry each opening "<" through the real slot and generator edits.
+    let ranges: PostRanges | undefined
+    if (locale && /property\s*=/i.test(substituted) && /og:locale|&#|&colon;/i.test(substituted)) {
+      const marked = source.replace(/<meta\s/gi, (tag: string, at: number) => slotMark(at) + tag)
+      const selected =
+        source === raw
+          ? marked
+          : extractShellHeadScripts(renderTemplate(marked, { isLocale: { [locale]: true } }, { file: fileHint })).html
+      const tracked = new PostRanges()
+      let removed = 0
+      const clean = substitute(selected).replace(SLOT_MARK_RE, (mark: string, origin: string, at: number) => {
+        const start = at - removed
+        tracked.copies.push({ start, end: start + 1, plain: false, origin: Number(origin) })
+        removed += mark.length
+        return ''
+      })
+      if (clean === substituted) ranges = tracked
+    }
+    const shell = withoutGenerator(await composeAuthored(substituted, fileHint, ranges), ranges)
     if (locale) {
-      rejectLocaleMeta(shell, fileHint, source, locale)
+      rejectLocaleMeta(shell, fileHint, source, ranges)
       const root = documentTokens(htmlTokens(shell)).find(
         (token) => token.kind === 'open' && token.name.toLowerCase() === 'html',
       )
