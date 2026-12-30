@@ -445,23 +445,26 @@ async function opaquePreview(bytes: Buffer) {
   return transparent ? null : previewUrl(bytes)
 }
 
-// Reconstruct only the images in a disputed generated page. Never consult or seed the build cache.
-export async function publishedImageMeta(root: string, dist: string, names: Set<string>) {
+// A custom Image can omit imgMain. Resolve its input before the template branches,
+// using only published files and the source inventory, never the build cache.
+export function publishedImageMeta(root: string, dist: string) {
   const meta: Record<string, ImageMeta> = {}
-  if (!names.size) return meta
-  const masters = await masterNames(await imageSourceRoots(root))
+  let inventory: Promise<Set<string>> | undefined
   const dir = join(dist, 'assets/images')
-  if (!cacheDirectory(dir, dist)) return meta
   const read = async (file: string) => {
     const path = join(dir, file)
     if (!lstatSync(path).isFile()) throw new BuildError('Expected a published image file')
     return readFile(path)
   }
-  for (const name of names) {
-    if (!masters.has(name) || name === 'og') continue
-    const bytes = await read(imageNameFromSrc(name) + '.webp')
+  return async (src: string) => {
+    const name = imageNameFromSrc(src)
+    if (Object.hasOwn(meta, name)) return meta
+    const masters = await (inventory ??= imageSourceRoots(root).then(masterNames))
+    if (!masters.has(name) || name === 'og' || !cacheDirectory(dir, dist))
+      throw new BuildError(`Cannot verify published image "${name}"`)
+    const bytes = await read(name + '.webp')
     const { width, height } = await new Bun.Image(bytes).metadata()
-    if (!width || !height) continue
+    if (!width || !height) throw new BuildError(`Missing dimensions for published image "${name}"`)
     const variants: ImageVariant[] = []
     for (const edge of variantEdges(Math.max(width, height))) {
       const file = variantFile(name, edge, masters)
@@ -469,8 +472,8 @@ export async function publishedImageMeta(root: string, dist: string, names: Set<
       if (variant.width) variants.push({ file, width: variant.width })
     }
     meta[name] = { width, height, variants, preview: (await opaquePreview(bytes)) ?? undefined }
+    return meta
   }
-  return meta
 }
 
 /** One webp per master — Bun.Image resize + webp at build */

@@ -484,7 +484,7 @@ export type Composer = ReturnType<typeof createComposer>
 export function createComposer(
   templates: Map<string, string>,
   schemas: Map<string, ComponentSchema>,
-  getImageMeta: () => Record<string, ImageMeta>,
+  getImageMeta: (src: string) => Record<string, ImageMeta> | Promise<Record<string, ImageMeta>>,
   onInstance?: (inst: ComposeInstance) => void,
   /** Names of components that have a lifecycle <script>. Their root gets data-snz-component. */
   scriptsByComponent?: Set<string>,
@@ -718,7 +718,8 @@ export function createComposer(
 
   async function enrichComponentAttrs(call: ComponentMatch, attrs: Record<string, string>): Promise<TemplateContext> {
     if (call.name === 'Image') {
-      const resolved = resolveImageAttrs(getImageMeta(), attrs)
+      const meta = getImageMeta(attrs.src ?? '')
+      const resolved = resolveImageAttrs(meta instanceof Promise ? await meta : meta, attrs)
       return { ...resolved, imgMain: safeHtml(resolved.imgMain) }
     }
 

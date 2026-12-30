@@ -1157,18 +1157,11 @@ async function matchesUnlistedIndex(context: BuildContext, page: Page, source: s
   const [open, close, ...rest] = [...documentTokens(page.tokens)].filter((token) => token.name.toLowerCase() === 'main')
   if (open?.kind !== 'open' || close?.kind !== 'close' || rest.length) return false
   const { templates, schemas, scripts, data } = await prepareComponents(context.componentsDir, context.rootDir)
-  const names = new Set<string>()
-  for (const img of openTags(page.tags, 'img')) {
-    if (img.index < open.end || img.index >= close.index) continue
-    const name = attrOf(img, 'src')?.match(/^\/assets\/images\/([A-Za-z0-9._-]+)\.webp$/)?.[1]
-    if (name) names.add(name)
-  }
-  const images = await publishedImageMeta(context.rootDir, context.distDir, names)
   const instances: ComposeInstance[] = []
   const composer = createComposer(
     templates,
     schemas,
-    () => images,
+    publishedImageMeta(context.rootDir, context.distDir),
     (instance) => instances.push(instance),
     new Set(scripts.keys()),
     data,

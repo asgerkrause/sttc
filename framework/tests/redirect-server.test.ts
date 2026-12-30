@@ -418,6 +418,42 @@ for (const [template, slug] of [
   ['tags', 'tags/fun'],
   ['posts-index', 'insights'],
 ]) {
+  test(`unlisted ${template} resolves Image even when its template omits imgMain`, async () => {
+    const image = await launchImage()
+    await withSite(
+      {
+        ...articles,
+        'src/images/og.png': image,
+        'src/images/guide.jpg': await new Bun.Image(image).jpeg().bytes(),
+        'src/components/Image.html': '<figure>{#if alt}{{imgMain}}{:else}Preview{/if}</figure>',
+        'src/components/Cover.html': '<div><Image src="{{asset}}" alt="" /></div>',
+        'content/posts/story.md': post.replace('Fun, Deep Work', 'Fun'),
+        'content/indexes/insights.md': draft,
+        [`src/templates/${template}.html`]:
+          '<head><SEO title="Index" unlisted /></head><h1>Index</h1>' +
+          (template === 'tags' ? '<Image src="guide" alt="" />' : '<Cover asset="guide" />') +
+          '{{items}}',
+        'vercel.json': config({ ...english, destination: '/' }),
+      },
+      async ({ dir, build, dist, write }) => {
+        const context = createBuildContext({ rootDir: dir })
+        await build(['--launch'])
+        const path = slug + '/index.html'
+        const html = await dist(path)
+        expect(html).toContain('<figure>Preview</figure>')
+        expect(html).not.toContain('<img ')
+        await rm(join(dir, 'node_modules/.cache'), { recursive: true, force: true })
+        for (const launch of [false, true]) expect((await runChecks({ context, launch })).errors).toEqual([])
+        expect(await dist(path)).toBe(html)
+        expect(await Bun.file(join(dir, 'node_modules/.cache/sttc/images/guide.json')).exists()).toBe(false)
+        await write({ ['dist/' + path]: html.replace('Preview', 'Private draft') })
+        expect((await runChecks({ context, launch: true })).errors.join()).toContain(
+          'draft content emitted to dist/' + slug + '/',
+        )
+      },
+    )
+  })
+
   test(`unlisted ${template} owns its output but never a stale unlisted draft`, async () => {
     const source = '<head><SEO title="Index" unlisted /></head><Section><h1>Index</h1>{{items}}</Section>'
     const collection = template === 'tags' ? topics : indexes
