@@ -38,6 +38,9 @@ test('checked CSS saves preserve documents, companions and the next page edit', 
     mkdirSync(path('src/data'))
     write('src/data/.notice.json', '{"label":"Before"}')
     write('src/styles/local.css', 'body{color:green}')
+    const reserved = ['components.CSS', 'Components.deadbeef.Css', 'Styles.abc.CSS']
+    const neighbor = 'components.theme.CSS'
+    for (const name of [...reserved, neighbor]) write('src/styles/' + name, 'aside{color:teal}')
     write('src/styles/test.woff2', 'font')
     write(css, '@import "./styles/local.css";')
     mkdirSync(path('outside'))
@@ -90,6 +93,13 @@ test('checked CSS saves preserve documents, companions and the next page edit', 
       }
       const full = '5 routes'
       const fast = 'styles'
+      async function checkStylesheets() {
+        for (const name of reserved) expect((await fetch(server.url + '/assets/css/' + name)).status).toBe(404)
+        const kept = await fetch(server.url + '/assets/css/' + neighbor)
+        expect(kept.status).toBe(200)
+        expect(await kept.text()).toBe('aside{color:teal}')
+      }
+      await checkStylesheets()
       write('src/data/.notice.json', '{"label":"After"}')
       await save(full, () => write(css, 'body{color:salmon}'))
       write('dist/llms-full.txt', 'tampered')
@@ -105,8 +115,10 @@ test('checked CSS saves preserve documents, companions and the next page edit', 
       rmSync(path(catalog))
       write('outside/extra.css', 'body{color:salmon}')
       await save(fast, () => write(css, '@import "../outside/extra.css";'))
+      await checkStylesheets()
       write('outside/extra.css', 'body{color:gold}')
       await save(fast, () => write(css, '@import "../outside/extra.css"; @import "./styles/local.css";'))
+      await checkStylesheets()
       write('src/images/.gitkeep', 'changed')
       await save(full, () => write(css, '@import "./styles/local.css";'))
       rmSync(path('src/images/.gitkeep'))

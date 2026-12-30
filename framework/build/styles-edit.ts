@@ -7,7 +7,7 @@ import { prepareComponents } from './components'
 import { writeComponentsReadme } from './docs'
 import { processOgImage, pruneStaleImages, sourceOgImagePath } from './images'
 import type { BuildContext } from './build-context'
-import { bundleProjectCss } from './extract-css'
+import { bundleComponentCss, bundleProjectCss } from './extract-css'
 import { writeAppJs, writeRouterJs } from './extract-js'
 import { outputRootStamp, outputStamp, type Snapshot } from './incremental'
 import { sourceAppFile, sourceRouterFile, sourceStylesDir, sourceStylesFile } from './paths'
@@ -122,6 +122,8 @@ export async function stageStyles(
   const css = join(stage, 'assets/css')
   const bundle = await bundleProjectCss(sourceStylesFile(rootDir), sourceStylesDir(rootDir), css)
   if (!bundle || !Bun.deepEquals(bundle.fontPreloads, prior.fontPreloads)) return
+  // Remove reserved copies before restoring the verified component bundle.
+  await bundleComponentCss([], css)
   const { templates, schemas } = await prepareComponents(context.componentsDir, rootDir)
   checkLock()
   await writeComponentsReadme(rootDir, templates, schemas)
