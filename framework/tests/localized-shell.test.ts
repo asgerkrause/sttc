@@ -51,13 +51,10 @@ function config(localization: unknown, extra = {}) {
   return JSON.stringify({ ...site, ...extra, localization }, null, 2)
 }
 
-test('rejects groups at the source, even a complete pair, and points at the shell for wrong lang', async () => {
+test('rejects a lone translation at the source and points at the shell for wrong lang', async () => {
   await withSite(pages, async ({ write, build }) => {
     await write({
-      'src/site.json': config([
-        { path: '/', locale: 'en', group: 'home' },
-        { ...danish, group: 'home' },
-      ]),
+      'src/site.json': config([{ path: '/', locale: 'en', group: 'home' }]),
     })
     await expect(build()).rejects.toMatchObject({
       file: 'src/site.json',
@@ -266,8 +263,12 @@ test('dev publishes complete shell edits and rolls back invalid assignments thro
   const configFile = 'src/site.json'
   const source = 'src/pages/da/extra.html'
   const extra = { path: '/da/extra/', locale: 'da-DK' }
+  const pair = (translation: typeof price) => [
+    { path: '/prices/', locale: 'en-US', group: 'prices' },
+    { ...translation, group: 'prices' },
+  ]
   await withSite(
-    { ...pages, ...moves, [source]: '<h1>Extra</h1>', [configFile]: config([danish, price]) },
+    { ...pages, ...moves, [source]: '<h1>Extra</h1>', [configFile]: config([danish, ...pair(price)]) },
     async ({ dir, write, dist }) => {
       const dev = await startServer(dir, repo, 'dev')
       try {
@@ -298,7 +299,11 @@ test('dev publishes complete shell edits and rolls back invalid assignments thro
             expect(await response.text()).toContain(expected.split('</body>')[0])
           })
         }
-        await save(configFile, config([danish, extra]), price.path)
+        const english = 'prices/index.html'
+        expect(await dist(english)).toContain('hreflang="da-DK" href="https://cafe.test/da/priser/"')
+        await save(configFile, config([danish, ...pair(extra)]), price.path)
+        const reassigned = await dist(english)
+        expect(reassigned).toContain('hreflang="da-DK" href="https://cafe.test/da/extra/"')
         expect(await dist('da/priser/index.html')).toContain('lang="en-US"')
         expect(await dist('da/extra/index.html')).toContain('lang="da-DK"')
         await save('src/shell.html', shell.replace('Kontakt', 'Skriv'), extra.path)
@@ -311,8 +316,10 @@ test('dev publishes complete shell edits and rolls back invalid assignments thro
         expect(await next()).toContain('build-error')
         expect((await fetch(dev.url + '/da/priser/')).status).toBe(500)
         expect(await dist('da/extra/index.html')).toBe(before)
+        expect(await dist(english)).toContain('hreflang="da-DK" href="https://cafe.test/da/extra/"')
         const redirects = { redirects: 'vercel.json' }
-        await save(configFile, config([price], redirects), price.path)
+        await save(configFile, config(pair(price), redirects), price.path)
+        expect(await dist(english)).toContain('hreflang="da-DK" href="https://cafe.test/da/priser/"')
         expect(await dist('da/priser/index.html')).toContain('Skriv')
         const move = await fetch(dev.url + '/old/', { redirect: 'manual' })
         expect(move.status).toBe(308)

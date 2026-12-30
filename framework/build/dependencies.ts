@@ -5,6 +5,7 @@ import { assetCandidates, attrAssetRefs, extractBuiltPublicAssetRefs } from './c
 import type { ComposeInstance } from './compose'
 import type { ContentCollectionConfig, ContentRoute } from './content'
 import type { ImageMeta, ImageSourceRoot } from './images'
+import type { Alternate } from './localization'
 import { decodeEntities } from './html'
 import { slugify } from './markdown'
 import type { RouteOwner } from './route-graph'
@@ -303,8 +304,12 @@ export class DependencyCapture {
     }
   }
 
-  route(owner: RouteOwner, links: string[]) {
+  route(owner: RouteOwner, links: string[], alternates: readonly Alternate[] = []) {
     const path = publicPathFromSlug(owner.slug)
+    for (const { canonical } of alternates) {
+      const target = decodePath(new URL(canonical).pathname)
+      if (target !== path) add(this.incoming, target, path)
+    }
     for (const link of links) {
       const target = link.replace(/\/index\.html$/, '/')
       add(this.incoming, target.endsWith('/') ? target : target + '/', path)

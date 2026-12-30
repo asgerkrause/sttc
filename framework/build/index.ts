@@ -11,7 +11,7 @@ import {
 } from 'fs'
 import { mkdir, readdir, readFile, rename, rm, writeFile } from 'fs/promises'
 import { join } from 'path'
-import { createComposer, runtimeRequired, staticMarkup, staticNavigation } from './compose'
+import { createComposer, extractAuthoredRoute, runtimeRequired, staticMarkup, staticNavigation } from './compose'
 import { fontPreloadsFromCss } from './fonts'
 import { DependencyCapture } from './dependencies'
 import { prepareComponents } from './components'
@@ -19,7 +19,6 @@ import {
   bundleComponentCss,
   bundleProjectCss,
   bundleRouteCss,
-  extractRouteStyleBlocks,
   injectComponentStylesLink,
   injectFontPreloads,
   injectGlobalStylesLink,
@@ -27,7 +26,6 @@ import {
 } from './extract-css'
 import {
   componentScriptBlocks,
-  extractRouteTopScripts,
   extractShellHeadScripts,
   routeScriptBlocks,
   writeAppJs,
@@ -78,7 +76,6 @@ import { feedMarkdown, shellExcludesMarkdown } from './markdown-output'
 import { diagnostic, printJsonResult, BuildError, UnsafeBuildPath, type BuildErrorFrame } from './errors'
 import { copyAssetsTo, copyTree } from './assets'
 import { autoGenerateIndexes } from './generated-routes'
-import { extractTemplateData } from './template-data'
 import { renderTemplate } from './template-directives'
 import { runChecks, failOnReport, type CheckReport } from './check'
 import { ROUTE_HEAD_END, routeSchemaExtras, writeDiscovery, type RouteRecord } from './discovery'
@@ -1011,14 +1008,16 @@ async function buildInto(
     if (inputs) pageHashes.push(pageInput(route.sourceRel, source))
     const structure = capture && pageMarkup(source)
     if (structure) structures.set(route.slug, structure)
-    const routeRaw = markLines(source, 'links')
-    const { html: routeHtml, data: routeData } = await extractTemplateData(routeRaw, {
+    const {
+      body,
+      css,
+      scripts,
+      data: routeData,
+    } = await extractAuthoredRoute(source, {
       file: route.sourceRel,
       onData: dependencies?.data,
       projectRoot: context.rootDir,
     })
-    const { body: withoutScripts, scripts } = extractRouteTopScripts(routeHtml, route.sourceRel)
-    const { html: body, css } = extractRouteStyleBlocks(withoutScripts)
     const cssAsset = !planOnly && (await bundleRouteCss(route.slug, css, componentsCssDir, outputs?.writeSync))
     if (cssAsset) dependencies?.routeStyles.add(route.sourceRel)
     await routeGraph.compose(staticOwners[index]!, body, {
@@ -1178,9 +1177,9 @@ async function buildInto(
   if (dependencies)
     for (const { slug, internalLinks } of routeRecords) {
       const owner = routeGraph.get(slug)
-      if (owner) dependencies.route(owner, internalLinks)
+      if (owner) dependencies.route(owner, internalLinks, languages?.forPath(publicPathFromSlug(slug)).alternates)
     }
-  await writeSitemap(context.distDir, site.url, routeRecords.filter(isPublicRoute), outputs?.write)
+  await writeSitemap(context.distDir, site.url, routeRecords.filter(isPublicRoute), outputs?.write, languages)
   await writeRobots(context.distDir, site.url, site.robots?.groups, outputs?.write)
   const feedPosts = posts.map((post) => {
     const body = feedBodies.get(post.slug)

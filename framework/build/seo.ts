@@ -1,6 +1,7 @@
 import { writeFile } from 'fs/promises'
 import { join } from 'path'
 import { publicPathFromSlug } from '../runtime/lib/paths.js'
+import type { parseLocalization } from './localization'
 
 export type SiteContact = {
   email?: string
@@ -384,6 +385,7 @@ export async function writeSitemap(
   siteUrl: string,
   routes: SitemapRoute[],
   write: (path: string, contents: string) => Promise<void> = writeFile,
+  languages?: ReturnType<typeof parseLocalization>,
 ) {
   const entries = new Map<string, string | undefined>()
   for (const route of routes) {
@@ -392,13 +394,19 @@ export async function writeSitemap(
     entries.set(publicPathFromSlug(slug), sitemapLastModified(route))
   }
 
+  let namespace = ''
   const lines = [...entries.entries()].map(([path, lastModified]) => {
     const lastmod = lastModified ? `<lastmod>${lastModified}</lastmod>` : ''
+    let links = ''
+    for (const { locale, canonical } of languages?.forPath(path).alternates ?? []) {
+      namespace = ' xmlns:xhtml="http://www.w3.org/1999/xhtml"'
+      links += `<xhtml:link rel="alternate" hreflang="${locale}" href="${canonical.replaceAll('&', '&amp;')}" />`
+    }
     // A URL has no other character that XML reserves.
-    return `  <url><loc>${absoluteUrl(siteUrl, path).replaceAll('&', '&amp;')}</loc>${lastmod}</url>`
+    return `  <url><loc>${absoluteUrl(siteUrl, path).replaceAll('&', '&amp;')}</loc>${lastmod}${links}</url>`
   })
   const xml = `<?xml version="1.0" encoding="UTF-8"?>
-<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"${namespace}>
 ${lines.join('\n')}
 </urlset>
 `

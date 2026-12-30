@@ -12,6 +12,7 @@ import type { Publication } from './index'
 import { BuildError } from './errors'
 import { decodeEntities, extractHtmlMetadata } from './html'
 import { isJsonObject, type Json, type JsonObject } from './json'
+import { markupTokens, matchesAlternates, metadataTokens, noindex, readSitemap, translationHead } from './localization'
 import { htmlToMarkdown } from './markdown-output'
 import { absoluteUrl, buildSchemaGraph, type SiteConfig } from './seo'
 import { localization, type BuildSiteConfig } from './site-config'
@@ -70,8 +71,10 @@ function pageFacts(html: string, localized: boolean) {
   const starts: number[] = []
   let slot: number | undefined
   let head = ''
-  let unlisted = false
-  for (const token of documentTokens(htmlTokens(html))) {
+  const translations = translationHead(html, localized)
+  let unlisted = translations.unlisted
+  const tokens = localized ? metadataTokens(markupTokens(html)) : documentTokens(htmlTokens(html))
+  for (const token of tokens) {
     const name = token.name.toLowerCase()
     const attr = (key: string) => decodeEntities(readAttr(token.attrs, key) ?? '')
     if (name === 'head' && token.kind === 'close') head = html.slice(0, token.end)
@@ -100,8 +103,7 @@ function pageFacts(html: string, localized: boolean) {
     const key = attr('name').toLowerCase()
     const property = attr('property')
     const value = attr('content').trim()
-    // A parameter such as max-image-preview: none is not a standalone directive.
-    if (key === 'robots' && /(?:^|[\s,])(?:noindex|none)(?:[\s,]|$)/i.test(value.replace(/:\s+/g, ':'))) unlisted = true
+    if (!localized && key === 'robots' && noindex(value)) unlisted = true
     if (key === 'description' || key.startsWith('twitter:')) fields.set(key, [...(fields.get(key) ?? []), value])
     if (property.startsWith('og:') || property.startsWith('article:'))
       fields.set(property, [...(fields.get(property) ?? []), value])
@@ -114,7 +116,7 @@ function pageFacts(html: string, localized: boolean) {
   )
   let routeStart: number | undefined
   let routeEnd: number | undefined
-  for (const token of htmlTokens(withoutRouteCss)) {
+  for (const token of localized ? markupTokens(withoutRouteCss) : htmlTokens(withoutRouteCss)) {
     if (routeStart === undefined) {
       if (readAttr(token.attrs, 'data-snz-head') === undefined) continue
       routeStart = token.index
@@ -137,10 +139,22 @@ function pageFacts(html: string, localized: boolean) {
     : head
   const { title } = extractHtmlMetadata(activeHead)
   const description = fields.get('description')?.[0] ?? ''
-  const titleCount = [...htmlTokens(activeHead)].filter(
+  const titleTokens = localized ? markupTokens(activeHead) : htmlTokens(activeHead)
+  const titleCount = [...titleTokens].filter(
     (token) => token.kind === 'open' && token.name.toLowerCase() === 'title',
   ).length
-  return { title, description, fields, graphs, unlisted, titleCount, routeHead, mains, slot }
+  return {
+    title,
+    description,
+    fields,
+    graphs,
+    alternates: translations.alternates,
+    unlisted,
+    titleCount,
+    routeHead,
+    mains,
+    slot,
+  }
 }
 
 // applyRouteHead replaces an existing SEO block in place. Only the unmarked suffix shared by
@@ -325,7 +339,14 @@ export function auditDiscovery(dist: string, slugs: string[], site: BuildSiteCon
     )
   const entries = Map.groupBy(manifest, (entry) => entry.slug)
   const xml = load('sitemap.xml') ?? ''
-  const sitemap = [...xml.matchAll(/<loc\b[^>]*>([\s\S]*?)<\/loc>/g)].map((m) => decodeEntities(m[1].trim()))
+  const languages = site[localization]
+  const sitemapEntries = languages || xml.includes('hreflang') ? readSitemap(xml, true) : undefined
+  if (sitemapEntries === null)
+    report('/', 'sitemap.xml', 'Invalid sitemap XML or hreflang structure', 'Rebuild sitemap.xml from public routes.')
+  const translations = sitemapEntries && new Map(sitemapEntries.map((entry) => [entry.canonical, entry.alternates]))
+  const sitemap =
+    sitemapEntries?.map((entry) => entry.canonical) ??
+    [...xml.matchAll(/<loc\b[^>]*>([\s\S]*?)<\/loc>/g)].map((m) => decodeEntities(m[1].trim()))
   // Even a site with no listed routes publishes a urlset.
   if (!sitemap.length && !/^\s*(?:<\?xml[^>]*>\s*)?<urlset\b[^>]*>\s*<\/urlset>\s*$/.test(xml))
     report(
@@ -347,6 +368,9 @@ export function auditDiscovery(dist: string, slugs: string[], site: BuildSiteCon
   const prefix = indexPrefix(site)
   const listing = index.slice(prefix.length)
   const featured = new Set(site.discovery?.featured)
+  const errorPage = load('404.html')
+  if (errorPage && !matchesAlternates([], translationHead(errorPage, !!languages).alternates))
+    report('/404/', '404.html', 'Unexpected hreflang links', 'Remove translation links from the host error page.')
   const documents = slugs.map((slug) => {
     const route = publicPathFromSlug(slug)
     const file = route.slice(1) + 'index.html'
@@ -358,6 +382,25 @@ export function auditDiscovery(dist: string, slugs: string[], site: BuildSiteCon
     facts.description = original(facts.description, record?.description)
     const canonical = absoluteUrl(site.url, route)
     const listed = slug !== '404' && !facts.unlisted
+    if (languages || translations || facts.alternates !== undefined) {
+      const expected = listed && languages ? languages.forPath(route).alternates : []
+      const hint =
+        'Rebuild from the translation groups in src/site.json. Include each member once, including this page.'
+      if (facts.alternates === null)
+        report(
+          route,
+          file,
+          'Invalid or conditional hreflang or robots metadata',
+          'Keep HTML translation links and robots visibility consistent with and without scripts.',
+        )
+      else if (!matchesAlternates(expected, facts.alternates)) report(route, file, 'Inconsistent hreflang links', hint)
+      if (!matchesAlternates(expected, translations?.get(canonical)))
+        report(route, 'sitemap.xml', 'Inconsistent hreflang links', hint)
+      // For a verified directory index, findDistFile first tries its .html sibling.
+      // Keep the synchronous audit on the same no-symlink reader as the page itself.
+      if (expected.length && slug !== 'index' && read(dist, slug + '.html') !== undefined)
+        report(route, file, 'Shadowed hreflang target', 'Remove the .html file shadowing this directory route.')
+    }
     const count = listed ? 1 : 0
     for (const [name, actual] of Object.entries({
       'site.manifest.json': entries.get(slug)?.length ?? 0,

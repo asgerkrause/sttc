@@ -1,10 +1,12 @@
 import { AsyncLocalStorage } from 'async_hooks'
 import { buildErrorAt, BuildError, lineOf, type BuildErrorFrame } from './errors'
 import { resolveImageAttrs, type ImageMeta } from './images'
-import { rejectStyleInRoute } from './extract-css'
-import { extractShellHeadScripts, HEAD_WRAPPER_RE } from './extract-js'
+import { extractRouteStyleBlocks, rejectStyleInRoute } from './extract-css'
+import { extractRouteTopScripts, extractShellHeadScripts, HEAD_WRAPPER_RE } from './extract-js'
+import { extractTemplateData } from './template-data'
 import { absoluteUrl, buildSchemaGraph } from './seo'
 import { loadSiteConfig as readSiteConfig, localization } from './site-config'
+import { metadataTokens, type Language } from './localization'
 import { buildYear } from './source-files'
 import {
   publicPath,
@@ -194,9 +196,7 @@ export function staticMarkup(html: string, file: string, shell = false) {
 }
 
 function localeMetaIndex(html: string) {
-  // Without scripting, noscript's head metadata is live. Keep all other inert boundaries.
-  const tokens = htmlTokens(html).filter((token) => token.name.toLowerCase() !== 'noscript')
-  for (const { kind, name, attrs, index } of documentTokens(tokens)) {
+  for (const { kind, name, attrs, index } of metadataTokens(htmlTokens(html))) {
     if (kind === 'close' && name.toLowerCase() === 'head') break
     if (kind !== 'open' || name.toLowerCase() !== 'meta') continue
     if (!/(?:^|\s)og:locale(?:\s|$)/i.test(decodeEntities(readAttr(attrs, 'property') ?? ''))) continue
@@ -540,9 +540,21 @@ function seoFlag(value: string | undefined) {
   if (value === '1' || value === 'true') return true
 }
 
+export async function extractAuthoredRoute(source: string, options: Parameters<typeof extractTemplateData>[1]) {
+  const { html, data } = await extractTemplateData(markLines(source, 'links'), options)
+  const { body, scripts } = extractRouteTopScripts(html, options.file)
+  const { html: markup, css } = extractRouteStyleBlocks(body)
+  return { body: markup, css, scripts, data }
+}
+
+function routeTemplate(raw: string, data?: TemplateContext, file?: string) {
+  if (!data || !Object.keys(data).length) return raw
+  return renderTemplate(raw, data, { allowEach: true, placeholders: true, preserveUnknownPlaceholders: true, file })
+}
+
 /** Tag links need visibility before composition. Leave malformed directives to the route diagnostics. */
-export function isUnlisted(raw: string) {
-  const match = raw.trimStart().match(HEAD_WRAPPER_RE)
+export function isUnlisted(raw: string, data?: TemplateContext, file?: string) {
+  const match = routeTemplate(raw, data, file).trimStart().match(HEAD_WRAPPER_RE)
   return !!match && seoFlag(readRouteSeo(match[1]).seoAttrs.unlisted) === true
 }
 
@@ -1239,11 +1251,17 @@ export function createComposer(
     return `\n<meta name="twitter:site" content="${escapeAttr(site)}">`
   }
 
-  async function expandSeoMarkup(attrs: Record<string, string>, unlisted = false, ogLocale?: string) {
+  async function expandSeoMarkup(attrs: Record<string, string>, unlisted: boolean, language?: Readonly<Language>) {
     const seo = await enrichSeoAttrs(attrs)
     const schemaJson = seo.schemaJson.replace(/</g, '\\u003c')
     const robots = unlisted ? '\n<meta name="robots" content="noindex,nofollow">' : ''
     const slug = slugFromPath(attrs.path ?? '/')
+    const translations = (language?.alternates ?? [])
+      .map(
+        ({ locale, canonical }) =>
+          `\n<link rel="alternate" hreflang="${locale}" href="${escapeAttr(canonical)}" data-snz-hreflang>`,
+      )
+      .join('')
     const representations = unlisted
       ? ''
       : `
@@ -1253,14 +1271,14 @@ export function createComposer(
     return `<title>${escapeAttr(seo.title)}</title>
 <meta name="description" content="${escapeAttr(seo.description)}">${robots}
 <meta name="generator" content="STTC">
-<link rel="canonical" href="${escapeAttr(seo.canonical)}">${representations}
+<link rel="canonical" href="${escapeAttr(seo.canonical)}">${translations}${representations}
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="${escapeAttr(seo.siteName)}">
 <meta property="og:title" content="${escapeAttr(seo.title)}">
 <meta property="og:description" content="${escapeAttr(seo.description)}">
 <meta property="og:url" content="${escapeAttr(seo.canonical)}">
 <meta property="og:image" content="${escapeAttr(seo.image)}">
-<meta property="og:locale" content="${escapeAttr(ogLocale ?? seo.locale)}">${twitterSiteMeta(seo.twitter)}
+<meta property="og:locale" content="${escapeAttr(language?.ogLocale ?? seo.locale)}">${twitterSiteMeta(seo.twitter)}
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="${escapeAttr(seo.title)}">
 <meta name="twitter:description" content="${escapeAttr(seo.description)}">
@@ -1276,15 +1294,8 @@ export function createComposer(
     raw: string,
     route: RouteComposeInput,
   ): Promise<{ html: string; unlisted: boolean; renderedBody?: string; locale?: string }> {
-    const { slug, fileHint, headLinks = [], data = {} } = route
-    const routedRaw = Object.keys(data).length
-      ? renderTemplate(raw, data, {
-          allowEach: true,
-          placeholders: true,
-          preserveUnknownPlaceholders: true,
-          file: fileHint,
-        })
-      : raw
+    const { slug, fileHint, headLinks = [], data } = route
+    const routedRaw = routeTemplate(raw, data, fileHint)
     rejectStyleInRoute(routedRaw, fileHint)
 
     const { seoAttrs, extraHead: seoHead, body, ranges } = stripHeadWrapper(routedRaw, fileHint, route.post)
@@ -1304,7 +1315,7 @@ export function createComposer(
     const language = site[localization]?.forPath(publicPathFromSlug(slug))
     if (language && seoHead) rejectLocaleMeta(routedRaw, fileHint)
     const attrs = mergeSeoAttrs(site, slug, seoOverrides, fileHint)
-    const seoMarkup = await expandSeoMarkup(attrs, unlisted || slug === '404', language?.ogLocale)
+    const seoMarkup = await expandSeoMarkup(attrs, unlisted || slug === '404', language)
     const composedBody = ensureHeadingIds(await composeAuthored(body, fileHint, ranges), fileHint).trimStart()
     const headExtras = [seoHead, ...headLinks].filter(Boolean)
     const extraHead = headExtras.length ? `\n${headExtras.join('\n')}` : ''
