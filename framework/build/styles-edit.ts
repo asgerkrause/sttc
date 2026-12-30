@@ -13,6 +13,7 @@ import { outputRootStamp, outputStamp, type Snapshot } from './incremental'
 import { sourceAppFile, sourceRouterFile, sourceStylesDir, sourceStylesFile } from './paths'
 import { loadSiteConfig } from './site-config'
 import { buildYear } from './source-files'
+import { GENERATOR_VERSION } from './version'
 
 // Use the exact source already read by the composer. Only stylesheet saves need to
 // reopen the pages. A missing, extra or linked page invalidates the proof.
@@ -56,7 +57,7 @@ export function styleInputs({ rootDir, srcDir }: BuildContext, verifyPages = fal
   try {
     if (['.pages.yml', 'content', 'media'].some((name) => lstatSync(join(rootDir, name), { throwIfNoEntry: false })))
       return
-    const hash = new Bun.CryptoHasher('sha256')
+    const hash = new Bun.CryptoHasher('sha256').update(JSON.stringify(GENERATOR_VERSION))
     // Compare identity and ctime only across a build. Persisting them across saves
     // would reject editors that replace styles.css by renaming a temporary file.
     const revisions: string[] = []

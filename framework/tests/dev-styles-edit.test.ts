@@ -565,3 +565,63 @@ for (const target of ['llms-full.txt', 'rooms/1/index.html', 'component CSS', 'e
     20000,
   )
 }
+
+test('a separate renderer package change invalidates the prepared child before CSS reuse', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'sttc-generator-'))
+  const project = join(root, 'site')
+  const renderer = join(root, 'renderer')
+  const pkg = join(renderer, 'package.json')
+  const messages: Diagnostic[] = []
+  try {
+    await site(project, 4, 'sttc')
+    mkdirSync(join(project, 'src/pages/docs'))
+    writeFileSync(join(project, 'src/pages/docs/index.html'), '<section id="docs"><h1>Docs</h1></section>')
+    cpSync(join(repo, 'framework'), join(renderer, 'framework'), { recursive: true })
+    const metadata = JSON.parse(readFileSync(join(repo, 'package.json'), 'utf8'))
+    const manifest = (version: string) => JSON.stringify({ ...metadata, version })
+    writeFileSync(pkg, manifest('1.0.0'))
+    writeFileSync(join(project, 'package.json'), '{"version":"9.9.9"}')
+    const server = await startServer(project, renderer, 'dev', messages)
+    try {
+      const events = await fetch(server.url + '/__snz/events', { signal: AbortSignal.timeout(20000) })
+      if (!events.body) throw new Error('Missing stream')
+      const reader = events.body.pipeThrough(new TextDecoderStream()).getReader()
+      expect((await reader.read()).value).toContain('hello')
+      const version = () => JSON.parse(readFileSync(join(project, 'dist/site.manifest.json'), 'utf8')).generator.version
+      expect(version()).toBe('1.0.0')
+      for (const [next, color] of [
+        ['1.0.1', 'salmon'],
+        ['1.0.2', 'navy'],
+      ]) {
+        if (next === '1.0.1') writeFileSync(pkg, manifest(next))
+        else {
+          writeFileSync(pkg + '.next', manifest(next))
+          renameSync(pkg + '.next', pkg)
+        }
+        for (const margin of [0, 1]) {
+          writeFileSync(join(project, 'src/styles.css'), 'body{color:' + color + ';margin:' + margin + 'px}')
+          expect((await reader.read()).value).toContain('reload')
+          expect(version()).toBe(next)
+          expect((await fetch(server.url + '/docs/')).status).toBe(200)
+          const clean = join(root, next + '-' + margin)
+          cpSync(join(project, 'src'), join(clean, 'src'), { recursive: true })
+          cpSync(join(project, 'package.json'), join(clean, 'package.json'))
+          const build = Bun.spawn([process.execPath, join(renderer, 'framework/build/index.ts')], {
+            cwd: clean,
+            env: { ...process.env, SNZ_DEV: '1' },
+            stdout: 'ignore',
+            stderr: 'inherit',
+          })
+          expect(await build.exited).toBe(0)
+          compare(join(project, 'dist'), join(clean, 'dist'))
+        }
+      }
+      await reader.cancel()
+    } finally {
+      await server.stop()
+    }
+    expect(messages[0].stdout.match(/built styles/g)).toHaveLength(2)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+}, 25000)

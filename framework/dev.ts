@@ -853,6 +853,11 @@ async function scanSources() {
     ...[...optional].map((path) => watchTree(path, true, false)),
   ])
   for (const [path, stamp] of trees.flat()) files.set(path, stamp)
+  // A prepared child has already loaded the renderer version for discovery.
+  // In a consumer project this file lies outside both watched framework trees.
+  const manifest = join(packageRoot, '..', 'package.json')
+  const pkg = await stat(manifest, { bigint: true }).catch(() => null)
+  if (pkg) files.set(manifest, [pkg.dev, pkg.ino, pkg.ctimeNs, pkg.size].join(':'))
   return { files, roots }
 }
 
