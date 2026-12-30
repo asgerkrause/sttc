@@ -80,7 +80,7 @@ import { autoGenerateIndexes } from './generated-routes'
 import { extractTemplateData } from './template-data'
 import { renderTemplate } from './template-directives'
 import { runChecks, failOnReport, type CheckReport } from './check'
-import { routeSchemaExtras, writeDiscovery, type RouteRecord } from './discovery'
+import { ROUTE_HEAD_END, routeSchemaExtras, writeDiscovery, type RouteRecord } from './discovery'
 import type { ComposeInstance, PostBody } from './compose'
 import { writeComponentsReadme } from './docs'
 import { identity, outputStamp, publishText, pageMarkup, stageText, type Snapshot } from './incremental'
@@ -209,8 +209,8 @@ export async function publishedShellHead(
   return withHashedScripts(styled, app, router, Bun.file(join(jsDir, app)).size === 0)
 }
 
-function applyRouteHead(shellHtml: string, markedHead: string) {
-  if (seoBlock.test(shellHtml)) return shellHtml.replace(seoBlock, () => markedHead)
+function applyRouteHead(shellHtml: string, markedHead: string, localized: boolean) {
+  if (seoBlock.test(shellHtml)) return shellHtml.replace(seoBlock, () => markedHead + (localized ? ROUTE_HEAD_END : ''))
   return shellHtml.replace('</head>', () => `  ${markedHead.replace(/\n/g, '\n  ')}\n</head>`)
 }
 
@@ -295,7 +295,7 @@ function enrichRouteHead(
 }
 
 /** Splits the shell inside its empty <main>, where every route body goes. */
-function splitShell(shellHtml: string) {
+function splitShell(shellHtml: string, localized = false) {
   let open: HtmlToken | undefined
   for (const token of documentTokens(htmlTokens(shellHtml))) {
     const name = token.name.toLowerCase()
@@ -303,7 +303,10 @@ function splitShell(shellHtml: string) {
       const inner = shellHtml.slice(open.end, token.index)
       if (!inner.replace(/<!--[\s\S]*?-->/g, '').trim()) {
         const attrs = open.attrs.trim() === 'data-route-root' ? '' : open.attrs
-        return { before: `${shellHtml.slice(0, open.index)}<main${attrs}>`, after: shellHtml.slice(token.index) }
+        const prefix = shellHtml.slice(0, open.index)
+        const after = shellHtml.slice(token.index)
+        const mark = localized && (/<main\b/i.test(prefix) || /<main\b/i.test(after)) ? ' data-snz-main' : ''
+        return { before: `${prefix}<main${attrs}${mark}>`, after }
       }
     }
     open = token.kind === 'open' && name === 'main' ? token : undefined
@@ -338,7 +341,10 @@ export function renderRoute(
     record.renderedBody !== undefined && !dependencies
       ? routeHead.replace(/<(?:title|meta|link|script)\b[^>]*>/g, (tag) => tag.slice(0, -1) + ' data-snz-head>')
       : markRouteHead(routeHead, record.slug, dependencies)
-  const top = markStaticRoute(moveRouteCssLinksLast(applyRouteHead(shellBefore, markedHead)), record.slug)
+  const top = markStaticRoute(
+    moveRouteCssLinksLast(applyRouteHead(shellBefore, markedHead, !!record.locale)),
+    record.slug,
+  )
   return { top, body }
 }
 
@@ -971,7 +977,7 @@ async function buildInto(
         hint: 'Move language-specific behavior into a component script in the selected branch.',
       })
     shellScripts = blocks
-    variants.set(locale, await composer.prepareShellSource(html, locale))
+    variants.set(locale, await composer.prepareShellSource(html, locale, rawShell))
   }
   // Localized sites need the final inventory to know which variants contribute assets.
   if (!languages) await prepareShell()
@@ -1126,7 +1132,7 @@ async function buildInto(
       routerJsFile === null
         ? staticMarkup(styled, 'src/shell.html', true)
         : withHashedScripts(styled, appJsFile, routerJsFile, emptyApp)
-    const shell = splitShell(html)
+    const shell = splitShell(html, !!languages)
     return { ...shell, html, excluded: shellExcludesMarkdown(shell.before) }
   }
   const shells = new Map<string | undefined, ReturnType<typeof finishShell>>()

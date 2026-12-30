@@ -6,7 +6,7 @@ import {
   routeJsonPathFromSlug,
   routeMarkdownPathFromSlug,
 } from '../runtime/lib/paths.js'
-import { llmsHeading, MANIFEST_SCHEMA_VERSION } from './discovery'
+import { llmsHeading, MANIFEST_SCHEMA_VERSION, ROUTE_HEAD_END } from './discovery'
 import { serializeFeeds } from './feeds'
 import type { Publication } from './index'
 import { BuildError } from './errors'
@@ -63,18 +63,22 @@ function original(text: string, recorded: Json | undefined) {
   return typeof recorded === 'string' && normalized(text) === normalized(recorded) ? recorded : text
 }
 
-function pageFacts(html: string) {
+function pageFacts(html: string, localized: boolean) {
   const fields = new Map<string, string[]>()
   const graphs: JsonObject[] = []
   const mains: { body: string; markdown: string; excluded: boolean }[] = []
   const starts: number[] = []
+  let slot: number | undefined
   let head = ''
   let unlisted = false
   for (const token of documentTokens(htmlTokens(html))) {
     const name = token.name.toLowerCase()
     const attr = (key: string) => decodeEntities(readAttr(token.attrs, key) ?? '')
     if (name === 'head' && token.kind === 'close') head = html.slice(0, token.end)
-    if (name === 'main' && token.kind === 'open' && !token.selfClosing) starts.push(token.end)
+    if (name === 'main' && token.kind === 'open' && !token.selfClosing) {
+      if (localized && !starts.length && readAttr(token.attrs, 'data-snz-main') !== undefined) slot = mains.length
+      starts.push(token.end)
+    }
     if (name === 'main' && token.kind === 'close') {
       const start = starts.pop()
       if (!start || starts.length) continue
@@ -108,8 +112,19 @@ function pageFacts(html: string) {
     /\n  <link rel="stylesheet" href="\/assets\/css\/routes\/[^"]+" data-snz-route-css data-snz-head>/g,
     '',
   )
-  const routeStart = htmlTokens(withoutRouteCss).find((token) => readAttr(token.attrs, 'data-snz-head') !== undefined)
-  const routeHead = routeStart ? withoutRouteCss.slice(routeStart.index).replace(/\s*<\/head>$/i, '') : ''
+  let routeStart: number | undefined
+  let routeEnd: number | undefined
+  for (const token of htmlTokens(withoutRouteCss)) {
+    if (routeStart === undefined) {
+      if (readAttr(token.attrs, 'data-snz-head') === undefined) continue
+      routeStart = token.index
+      if (!localized) break
+    }
+    if (token.kind === 'comment' && withoutRouteCss.slice(token.index, token.end) === ROUTE_HEAD_END)
+      routeEnd = token.index
+  }
+  const routeHead =
+    routeStart === undefined ? '' : withoutRouteCss.slice(routeStart, routeEnd).replace(/\s*<\/head>$/i, '')
   // Only document titles count. A template can contain a title even before the route head.
   const activeHead = /<(?:svg|template|noscript)\b/i.test(head)
     ? new HTMLRewriter()
@@ -125,7 +140,7 @@ function pageFacts(html: string) {
   const titleCount = [...htmlTokens(activeHead)].filter(
     (token) => token.kind === 'open' && token.name.toLowerCase() === 'title',
   ).length
-  return { title, description, fields, graphs, unlisted, titleCount, routeHead, mains }
+  return { title, description, fields, graphs, unlisted, titleCount, routeHead, mains, slot }
 }
 
 // applyRouteHead replaces an existing SEO block in place. Only the unmarked suffix shared by
@@ -337,7 +352,7 @@ export function auditDiscovery(dist: string, slugs: string[], site: BuildSiteCon
     const file = route.slice(1) + 'index.html'
     const html = load(file)
     if (!html) report(route, file, 'Missing or unreadable HTML', 'Rebuild the route as a regular file.')
-    const facts = pageFacts(html ?? '')
+    const facts = pageFacts(html ?? '', !!site[localization])
     const record = entries.get(slug)?.[0]
     facts.title = original(facts.title, record?.title)
     facts.description = original(facts.description, record?.description)
@@ -361,10 +376,10 @@ export function auditDiscovery(dist: string, slugs: string[], site: BuildSiteCon
     return { ...facts, slug, route, file, canonical, listed, record, metadata, data }
   })
   const pages = documents.filter((page) => page.listed)
-  const shellLength = sharedShellLength(documents)
+  const shellLength = site[localization] ? 0 : sharedShellLength(documents)
   // writeStaticRoutes wraps the inserted body in fixed line breaks. If a preload has the same layout,
   // compare text across documents, since static navigation can change aria-current in the shell.
-  const sample = documents.find(({ mains }) => mains.length > 1)?.mains ?? []
+  const sample = site[localization] ? [] : (documents.find(({ mains }) => mains.length > 1)?.mains ?? [])
   const framed = sample.filter(({ body }) => body.startsWith('\n') && body.endsWith('\n  '))
   const slot =
     framed.length === 1
@@ -398,7 +413,7 @@ export function auditDiscovery(dist: string, slugs: string[], site: BuildSiteCon
   for (const page of pages) {
     const { slug, route, file, canonical, title, description } = page
     const { mains, routeHead, fields, graphs, titleCount, record: entry, metadata, data } = page
-    const main = mains[slot] ?? mains.find((item) => !item.excluded) ?? mains[0]
+    const main = mains[page.slot ?? slot] ?? mains.find((item) => !item.excluded) ?? mains[0]
     // Links and microdata stay in the route inventory even when the shell excludes its Markdown.
     const head = routeHead.slice(0, routeHead.length - shellLength)
     const { internalLinks, schemas } = extractHtmlMetadata(originalHeadLinks(head, canonical) + (main?.body ?? ''))

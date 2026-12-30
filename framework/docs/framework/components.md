@@ -109,7 +109,7 @@ In `src/shell.html`, use `<html lang="{{locale}}">`. Select navigation with the 
 
 Each path needs its own row, including nested pages, posts and generated indexes. Use the raw path with a trailing slash, such as `/da/kafé/`. Omit drafts, unlisted pages, redirect sources and 404. Translation groups are not supported yet. An unassigned path uses the site locale or `en`, even when `/` has a different assignment. `{{site.locale}}` keeps the configured default.
 
-The initial HTML includes the selected navigation, `aria-current="page"` for matching navigation links, the page’s own canonical URL and its Open Graph locale. This works with `"runtime": "none"`. With JavaScript enabled, keep inline shell head scripts shared across languages. Put language-specific behavior in a component lifecycle script.
+The initial HTML includes the selected navigation, `aria-current="page"` for matching navigation links, the page’s own canonical URL and its Open Graph locale. Remove authored `og:locale` tags from the shell and route heads before enabling localization. This works with `"runtime": "none"`. With JavaScript enabled, keep inline shell head scripts shared across languages. Put language-specific behavior in a component lifecycle script.
 
 ## Build-time JSON
 

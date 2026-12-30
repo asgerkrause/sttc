@@ -26,6 +26,9 @@ import { htmlToMarkdown } from './markdown-output'
 import { BuildError } from './errors'
 import { IO_CONCURRENCY, mapConcurrent } from './concurrency'
 
+// A localized shell can have just one document, so its trailing markup cannot be inferred by comparison.
+export const ROUTE_HEAD_END = '<!--snz-head-end-->'
+
 export type RouteRecord = {
   slug: string
   locale?: string

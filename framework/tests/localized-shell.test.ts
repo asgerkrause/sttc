@@ -321,3 +321,93 @@ test('dev publishes complete shell edits and rolls back invalid assignments thro
     },
   )
 }, 30000)
+
+for (const runtime of [undefined, 'none']) {
+  const mode = runtime ?? 'default'
+  test(`root language follows the public path with empty and explicit SEO paths (${mode})`, async () => {
+    await withSite(
+      { ...pages, 'src/site.json': config([{ ...danish, path: '/' }], { runtime }) },
+      async ({ write, build, dist }) => {
+        for (const path of ['/', '']) {
+          await write({ 'src/pages/index.html': `<head><SEO path="${path}" /></head><h1>Hej</h1>` })
+          await build()
+          const home = await dist('index.html')
+          expect(home).toContain('lang="da-DK"')
+          expect(home).toContain('property="og:locale" content="da_DK"')
+          expect(home).toContain('rel="canonical" href="https://cafe.test/"')
+          expect(home).toContain('>Forside</a>')
+        }
+      },
+    )
+  })
+
+  for (const variant of ['head', 'main']) {
+    test(`audit isolates the ${variant} of a single Danish page and detects route corruption (${mode})`, async () => {
+      const old = '<title>Old</title><script type="application/ld+json">{}</script>'
+      const tail = '<template><a href="/">{{locale}}</a><div itemtype="https://schema.org/Question"></div></template>'
+      const preload = '<main hidden>\n<a href="/">Preload</a>\n  </main>'
+      const slot = '{#if isLocale.da-DK}' + preload + '{/if}<main></main>{#if isLocale.en-US}' + preload + '{/if}'
+      const head = variant === 'head' ? old + '\n' + tail : ''
+      const body = variant === 'main' ? slot : '<main></main>'
+      const extra = '<template><a href="/da/">Dansk</a><div itemtype="https://schema.org/Thing"></div></template>'
+      await withSite(
+        {
+          'src/site.json': config([danish], { runtime }),
+          'src/shell.html': `<html lang="{{locale}}"><head>${head}</head><body>${body}</body></html>`,
+          'src/pages/da.html': `<head>${extra}</head><p>Artikel</p>`,
+        },
+        async ({ build, dist, write, dir }) => {
+          await build()
+          const settings = await loadSiteConfig(join(dir, 'src/site.json'))
+          const audit = () => auditDiscovery(join(dir, 'dist'), ['404', 'da', 'index'], settings)
+          expect(audit()).toEqual([])
+          const html = await dist('da/index.html')
+          for (const changed of [
+            html.replace('href="/da/"', 'href="/"'),
+            html.replace('schema.org/Thing', 'schema.org/Question'),
+          ]) {
+            await write({ 'dist/da/index.html': changed })
+            expect(audit().map(({ file }) => file)).toEqual(['dist/routes/da.json', 'dist/site.manifest.json'])
+          }
+          await write({ 'dist/da/index.html': html.replace('Artikel', 'Ændret') })
+          expect(audit().map(({ file }) => file)).toEqual([
+            'dist/da/index.md',
+            'dist/routes/da.md',
+            'dist/llms-full.txt',
+          ])
+        },
+      )
+    })
+  }
+
+  for (const file of ['src/shell.html', 'src/pages/da.html']) {
+    test(`rejects an active authored og:locale in ${file} only on localized sites (${mode})`, async () => {
+      const meta = '<meta content="en_US" property="og&#58;locale">'
+      const inert = `<!-- ${meta} --><template>${meta}</template><script type="application/json">${JSON.stringify(meta)}</script>`
+      const route = '<head>\n<SEO title="Dansk" />\n</head><h1>Hej</h1>'
+      const source =
+        file === 'src/shell.html'
+          ? shell.replace('</head>', `{#if isLocale.da-DK}${meta}{/if}</head>`)
+          : route.replace('</head>', meta + '</head>')
+      await withSite(
+        { ...pages, 'src/site.json': config([danish], { runtime }), [file]: source },
+        async ({ build, write }) => {
+          await expect(build()).rejects.toMatchObject({
+            file,
+            message: expect.stringContaining('og:locale'),
+            hint: expect.stringMatching(/remove/i),
+            line: file === 'src/shell.html' ? 7 : 3,
+          })
+          await write({ [file]: source.replace(meta, inert) })
+          await build()
+          await write({
+            'src/site.json': config(undefined, { runtime }),
+            'src/shell.html': `<html lang="en"><head>${meta}</head><body><main></main></body></html>`,
+            'src/pages/da.html': route.replace('</head>', meta + '</head>'),
+          })
+          await build()
+        },
+      )
+    })
+  }
+}

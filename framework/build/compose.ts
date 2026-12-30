@@ -179,6 +179,25 @@ export function staticMarkup(html: string, file: string, shell = false) {
   return out + html.slice(cursor)
 }
 
+function rejectLocaleMeta(html: string, file: string, source = html) {
+  for (const { kind, name, attrs, index, end } of documentTokens(htmlTokens(html))) {
+    if (kind === 'close' && name.toLowerCase() === 'head') break
+    if (kind !== 'open' || name.toLowerCase() !== 'meta') continue
+    if (!/(?:^|\s)og:locale(?:\s|$)/i.test(decodeEntities(readAttr(attrs, 'property') ?? ''))) continue
+    // Shell branch selection and script extraction can move the authored tag.
+    const at = source === html ? index : source.indexOf(html.slice(index, end))
+    throw buildErrorAt(
+      'The renderer supplies og:locale for localized routes',
+      at < 0 ? html : source,
+      at < 0 ? index : at,
+      {
+        file,
+        hint: 'Remove the og:locale meta tag and assign the language in src/site.json.',
+      },
+    )
+  }
+}
+
 /** STTC supplies the generator for every page, including pages without a route head. */
 function withoutGenerator(html: string) {
   let out = ''
@@ -1248,8 +1267,9 @@ export function createComposer(
     delete seoOverrides.unlisted
 
     const site = await loadSiteConfig()
+    const language = site[localization]?.forPath(publicPathFromSlug(slug))
+    if (language && seoHead) rejectLocaleMeta(routedRaw, fileHint)
     const attrs = mergeSeoAttrs(site, slug, seoOverrides, fileHint)
-    const language = site[localization]?.forPath(attrs.path)
     const seoMarkup = await expandSeoMarkup(attrs, unlisted || slug === '404', language?.ogLocale)
     const composedBody = ensureHeadingIds(await composeAuthored(body, fileHint, ranges), fileHint).trimStart()
     const headExtras = [seoHead, ...headLinks].filter(Boolean)
@@ -1266,7 +1286,7 @@ export function createComposer(
     return (await prepareRoute(raw, route)).html
   }
 
-  async function prepareShellSource(raw: string, locale?: string) {
+  async function prepareShellSource(raw: string, locale?: string, source = raw) {
     const fileHint = 'src/shell.html'
     if (/<SEO\b/i.test(blankComments(raw))) {
       throw new BuildError('<SEO /> is route-only and cannot appear in src/shell.html', {
@@ -1298,6 +1318,7 @@ export function createComposer(
     }
     const shell = withoutGenerator(await composeAuthored(substituted, fileHint))
     if (locale) {
+      rejectLocaleMeta(shell, fileHint, source)
       const root = documentTokens(htmlTokens(shell)).find(
         (token) => token.kind === 'open' && token.name.toLowerCase() === 'html',
       )
