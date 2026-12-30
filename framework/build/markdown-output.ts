@@ -168,15 +168,20 @@ function parse(html: string, copies?: PostCopy[]) {
     while (copies[current]?.end <= index) current++
     return copies[current]
   }
-  const omit = (index: number) => {
-    const copy = nextCopy(index)
-    if (!copy || index < copy.start) return
-    copy.convert = true
+  const omissions = copies?.flatMap((copy) => copy.omissions ?? [])
+  let omission = 0
+  const omit = () => {
     // Only rendered text can establish visibility inside a wrapper with omissions.
     // Other code wrappers can deliberately demonstrate whitespace alone.
     for (const parent of open) {
       if (parent.name === 'code' || parent.name === 'pre') parent.omittedContent = true
     }
+  }
+  const omitAt = (index: number) => {
+    const copy = nextCopy(index)
+    if (!copy || index < copy.start) return
+    copy.convert = true
+    omit()
   }
   // An unclosed post tag must never take in the next copy or template markup.
   const attach = (parent: Element, node: Element, index: number, copy?: PostCopy) => {
@@ -252,6 +257,11 @@ function parse(html: string, copies?: PostCopy[]) {
     if (token.kind === 'broken' || token.index < at) continue
     const name = token.name.toLowerCase()
     if (token.index > at) add(html.slice(at, token.index), at)
+    // A skipped input leaves no tag. Visit it before closing its surrounding wrapper.
+    while (omissions && omissions[omission] <= token.index) {
+      omit()
+      omission++
+    }
     const { attrs, end: tagEnd } = readTag(html, token)
     at = tagEnd
     if (token.kind === 'open') {
@@ -274,7 +284,7 @@ function parse(html: string, copies?: PostCopy[]) {
       const empty = VOID_TAGS.has(name)
       const element: Element = { name, attrs, children: [], closed: empty }
       if (!omittedDepth && omitted(name, attrs)) {
-        omit(token.index)
+        omitAt(token.index)
         if (!empty && !token.selfClosing) omittedDepth = open.length
       } else add(element, token.index)
       if (!empty && !token.selfClosing) open.push(element)
@@ -283,7 +293,7 @@ function parse(html: string, copies?: PostCopy[]) {
       while (depth && open[depth]?.name !== name) depth--
       if (depth) end(depth)
       else if (BLOCK_TAGS.has(name)) add('\n', token.index)
-    } else omit(token.index)
+    } else omitAt(token.index)
   }
   add(html.slice(at), at)
   end(0)
@@ -441,7 +451,8 @@ function tableRows(rows: string[][], partial = false) {
   const cell = (value: string) => {
     const inline = value.split('\n').map(extract).join('\n')
     // Only multi-column tables consume pipe escapes when Markdown is read back.
-    return tableCell(width > 1 ? inline.replaceAll(CODE_PIPE, '|') : inline)
+    const escaped = tableCell(inline)
+    return width > 1 ? escaped.replaceAll(CODE_PIPE, '\\|') : escaped
   }
   const normalized = rows.map((row) => [...row.map(cell), ...Array(width - row.length).fill('')])
   const header = normalized[0]

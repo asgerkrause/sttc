@@ -36,7 +36,7 @@ type DirectiveToken =
 /** Per-input observations belong to the binding, even when two inputs print the same text. */
 export type TemplateBinding = {
   printed?: boolean
-  skipped?: boolean
+  skipped?: number[]
   insert?: (text: string, print: (part: string) => string, filter?: string) => string
 }
 
@@ -264,6 +264,7 @@ function skippedBindings(
   start: DirectiveToken,
   end: DirectiveToken,
   options: RenderOptions,
+  offset: number,
 ) {
   const scopes = [options]
   let cursor = start.end
@@ -273,7 +274,7 @@ function skippedBindings(
     const scope = scopes[scopes.length - 1]
     for (const match of template.slice(cursor, token.index).matchAll(PLACEHOLDER_RE)) {
       const binding = scope.bindings?.get(placeholder(match[1]).path)
-      if (binding) binding.skipped = true
+      if (binding) (binding.skipped ??= []).push(offset)
     }
     if (token === end) break
     if (token.kind === 'eachOpen') scopes.push(eachScope(scope, token))
@@ -325,7 +326,12 @@ function sortedEachSource(source: TemplateValue[], sort: SortKey[] | undefined) 
     .map(({ item }) => item)
 }
 
-export function renderTemplate(template: string, context: TemplateContext, options: RenderOptions = {}): string {
+export function renderTemplate(
+  template: string,
+  context: TemplateContext,
+  options: RenderOptions = {},
+  offset = 0,
+): string {
   const tokens = tokenize(template, options.file)
   if (!tokens.length) return renderPlaceholders(template, context, options)
 
@@ -350,10 +356,11 @@ export function renderTemplate(template: string, context: TemplateContext, optio
         heads.forEach((head, b) => {
           const taken = head.kind === 'else' || isTruthy(getPath(context, validatePath(head.expr), options.site))
           if (taken && pickedAt === -1) pickedAt = b
-          if (options.bindings && pickedAt !== b) skippedBindings(template, tokens, head, ends[b], options)
+          if (options.bindings && pickedAt !== b)
+            skippedBindings(template, tokens, head, ends[b], options, offset + out.length)
         })
         const picked = pickedAt === -1 ? '' : template.slice(heads[pickedAt]!.end, ends[pickedAt]!.index)
-        out += renderTemplate(picked, context, options)
+        out += renderTemplate(picked, context, options, offset + out.length)
         cursor = close.token.end
         i = close.tokenIndex
         break
@@ -379,14 +386,13 @@ export function renderTemplate(template: string, context: TemplateContext, optio
         }
         const body = template.slice(token.end, close.token.index)
         const scope = eachScope(options, token)
-        if (scope.bindings && !source.length) skippedBindings(template, tokens, token, close.token, scope)
-        out += sortedEachSource(source, token.sort)
-          .map((item, index) => {
-            const itemContext = { ...context, [token.alias]: item }
-            if (token.indexAlias) itemContext[token.indexAlias] = index
-            return renderTemplate(body, itemContext, scope)
-          })
-          .join('')
+        if (scope.bindings && !source.length)
+          skippedBindings(template, tokens, token, close.token, scope, offset + out.length)
+        for (const [index, item] of sortedEachSource(source, token.sort).entries()) {
+          const itemContext = { ...context, [token.alias]: item }
+          if (token.indexAlias) itemContext[token.indexAlias] = index
+          out += renderTemplate(body, itemContext, scope, offset + out.length)
+        }
         cursor = close.token.end
         i = close.tokenIndex
         break

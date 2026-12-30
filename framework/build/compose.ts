@@ -220,6 +220,7 @@ export type RouteComposeInput = {
 export const POST_BLOCK = lineMark(Number.MAX_SAFE_INTEGER)
 // A discarded slot requires HTML conversion, distinct from a template printing the post as text.
 const POST_OMISSION = lineMark(Number.MAX_SAFE_INTEGER - 1)
+const POST_GAP = lineMark(Number.MAX_SAFE_INTEGER - 2)
 export type PostBlock = { start: number; end: number; html: string }
 
 /** Each copy of {{body}} that survived template and slot expansion, in the unmarked page body. */
@@ -228,7 +229,14 @@ export type PostBody = {
   html: string
   boundary: string
   blocks: PostBlock[]
-  copies: { start: number; end: number; convert: boolean; plain: boolean; originals?: Map<number, PostBlock> }[]
+  copies: {
+    start: number
+    end: number
+    convert: boolean
+    plain: boolean
+    omissions?: number[]
+    originals?: Map<number, PostBlock>
+  }[]
 }
 
 /** Match only at recorded boundaries. A missing or duplicated mark makes this copy ambiguous. */
@@ -261,11 +269,18 @@ function postContent(parts: string[], attribute: boolean, blocks?: PostBlock[], 
   let html = ''
   for (const [i, part] of parts.entries()) {
     const start = html.length
-    html += dropLines(part)
+    const omissions: number[] = []
+    const discarded = part.includes(POST_OMISSION)
+    if (discarded || part.includes(POST_GAP)) {
+      for (const [j, piece] of part.replaceAll(POST_OMISSION, POST_GAP).split(POST_GAP).entries()) {
+        if (j) omissions.push(html.length)
+        html += dropLines(piece)
+      }
+    } else html += dropLines(part)
     if (paired && i % 2 === 1 && html.length > start) {
       const originals = blocks && originalBlocks(part, start, blocks, marker)
       const plain = part.includes(lineMark(0))
-      copies.push({ start, end: html.length, convert: plain || part.includes(POST_OMISSION), plain, originals })
+      copies.push({ start, end: html.length, convert: plain || discarded, plain, omissions, originals })
     }
   }
   if (!html.includes('&') || (!attribute && !copies.length)) return { html, copies }
@@ -351,6 +366,17 @@ export function renderPostTemplate(
   }
   if (call) {
     const conditional = template.includes('{#if') || template.includes('{#each')
+    if (conditional) {
+      for (const [key, value] of Object.entries(context)) {
+        if (
+          (key === 'slot' || key.startsWith('slot:')) &&
+          value instanceof SafeHtml &&
+          value.value.trim() &&
+          !bindings.has(key)
+        )
+          bindings.set(key, {})
+      }
+    }
     for (const [key, raw] of Object.entries(call.attrs)) {
       if (!raw || key === 'slot' || (call.name === 'Image' && key === 'imgMain')) continue
       if (raw.includes(boundary)) bindings.set(key, postBinding(raw, boundary, lineMark(0), false))
@@ -368,11 +394,29 @@ export function renderPostTemplate(
   }
   if (!bindings.size) return renderTemplate(template, context, options)
   const rendered = renderTemplate(template, context, { ...options, bindings })
-  // An attribute used only in skipped branches must not return in the original Markdown.
-  for (const [key, field] of bindings) {
-    if (call && key !== 'slot' && field.skipped && !field.printed) return rendered + POST_OMISSION
+  if (!call) return rendered
+  // A skipped input can be printed elsewhere. Only a wholly discarded input
+  // forces conversion, but its position matters in every empty code wrapper.
+  const positions = new Set<number>()
+  let convert = false
+  for (const field of bindings.values()) {
+    if (!field.skipped) continue
+    for (const at of field.skipped) positions.add(at)
+    if (!field.printed) convert = true
   }
-  return rendered
+  if (!positions.size) return rendered
+  // Insert only in text. Marks inside tags could change attribute parsing.
+  const tokens = htmlTokens(rendered)
+  let next = tokens.next()
+  let cursor = 0
+  let out = ''
+  for (const at of [...positions].sort((a, b) => a - b)) {
+    while (!next.done && next.value.end <= at) next = tokens.next()
+    if (!next.done && next.value.index < at) continue
+    out += rendered.slice(cursor, at) + POST_GAP
+    cursor = at
+  }
+  return out + rendered.slice(cursor) + (convert ? POST_OMISSION : '')
 }
 
 /** Where a component tag was written. */
@@ -664,6 +708,21 @@ export function createComposer(
     return new Set([...template.matchAll(SLOT_NAMED_RE)].map((m) => m[1]))
   }
 
+  /** Trim across skipped branches without removing their positions from the slot. */
+  function trimSlot(value: string) {
+    if (!value.includes(POST_GAP)) return value.trim()
+    const parts = value.split(POST_GAP)
+    for (let i = 0; i < parts.length; i++) {
+      parts[i] = parts[i].trimStart()
+      if (parts[i]) break
+    }
+    for (let i = parts.length - 1; i >= 0; i--) {
+      parts[i] = parts[i].trimEnd()
+      if (parts[i]) break
+    }
+    return parts.join(POST_GAP)
+  }
+
   /**
    * Splits children into the template's own named slots and the rest. A nested component keeps the
    * slots written inside it.
@@ -672,7 +731,7 @@ export function createComposer(
     const ownSlots = templateSlotNames(template)
     const named = new Map<string, string>()
     let replaced = false
-    if (!ownSlots.size) return { rest: children.trim(), named, replaced }
+    if (!ownSlots.size) return { rest: trimSlot(children), named, replaced }
     let rest = ''
     let pos = 0
     const tokens = htmlTokens(children)
@@ -689,7 +748,7 @@ export function createComposer(
       rest += children.slice(pos, token.index)
       pos = close.end
     }
-    return { rest: (rest + children.slice(pos)).trim(), named, replaced }
+    return { rest: trimSlot(rest + children.slice(pos)), named, replaced }
   }
 
   /**
@@ -725,7 +784,10 @@ export function createComposer(
     // so an unrelated slot in the surrounding template cannot change the feed.
     if (children && post) {
       const text = mapTokens(rendered, () => '')
-      if (replaced || slots.some((slot, index) => slot.trim() && !text.includes(slotMark(index))))
+      if (
+        replaced ||
+        slots.some((slot, index) => slot.replaceAll(POST_GAP, '').trim() && !text.includes(slotMark(index)))
+      )
         rendered += POST_OMISSION
     }
     const fill = (text: string) => text.replace(SLOT_MARK_RE, (_, index) => slots[Number(index)] ?? '')
@@ -846,7 +908,7 @@ export function createComposer(
       const body = postContent(parts, false, post.blocks, signLines(POST_BLOCK, source))
       post.html = body.html
       post.copies = body.copies
-      composed = parts.join('').replaceAll(lineMark(0), '').replaceAll(POST_OMISSION, '')
+      composed = parts.join('').replaceAll(lineMark(0), '').replaceAll(POST_OMISSION, '').replaceAll(POST_GAP, '')
     }
     // A slot can move a link into a comment or text. Match only tags the checker sees after expansion.
     const links = options.linkSources

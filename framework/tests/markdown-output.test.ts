@@ -175,7 +175,14 @@ describe('agent-readable Markdown output', () => {
       htmlToMarkdown('<table><tr><th>A\n  b</th><th>c | d</th></tr><tr><td>1 &#124; 2</td><td>3</td></tr></table>'),
     ).toBe('| A b | c \\| d |\n| --- | --- |\n| 1 \\| 2 | 3 |')
     const cell = (html: string) => htmlToMarkdown(`<table><tr><td>${html}</td><td>x</td></tr></table>`).split('\n')[0]
-    expect(cell('<code>grep "a\\|b"</code>')).toBe('| `grep "a\\|b"` | x |')
+    for (const length of [0, 1, 2, 3, 4, 17]) {
+      const slashes = '\\'.repeat(length)
+      for (const pipe of ['|', '&#124;', '&vert;']) {
+        const row = cell('<code>grep "a' + slashes + pipe + 'b"</code>')
+        expect(row).toBe('| `grep "a' + slashes + '\\|b"` | x |')
+        expect(render(row + '\n| --- | --- |')).toContain('<code>grep &quot;a' + slashes + '|b&quot;</code>')
+      }
+    }
     expect(cell('a\\\\|b &amp;lt; &#92;| &copy;')).toBe('| a\\\\\\|b &lt; \\| © | x |')
   })
 

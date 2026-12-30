@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test'
+import { decodeEntities } from '../build/html'
 import { render } from '../build/markdown'
 import { withSite } from './site'
 
@@ -744,8 +745,101 @@ const omittedNote = '<div><span hidden>{{slot}}</span></div>'
 const noteSource = '<Note>Annual plan</Note>'
 const noteExample = noteSource.toLowerCase()
 
+test('skipping an attribute preserves tag parsing, slot trimming and independent code', async () => {
+  const panel = 'src/components/Panel.html'
+  const skip = '{#if yes}{{label}}{/if}'
+  await withSite(
+    {
+      ...files,
+      'src/templates/post.html': article + example,
+      'src/components/Inner.html': '<pre>{{slot}}</pre>',
+      [panel]: '<Inner{#if yes} label="{{label}}"{/if}>' + skip + '  Keep  ' + skip + '</Inner>',
+      'content/posts/story.md': post('<Panel label="Annual plan" />'),
+    },
+    async (site) => {
+      await site.build()
+      expect(await site.dist('insights/story/index.html')).toContain('<article><pre>Keep</pre></article>')
+      await site.write({ [panel]: '<code title="' + skip + '">  </code>' })
+      await site.build()
+      expect(JSON.parse(await site.dist('feed.json')).items[0].content_text).toBe('`  `')
+      await site.write({ [panel]: '<code>  ' + skip + '</code><span hidden>{{label}}</span>' })
+      await site.build()
+      expect(JSON.parse(await site.dist('feed.json')).items[0].content_text).toBe('<panel label="annual plan" />')
+    },
+  )
+})
+
+test.each(['code', 'pre'])('skipped component inputs let a later copy win over indented %s', async (tag) => {
+  const panel = 'src/components/Panel.html'
+  const story = 'content/posts/story.md'
+  await withSite(
+    {
+      ...files,
+      'src/templates/post.html': article + example,
+      [note]: '<span>{#if active}{{slot}}{/if}</span>',
+    },
+    async (site) => {
+      for (const [part, source] of [
+        ['<Note>{{slot}}</Note>', '<Panel>Annual plan</Panel>'],
+        ['{#if active}{{label}}{/if}', '<Panel label="Annual plan" />'],
+        ['{#if active}{{slot:title}}{/if}', '<Panel><slot name="title">Annual plan</slot></Panel>'],
+        ['{#each items as item}{{slot}}{/each}', '<Panel>Annual plan</Panel>'],
+      ]) {
+        const data = '<script type="application/json" data-snz>{"items":[]}</script>'
+        await site.write({ [panel]: data + '<' + tag + '>\n  ' + part + '\n</' + tag + '>', [story]: post(source) })
+        await site.build()
+        const feed = JSON.parse(await site.dist('feed.json'))
+        expect(feed.items[0].content_text).toBe(source.toLowerCase())
+        expect(await site.dist('insights/story/index.html')).not.toMatch(/sttc-[\da-f-]{36}-(?:line|slot)/)
+      }
+    },
+  )
+})
+
+test.each([
+  [article, '<table><tr><td>Run</td>{{slot}}</tr></table>'],
+  ['<table><tr>{{body}}</tr></table>', '<td>Run</td>{{slot}}'],
+])('multi-column code keeps authored backslashes in %s', async (layout, wrapper) => {
+  const story = 'content/posts/story.md'
+  await withSite(
+    {
+      ...files,
+      'src/templates/post.html': layout,
+      'src/components/Snippet.html': wrapper.replace('{{slot}}', '<td><code>{{slot}}</code><i hidden>OMIT</i></td>'),
+    },
+    async (site) => {
+      for (const program of ['const yes = /a|b/.test("a")', 'echo hello | wc -c']) {
+        const outputs = new Set<string>()
+        for (const escaped of [false, true]) {
+          const source = escaped ? program.replace('|', '\\|') : program
+          await site.write({ [story]: post('<Snippet>' + source + '</Snippet>') })
+          await site.build()
+          const feed: string = JSON.parse(await site.dist('feed.json')).items[0].content_text
+          outputs.add(feed)
+          expect(feed).toBe('| Run | `' + source.replace('|', '\\|') + '` |\n| --- | --- |')
+          expect(await site.dist('insights/story/index.md')).toBe(feed + '\n')
+          const code = decodeEntities(render(feed).match(/<code>(.*?)<\/code>/)?.[1] ?? '')
+          expect(code).toBe(source)
+          if (program.startsWith('const')) {
+            const result = Bun.spawnSync([process.execPath, '-e', code + '\nconsole.log(yes)'])
+            expect(result.exitCode).toBe(0)
+            expect(result.stdout.toString()).toBe(escaped ? 'false\n' : 'true\n')
+          } else {
+            expect((await Bun.$`${{ raw: code }}`.quiet().text()).trim()).toBe(escaped ? 'hello | wc -c' : '6')
+          }
+        }
+        expect(outputs.size).toBe(2)
+      }
+    },
+  )
+})
+
 test.each([
   [omittedNote, article + example, noteExample],
+  ['<code>\n  {#if active}{{slot}}{/if}\n</code>', article + example, noteExample],
+  ['<pre>\n  {#if active}{{slot}}{/if}\n</pre>', article, ''],
+  ['<pre><code>  {#if active}{{slot}}{/if}</code></pre>', article + example, noteExample],
+  ['<code>  {#if active}{{slot}}{/if}</code><pre>  </pre>', article + example, '`  `\n```\n  \n```'],
   ['<code>\n  <span hidden>{{slot}}</span>\n</code>', article + example, noteExample],
   ['<pre>\n  <span hidden>{{slot}}</span>\n</pre>', article + example, noteExample],
   ['<pre><code>&emsp;<i hidden>{{slot}}</i></code></pre>', article + example, noteExample],
