@@ -569,6 +569,9 @@ async function handleRequest(req: Request) {
 
   if (isAssetPath(path)) return new Response('Not found', { status: 404 })
 
+  const redirect = await redirectResponse(dist, req)
+  if (redirect) return redirect
+
   // Until the first build lands there is no site to serve; show a waiting page that polls.
   if (!(await Bun.file(join(dist, 'index.html')).exists())) {
     return new Response(waitingPage(), {
@@ -576,8 +579,6 @@ async function handleRequest(req: Request) {
       headers: { 'Content-Type': 'text/html; charset=utf-8', 'Retry-After': '1' },
     })
   }
-  const redirect = await redirectResponse(dist, req)
-  if (redirect) return redirect
   const notFound = Bun.file(join(dist, '404', 'index.html'))
   if (await notFound.exists()) return htmlResponse(await notFound.text(), requestedBuild, 404)
   return new Response('Not found', { status: 404 })

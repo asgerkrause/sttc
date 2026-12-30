@@ -17,6 +17,7 @@ import {
   sourceOgImagePath,
 } from './images'
 import { createBuildContext, type BuildContext, type BuildLogger } from './build-context'
+import { findDistFile, requestPath } from './dist-file'
 import { loadRedirects, publishedTable, readPublishedRedirects } from './redirects'
 import { loadSiteConfig } from './site-config'
 import { IO_CONCURRENCY, mapConcurrent } from './concurrency'
@@ -76,7 +77,7 @@ export async function runChecks(opts: CheckOptions = {}): Promise<CheckReport> {
   const frames = await checkBuiltFiles(context.distDir, files, fail, pages, moves, site?.url, opts.linkSources)
   await checkEmittedFiles(context.distDir, context.srcDir, fail, opts.launch ? warn : () => {}, pages)
   await checkDiscoveryArtifacts(context, site, fail, pages)
-  if (opts.launch) await checkLaunchReadiness(context, fail, warn, pages, site, moves)
+  if (opts.launch) await checkLaunchReadiness(context, fail, warn, pages, site)
 
   return frames.length ? { errors, warnings, frames } : { errors, warnings }
 }
@@ -283,19 +284,8 @@ function inspectBuiltPage({ file, html, tokens, tags }: Page, allowBrokenLinks: 
     }
   }
   errors.push(...placeholderErrors(file, blankComments(html, tokens)))
-  const direct: string[] = []
-  const links = allowBrokenLinks
-    ? []
-    : openTags(tags, 'a', 'area', 'link').flatMap((token) => {
-        const paths = rootLinks(token)
-        if (
-          paths.length &&
-          token.name.toLowerCase() === 'link' &&
-          /(?:^|\s)(canonical|stylesheet|icon|preload|modulepreload|manifest)(?:\s|$)/i.test(attrOf(token, 'rel') ?? '')
-        )
-          direct.push(...paths)
-        return paths
-      })
+  const links = allowBrokenLinks ? [] : openTags(tags, 'a', 'area').flatMap(rootLinks)
+  const direct = allowBrokenLinks ? [] : openTags(tags, 'link').flatMap(rootLinks)
   return { file, errors, assets: pageAssetRefs(tokens, siteUrl), links, direct }
 }
 
@@ -354,6 +344,16 @@ async function checkRedirects(
       fail('stale dist/redirects.json\n  hint: Rebuild from vercel.json.')
       return moves
     }
+    // Match server precedence: /docs.html wins over /docs/index.html, even for /docs/.
+    const resolve = (path: string) => findDistFile(distDir, requestPath(new Request('http://localhost' + path)))
+    const conflicts = await mapConcurrent(rules, IO_CONCURRENCY, async ({ source, destination }) => {
+      if (await resolve(source)) return source
+      if ((await resolve(destination))?.path !== destination + 'index.html') return destination
+    })
+    for (const path of conflicts) {
+      if (path) fail(`dist/redirects.json: conflicting file at ${path}\n  hint: Remove the shadowing file and rebuild.`)
+    }
+    if (conflicts.some(Boolean)) return moves
     for (const { source } of rules) {
       moves.add(source)
       moves.add(source.slice(0, -1))
@@ -386,14 +386,13 @@ async function checkBuiltFiles(
 
   const assetOwners = new Map<string, string>()
   const linkOwners = new Map<string, string>()
-  const directLinks = new Set(pages.flatMap((page) => page.direct))
-  for (const { file, errors, assets, links } of pages) {
+  for (const { file, errors, assets, links, direct } of pages) {
     for (const error of errors) fail(error)
     for (const ref of assets) if (!assetOwners.has(ref)) assetOwners.set(ref, file)
-    for (const href of links) {
+    for (const href of [...links.filter((path) => !moves.has(path)), ...direct]) {
       // A repeated target can also come from data or generated markup with no source mark.
-      if (linkOwners.has(href)) linkSources?.delete(href)
-      else linkOwners.set(href, file)
+      if (linkOwners.has(href) || moves.has(href)) linkSources?.delete(href)
+      if (!linkOwners.has(href)) linkOwners.set(href, file)
     }
   }
 
@@ -427,7 +426,7 @@ async function checkBuiltFiles(
   for (const error of assetErrors.filter((value): value is string => !!value).sort()) fail(error)
 
   const missing = await mapConcurrent([...linkOwners.keys()], IO_CONCURRENCY, async (href) =>
-    (moves.has(href) && !directLinks.has(href)) || (await linkExists(distDir, href)) ? null : href,
+    (await linkExists(distDir, href)) ? null : href,
   )
   const frames: BuildErrorFrame[] = []
   const errors: string[] = []
@@ -1149,7 +1148,6 @@ async function checkLaunchReadiness(
     discovery: ReturnType<typeof readDiscoveryHead>
   }[],
   site: SiteConfig | undefined,
-  moves: Set<string>,
 ) {
   if (await isFile(join(context.distDir, '__build-error.html')))
     fail(
@@ -1167,7 +1165,7 @@ async function checkLaunchReadiness(
     for (const [index, author] of authorsFor(site).entries()) {
       if (!author.url) continue
       const path = siteRelative(absoluteUrl(site.url, author.url), site.url).split(/[?#]/)[0]
-      if (!path.startsWith('/') || moves.has(path) || (await linkExists(context.distDir, path))) continue
+      if (!path.startsWith('/') || (await linkExists(context.distDir, path))) continue
       const key = site.authors ? `authors[${index}]` : 'author'
       warn(
         `src/site.json: ${key}.url "${author.url}" has no local page\n  hint: Check the profile path or confirm its redirect.`,

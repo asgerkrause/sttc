@@ -27,8 +27,7 @@ test('checked publication accepts ordinary links, isolates host rules and reject
   await withSite(
     {
       ...files,
-      'src/pages/index.html':
-        '<h1>Home</h1><a href="/old?a=1&amp;a=2#top">Old</a><area href="/old/"><link href="/da/gammel/">',
+      'src/pages/index.html': '<h1>Home</h1><a href="/old?a=1&amp;a=2#top">Old</a><area href="/da/gammel/">',
     },
     async ({ dir, build, write, dist }) => {
       await build()
@@ -52,7 +51,7 @@ test('checked publication accepts ordinary links, isolates host rules and reject
       })
       const { warnings } = await runChecks({ context, launch: true })
       expect(warnings.join()).toContain('product.path')
-      expect(warnings.join()).not.toContain('author.url')
+      expect(warnings.join()).toContain('author.url')
       await write({ 'src/site.json': enabled })
       await write({ 'vercel.json': config({ ...english, destination: '/missing/' }) })
       await expect(build(['--allow-broken-links'])).rejects.toThrow(/nonpublic/)
@@ -136,9 +135,9 @@ async function request(base: string, path: string, method = 'GET') {
   return fetch(base + path, { method, redirect: 'manual' })
 }
 
-async function until(base: string, status: number, location: string | null = null) {
+async function until(base: string, status: number, location: string | null = null, path = '/old/') {
   for (let i = 0; i < 200; i++) {
-    const response = await request(base, '/old/')
+    const response = await request(base, path)
     await response.text()
     if (response.status === status && response.headers.get('location') === location) return
     await Bun.sleep(25)
@@ -216,3 +215,64 @@ test('dev and copied-dist preview serve literal moves and dev recovers without s
     }
   })
 }, 30000)
+
+for (const attrs of ['rel="apple-touch-icon"', 'rel="mask-icon"', 'rel="prefetch" as="font"', '']) {
+  test(`<link ${attrs}> requires a direct file even beside a valid navigation link`, async () => {
+    await withSite(
+      { ...files, 'src/pages/index.html': `<a href="/old/">Old</a><link ${attrs} href="/old/">` },
+      async ({ build }) => {
+        await expect(build()).rejects.toThrow(/broken route \/old/)
+      },
+    )
+  })
+}
+
+test('root moves resolve to index.html and similarly named files do not shadow moves', async () => {
+  await withSite(
+    { ...files, 'vercel.json': config({ ...english, destination: '/' }) },
+    async ({ dir, build, write }) => {
+      await build()
+      const context = createBuildContext({ rootDir: dir })
+      await write({ 'dist/old.txt': 'text', 'dist/old/other.html': 'other', 'dist/index.html.html': 'other' })
+      expect((await runChecks({ context })).errors).toEqual([])
+      await rm(join(dir, 'dist/index.html'))
+      expect((await runChecks({ context })).errors.join()).toContain('nonpublic destination')
+    },
+  )
+})
+
+for (const shadow of ['old', 'old.html', 'docs.html', 'da/docs/start.html']) {
+  test(`redirect checks reject a shadowing dist/${shadow}`, async () => {
+    await withSite(files, async ({ dir, build, write }) => {
+      await build()
+      const context = createBuildContext({ rootDir: dir })
+      await write({ [`dist/${shadow}`]: 'stale' })
+      const errors: string[] = []
+      await checkBuiltOutput(context.distDir, (message) => errors.push(message), true)
+      expect(errors.join()).toContain('redirects.json')
+      expect((await runChecks({ context, launch: true, allowBrokenLinks: true })).errors.join()).toContain(
+        'redirects.json',
+      )
+    })
+  })
+}
+
+test('dev serves checked moves without a homepage and still prioritizes build errors', async () => {
+  await withSite(files, async ({ dir, write }) => {
+    const dev = await startServer(dir, repo, 'dev')
+    try {
+      await rm(join(dir, 'src/pages/index.html'))
+      await until(dev.url, 503, null, '/')
+      for (const method of ['GET', 'HEAD']) {
+        const response = await request(dev.url, '/old/', method)
+        expect(response.status).toBe(308)
+        expect(response.headers.get('location')).toBe('/docs/')
+        expect((await request(dev.url, '/docs/', method)).status).toBe(200)
+      }
+      await write({ 'vercel.json': config({ ...english, destination: '/' }) })
+      await until(dev.url, 500)
+    } finally {
+      await dev.stop()
+    }
+  })
+}, 15000)

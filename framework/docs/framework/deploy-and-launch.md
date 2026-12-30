@@ -25,7 +25,7 @@ Deploy settings:
 
 The check reads the elements of each built page. It does not read links in comments, code samples, or `data-*` attributes.
 
-- A root-relative `href` on `<a>`, `<area>`, or `<link>` must lead to a file, a route in `dist/`, or a checked permanent redirect. Its query and fragment are ignored. Relative links and absolute URLs are not checked.
+- A root-relative `href` on `<a>`, `<area>`, or `<link>` must lead to a file or a route in `dist/`. Only `<a>` and `<area>` may also point to a checked permanent redirect. Its query and fragment are ignored. Relative links and absolute URLs are not checked.
 - A path under `/assets/images/`, `/assets/videos/`, or `/assets/files/` must exist when an attribute, script, style, or JSON file refers to it. An absolute or protocol-relative URL counts only on the host in `site.url`.
 
 Automation can use `bun run build --json` or `bun run check --json`. These commands emit one versioned result; require both zero exit status and a valid success envelope. For handoff, unset `SNZ_DEV` and run `bun run check --json --launch` from the exact source revision being delivered. `check --skip-build --json` inspects existing output and cannot confirm freshness. Run typechecking separately. See [JSON command output](./cli-output.md) for warnings, profiles, failures, and compatibility rules.
@@ -124,7 +124,7 @@ Launch mode warns on:
 
 - repeated HTML IDs, including a section whose ID matches a generated heading slug. The warning identifies both lines in the built page. Set distinct IDs in source.
 - more than two render-blocking head stylesheets, a head `<script src>` without `type="module"`, `defer`, or `async`, and `@import` left in emitted CSS. These are project choices, so they never fail a build;
-- a duplicate or weak description, vague link text, a public post without an author, a `product.path` with no matching canonical page, and a local author URL with no matching output or checked redirect.
+- a duplicate or weak description, vague link text, a public post without an author, a `product.path` with no matching canonical page, and a local author URL with no matching output. Confirm intended redirects separately.
 
 Every `check` warns when `vercel.json` drifts from the values above.
 
