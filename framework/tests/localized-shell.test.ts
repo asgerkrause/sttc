@@ -469,23 +469,26 @@ for (const runtime of [undefined, 'none']) {
       const meta = '<meta content="en_US" property="og&#58;locale">'
       const inert = `<!-- ${meta} --><template>${meta}<noscript>${meta}</noscript></template><script type="application/json">${JSON.stringify(meta)}</script>`
       const route = '<head>\n<SEO title="Dansk" />\n</head><h1>Hej</h1>'
-      const source =
+      const source = (tag: string) =>
         file === 'src/shell.html'
-          ? shell.replace('</head>', `{#if isLocale.da-DK}${meta}{/if}</head>`)
-          : route.replace('</head>', meta + '</head>')
+          ? shell.replace(
+              '<meta charset="UTF-8">',
+              `${inert}\n{#if isLocale.fr}${meta}{:else if isLocale.da-DK}\n${tag}{/if}`,
+            )
+          : route.replace('</head>', tag + '</head>')
       await withSite(
-        { ...pages, 'src/site.json': config([danish], { runtime }), [file]: source },
+        { ...pages, 'src/site.json': config([danish], { runtime }), [file]: source(inert) },
         async ({ build, write }) => {
           for (const tag of [meta, `<noscript>${meta}</noscript>`]) {
-            await write({ [file]: source.replace(meta, tag) })
+            await write({ [file]: source(tag) })
             await expect(build()).rejects.toMatchObject({
               file,
               message: expect.stringContaining('og:locale'),
               hint: expect.stringMatching(/remove/i),
-              line: file === 'src/shell.html' ? 7 : 3,
+              line: file === 'src/shell.html' ? 6 : 3,
             })
           }
-          await write({ [file]: source.replace(meta, inert) })
+          await write({ [file]: source(inert) })
           await build()
           await write({
             'src/site.json': config(undefined, { runtime }),

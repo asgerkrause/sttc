@@ -29,7 +29,7 @@ import {
   type ComponentMatch,
   type HtmlToken,
 } from './tags'
-import { dropLines, LINE_MARK_END_RE, readLine, signLines, SLOT_MARK_RE, slotMark } from './marks'
+import { dropLines, LINE_MARK_END_RE, lineMark, readLine, signLines, SLOT_MARK_RE, slotMark } from './marks'
 import { decodeEntities, escapeHtml } from './html'
 import {
   html as safeHtml,
@@ -193,25 +193,35 @@ export function staticMarkup(html: string, file: string, shell = false) {
   return out + html.slice(cursor)
 }
 
-function rejectLocaleMeta(html: string, file: string, source = html) {
+function localeMetaIndex(html: string) {
   // Without scripting, noscript's head metadata is live. Keep all other inert boundaries.
   const tokens = htmlTokens(html).filter((token) => token.name.toLowerCase() !== 'noscript')
-  for (const { kind, name, attrs, index, end } of documentTokens(tokens)) {
+  for (const { kind, name, attrs, index } of documentTokens(tokens)) {
     if (kind === 'close' && name.toLowerCase() === 'head') break
     if (kind !== 'open' || name.toLowerCase() !== 'meta') continue
     if (!/(?:^|\s)og:locale(?:\s|$)/i.test(decodeEntities(readAttr(attrs, 'property') ?? ''))) continue
-    // Shell branch selection and script extraction can move the authored tag.
-    const at = source === html ? index : source.indexOf(html.slice(index, end))
-    throw buildErrorAt(
-      'The renderer supplies og:locale for localized routes',
-      at < 0 ? html : source,
-      at < 0 ? index : at,
-      {
-        file,
-        hint: 'Remove the og:locale meta tag and assign the language in src/site.json.',
-      },
-    )
+    return index
   }
+}
+
+function rejectLocaleMeta(html: string, file: string, source = html, locale?: string) {
+  const index = localeMetaIndex(html)
+  if (index === undefined) return
+  // Only on failure, replay branch selection with source offsets before identical meta tags.
+  let at: number | undefined
+  if (locale && source !== html) {
+    const marked = source.replace(/<meta\b/gi, (tag: string, offset: number) => lineMark(offset) + tag)
+    const selected = renderTemplate(marked, { isLocale: { [locale]: true } }, { file })
+    const active = localeMetaIndex(selected)
+    const mark = active === undefined ? undefined : selected.slice(0, active).match(LINE_MARK_END_RE)
+    if (mark) at = Number(mark[1])
+  }
+  throw buildErrorAt(
+    'The renderer supplies og:locale for localized routes',
+    at === undefined ? html : source,
+    at ?? index,
+    { file, hint: 'Remove the og:locale meta tag and assign the language in src/site.json.' },
+  )
 }
 
 /** STTC supplies the generator for every page, including pages without a route head. */
@@ -1334,7 +1344,7 @@ export function createComposer(
     }
     const shell = withoutGenerator(await composeAuthored(substituted, fileHint))
     if (locale) {
-      rejectLocaleMeta(shell, fileHint, source)
+      rejectLocaleMeta(shell, fileHint, source, locale)
       const root = documentTokens(htmlTokens(shell)).find(
         (token) => token.kind === 'open' && token.name.toLowerCase() === 'html',
       )
