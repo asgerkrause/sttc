@@ -276,3 +276,136 @@ test('dev serves checked moves without a homepage and still prioritizes build er
     }
   })
 }, 15000)
+
+const draft = '---\ntitle: Secret\ndraft: true\n---\nPrivate draft.'
+const post = '---\ntitle: Story\ndescription: A story.\ndate: 2026-01-01\ntags: [Fun, Deep Work]\n---\nStory.'
+const topics = { name: 'topics', path: 'content/topics', template: 'post.html', route: 'tags/{slug}' }
+const indexes = { name: 'indexes', path: 'content/indexes', template: 'post.html', route: '{slug}' }
+async function launchImage() {
+  return new Bun.Image(join(repo, 'templates/default/src/images/og.png'))
+    .resize(1200, 630, { fit: 'fill' })
+    .png()
+    .bytes()
+}
+
+const articles = {
+  'src/site.json': JSON.stringify({ ...site, image: '/assets/og.webp', redirects: 'vercel.json' }),
+  'src/pages/index.html': '<head><SEO title="Home" /></head><h1>Home</h1>',
+  'src/pages/404.html': '<head><SEO title="Not found" /></head><h1>Not found</h1>',
+  'src/components/Section.html': '<section>{{slot}}</section>',
+  'src/templates/post.html': '<head><SEO title="{{title}}" /></head><h1>{{title}}</h1>{{body}}',
+  'content/collections.json': JSON.stringify([topics, indexes]),
+  'content/posts/story.md': post,
+  'content/topics/fun.md': draft,
+  'content/topics/deep-work.md': draft,
+  'content/indexes/tags.md': draft,
+}
+
+for (const prefix of ['insights', 'journal']) {
+  test(`generated ${prefix} and tag owners supersede discarded drafts in fresh and standalone checks`, async () => {
+    const collections = [
+      topics,
+      indexes,
+      { name: 'posts', path: 'content/posts', route: 'journal/{slug}/entry', template: 'post.html' },
+    ]
+    await withSite(
+      {
+        ...articles,
+        'src/images/og.png': await launchImage(),
+        'content/collections.json':
+          prefix === 'journal' ? JSON.stringify(collections) : articles['content/collections.json'],
+        [`content/indexes/${prefix}.md`]: draft,
+        'vercel.json': config(
+          ...[prefix, 'tags', 'tags/fun', 'tags/deep-work'].map((slug, i) => ({
+            ...english,
+            source: `/old-${i}/`,
+            destination: `/${slug}/`,
+          })),
+        ),
+      },
+      async ({ dir, build, dist, write }) => {
+        const context = createBuildContext({ rootDir: dir })
+        await build()
+        expect((await runChecks({ context })).errors).toEqual([])
+        await build(['--launch'])
+        expect((await runChecks({ context, launch: true })).errors).toEqual([])
+        expect(await dist('tags/fun/index.html')).not.toContain('Private draft')
+        await write({ 'src/site.json': JSON.stringify({ ...site, image: '/assets/og.webp' }) })
+        await build(['--launch'])
+        expect((await runChecks({ context, launch: true })).errors).toEqual([])
+        await write({ 'src/site.json': articles['src/site.json'] })
+        await build()
+        await write({ 'content/posts/story.md': post.replace('Fun, ', '') })
+        const stale = await runChecks({ context, launch: true })
+        expect(stale.errors.join()).toContain('nonpublic destination')
+        expect(stale.errors.join()).toContain('draft content emitted to dist/tags/fun/')
+        await expect(build()).rejects.toThrow(/nonpublic destination/)
+      },
+    )
+  })
+}
+
+test('new production tags cannot legitimize a stale dev draft', async () => {
+  await withSite(
+    {
+      ...articles,
+      'content/posts/story.md': post.replace('Fun, ', ''),
+      'content/collections.json': JSON.stringify([topics]),
+      'content/topics/deep-work.md': draft.replace('title:', 'slug: unused\ntitle:'),
+      'vercel.json': config(),
+    },
+    async ({ dir, write, dist }) => {
+      const child = Bun.spawn([process.execPath, join(repo, 'framework/cli/sttc.ts'), 'build'], {
+        cwd: dir,
+        env: { ...Bun.env, SNZ_DEV: '1' },
+        stdout: 'ignore',
+      })
+      expect(await child.exited).toBe(0)
+      expect(await dist('tags/fun/index.html')).toContain('Private draft')
+      const context = createBuildContext({ rootDir: dir })
+      expect((await runChecks({ context, launch: true })).errors.join()).toContain(
+        'draft content emitted to dist/tags/fun/',
+      )
+      await write({
+        'content/posts/story.md': post,
+        'vercel.json': config({ ...english, destination: '/tags/fun/' }),
+        'dist/redirects.json': JSON.stringify([{ source: english.source, destination: '/tags/fun/', status: 308 }]),
+      })
+      const report = await runChecks({ context, launch: true })
+      expect(report.errors.join()).toContain('nonpublic destination')
+      expect(report.errors.join()).toContain('draft content emitted to dist/tags/fun/')
+    },
+  )
+})
+
+test('launch ownership uses the compiled loader tags once and excludes unlisted posts', async () => {
+  await withSite(
+    {
+      ...articles,
+      'src/images/og.png': await launchImage(),
+      'content/collections.json': JSON.stringify([topics, indexes, { name: 'posts', loader: true }]),
+      'content/posts/story.md': post.replace('Fun, Deep Work', 'Other'),
+      'src/collections/posts.ts': `import {appendFileSync} from 'fs'
+      export default () => {
+        appendFileSync(import.meta.dir + '/../../calls', 'x')
+        return {tags:['Fun']}
+      }`,
+      'vercel.json': config({ ...english, destination: '/tags/fun/' }),
+    },
+    async ({ dir, build, write }) => {
+      const context = createBuildContext({ rootDir: dir })
+      await build(['--launch'])
+      const calls = Bun.file(join(dir, 'calls'))
+      expect(await calls.text()).toBe('x')
+      const report = await runChecks({ context, launch: true })
+      expect(report.errors).toEqual([])
+      expect(await calls.text()).toBe('xx')
+      await write({ 'src/templates/post.html': articles['src/templates/post.html'].replace('<SEO ', '<SEO unlisted ') })
+      const hidden = await runChecks({ context, launch: true })
+      expect(hidden.errors.join()).toContain('nonpublic destination')
+      expect(hidden.errors.join()).toContain('draft content emitted to dist/tags/fun/')
+      expect(hidden.errors.join()).toContain('draft content emitted to dist/tags/index.html')
+      expect(await calls.text()).toBe('xxx')
+    },
+  )
+})

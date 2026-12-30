@@ -8,7 +8,15 @@ import { basename, join, normalize, sep } from 'path'
 import { packageRoot, root } from './paths'
 import { discoverSourceRoutes } from './source-files'
 import { BuildError, lineOf, diagnostic, printJsonResult, type BuildErrorFrame } from './errors'
-import { contentIdentities, compileContentFrom, loadCustomContentCollections, type ContentRoute } from './content'
+import { indexGroups } from './generated-routes'
+import {
+  contentIdentities,
+  compileContentFrom,
+  isPublicPost,
+  loadContentCollections,
+  loadCustomContentCollections,
+  type ContentRoute,
+} from './content'
 import {
   assertUniqueImageNames,
   imageSourceRoots,
@@ -48,6 +56,8 @@ type CheckOptions = {
   launch?: boolean
   context?: BuildContext
   validatedBuildInputs?: boolean
+  generated?: Set<string>
+  compiled?: ContentRoute[]
   linkSources?: Map<string, BuildErrorFrame | null>
 }
 
@@ -59,7 +69,17 @@ export async function runChecks(opts: CheckOptions = {}): Promise<CheckReport> {
   const warn = (m: string) => warnings.push(m)
 
   const site = await checkSiteJson(context.srcDir, fail)
-  await checkSourceContracts(context, fail, warn, !!opts.validatedBuildInputs)
+  const compiled = (await checkSourceContracts(context, fail, warn, !!opts.validatedBuildInputs)) ?? opts.compiled
+  const drafts =
+    site?.redirects || opts.launch
+      ? await draftOnly(
+          context,
+          compiled,
+          opts.generated,
+          site?.redirects ? fail : warn,
+          opts.launch ? warn : undefined,
+        )
+      : []
   await checkSeoFiles(context.distDir, fail)
   // Keep the emitted page facts and diagnostics, then release the HTML before reading another page.
   const files = await collectBuiltFiles(context.distDir)
@@ -73,11 +93,20 @@ export async function runChecks(opts: CheckOptions = {}): Promise<CheckReport> {
     opts.launch,
   )
   for (const page of pages) warnings.push(...page.imageWarnings)
-  const moves = await checkRedirects(context.distDir, pages, fail, site?.redirects ? context : null)
+  const moves = await checkRedirects(
+    context.distDir,
+    pages,
+    fail,
+    site?.redirects ? context : null,
+    new Set(drafts.map((route) => route.slug)),
+  )
   const frames = await checkBuiltFiles(context.distDir, files, fail, pages, moves, site?.url, opts.linkSources)
   await checkEmittedFiles(context.distDir, context.srcDir, fail, opts.launch ? warn : () => {}, pages)
   await checkDiscoveryArtifacts(context, site, fail, pages)
-  if (opts.launch) await checkLaunchReadiness(context, fail, warn, pages, site)
+  if (opts.launch) {
+    await checkLaunchReadiness(context, fail, warn, pages, site, compiled)
+    await checkDraftLeakage(context, fail, drafts)
+  }
 
   return frames.length ? { errors, warnings, frames } : { errors, warnings }
 }
@@ -317,6 +346,7 @@ async function checkRedirects(
   pages: { file: string; discovery: { unlisted: boolean } }[],
   fail: (message: string) => void,
   project?: BuildContext | null,
+  drafts?: Set<string>,
 ) {
   const moves = new Set<string>()
   try {
@@ -326,19 +356,10 @@ async function checkRedirects(
       fail(`${project ? 'missing' : 'unexpected'} dist/redirects.json\n  hint: Rebuild after changing src/site.json.`)
       return moves
     }
-    const routes = pages.map(({ file, discovery }) => ({
-      slug: builtSlug(distDir, file),
-      unlisted: discovery.unlisted,
-    }))
-    if (project) {
-      const content = await contentIdentities(project.rootDir, fail)
-      const drafts = new Set(content.filter((route) => route.draft).map((route) => route.slug))
-      if (drafts.size) {
-        for (const route of content) if (!route.draft) drafts.delete(route.slug)
-        for (const route of await discoverSourceRoutes(project)) drafts.delete(route.slug)
-        for (const route of routes) if (drafts.has(route.slug)) route.unlisted = true
-      }
-    }
+    const routes = pages.map(({ file, discovery }) => {
+      const slug = builtSlug(distDir, file)
+      return { slug, unlisted: discovery.unlisted || drafts?.has(slug) }
+    })
     const rules = readPublishedRedirects(raw, routes)
     if (project && raw !== JSON.stringify(await loadRedirects(project.rootDir, routes))) {
       fail('stale dist/redirects.json\n  hint: Rebuild from vercel.json.')
@@ -580,18 +601,17 @@ async function checkSourceContracts(
       fail(err instanceof Error ? err.message : String(err))
     })
 
+  let contentRoutes: ContentRoute[] | undefined
   if (!validatedBuildInputs) {
     const routeSlugs = new Map<string, string>()
     for (const route of await discoverSourceRoutes({ srcDir: context.srcDir })) {
       routeSlugs.set(route.slug, route.sourceRel)
     }
 
-    const contentRoutes = await compileContentFrom({ rootDir: context.rootDir, srcDir: context.srcDir }).catch(
-      (err) => {
-        fail(err instanceof Error ? err.message : String(err))
-        return []
-      },
-    )
+    contentRoutes = await compileContentFrom({ rootDir: context.rootDir, srcDir: context.srcDir }).catch((err) => {
+      fail(err instanceof Error ? err.message : String(err))
+      return []
+    })
     for (const route of contentRoutes) {
       const existing = routeSlugs.get(route.slug)
       if (existing) fail(`${route.source}: content route collides with ${existing} at /${route.slug}/`)
@@ -632,6 +652,7 @@ async function checkSourceContracts(
   }
 
   await checkComponentActiveScripts(context.componentsDir, warn)
+  return contentRoutes
 }
 
 function hasRecursiveRaf(code: string) {
@@ -1107,22 +1128,56 @@ function privateAttrUrl({ file, html, tokens }: Page) {
   }
 }
 
-async function checkDraftLeakage(context: BuildContext, fail: (m: string) => void, warn: (m: string) => void) {
-  let content: Awaited<ReturnType<typeof contentIdentities>>
+type ContentIdentities = Awaited<ReturnType<typeof contentIdentities>>
+
+// A standalone scan already compiled the sources. Reuse those loader results, and
+// distinguish a newly generated owner from an old dev page at the same path.
+async function generatedOwners(context: BuildContext, compiled: ContentRoute[]) {
+  const posts = compiled.filter(isPublicPost)
+  const owners = new Set<string>()
+  if (!posts.length) return owners
+  const collection = (await loadContentCollections(context.rootDir)).find((c) => c.name === 'posts')
+  const { indexSlug, byTag } = indexGroups(posts, collection?.route)
+  if (indexSlug) owners.add(indexSlug)
+  if (byTag.size) owners.add('tags')
+  for (const tag of byTag.keys()) owners.add('tags/' + tag)
+  return owners
+}
+
+async function draftOnly(
+  context: BuildContext,
+  compiled: ContentRoute[] | undefined,
+  generated: Set<string> | undefined,
+  report: (message: string) => void,
+  warn?: (message: string) => void,
+) {
+  let content: ContentIdentities
   try {
-    content = await contentIdentities(context.rootDir, warn)
+    content = await contentIdentities(context.rootDir, report)
   } catch (err) {
-    warn(`draft leak check skipped: ${err instanceof Error ? err.message : String(err)}`)
-    return
+    report(`draft leak check skipped: ${err instanceof Error ? err.message : String(err)}`)
+    return []
   }
-  const owned = new Set((await discoverSourceRoutes({ srcDir: context.srcDir })).map((route) => route.slug))
+  const drafts = content.filter((route) => route.draft)
+  if (!drafts.length) return []
+  const owned = new Set((await discoverSourceRoutes(context)).map((route) => route.slug))
   const published = new Set(content.filter((route) => !route.draft).map((route) => route.slug))
-  for (const route of content) {
-    if (!route.draft || owned.has(route.slug)) continue
-    if (published.has(route.slug)) {
-      warn(`draft leak check skipped for ${route.source}: published content owns /${route.slug}/`)
-      continue
+  const indexes = generated ?? (await generatedOwners(context, compiled ?? []))
+  return drafts.filter(({ slug, source }) => {
+    if (owned.has(slug)) return false
+    if (published.has(slug)) {
+      warn?.(`draft leak check skipped for ${source}: published content owns /${slug}/`)
+      return false
     }
+    if (!indexes.has(slug)) return true
+    if (generated) return false
+    const metadata = discoveryJson(context.distDir, routeJsonPathFromSlug(slug).slice(1), report)
+    return !Array.isArray(metadata?.schemas) || metadata.schemas[0] !== 'CollectionPage'
+  })
+}
+
+async function checkDraftLeakage(context: BuildContext, fail: (m: string) => void, drafts: ContentIdentities) {
+  for (const route of drafts) {
     const outputs = [
       `${publicPathFromSlug(route.slug)}index.html`,
       publicMarkdownPathFromSlug(route.slug),
@@ -1148,6 +1203,7 @@ async function checkLaunchReadiness(
     discovery: ReturnType<typeof readDiscoveryHead>
   }[],
   site: SiteConfig | undefined,
+  compiled?: ContentRoute[],
 ) {
   if (await isFile(join(context.distDir, '__build-error.html')))
     fail(
@@ -1199,12 +1255,13 @@ async function checkLaunchReadiness(
     const error = privateOutputUrl(file, readText(file) ?? '')
     if (error) fail(error)
   }
-  const published = await compileContentFrom({
-    rootDir: context.rootDir,
-    srcDir: context.srcDir,
-    includeDrafts: false,
-  }).catch(() => [])
-  await checkDraftLeakage(context, fail, warn)
+  const published =
+    compiled ??
+    (await compileContentFrom({
+      rootDir: context.rootDir,
+      srcDir: context.srcDir,
+      includeDrafts: false,
+    }).catch(() => []))
   checkPostAuthors(published, warn)
 }
 

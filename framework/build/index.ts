@@ -692,7 +692,7 @@ async function checkedBuild(
     } else {
       if (!preview) await seedBuildCache(context.distDir, stageDir, context.rootDir)
       const linkSources = new Map<string, BuildErrorFrame | null>()
-      result = await buildInto(
+      const { generated, content, ...summary } = await buildInto(
         stageContext,
         logger,
         linkSources,
@@ -703,15 +703,18 @@ async function checkedBuild(
         discovery,
       )
 
+      result = summary
       // A dev request can arrive during validation. Never serve a build that may still fail checks.
       t = performance.now()
-      // Launch checks run loaders again and catch their errors. Verify ownership outside that catch.
+      // Repair launch checks revalidate loaders and catch their errors. Verify ownership outside that catch.
       const afterLaunch = context.flags.launch ? stage?.context.beforeLoad() : undefined
       report = await runChecks({
         context: stageContext,
         allowBrokenLinks: context.flags.allowBrokenLinks,
         launch: context.flags.launch,
         validatedBuildInputs: true,
+        generated,
+        compiled: stage ? undefined : content,
         linkSources,
       }).finally(afterLaunch)
     }
@@ -801,7 +804,7 @@ async function buildInto(
   capture?: (snapshot: Snapshot) => void,
   inspection?: { current: DependencyCapture; siteUrl: string },
   discovery?: { source?: FeedSource },
-): Promise<BuildResult> {
+): Promise<BuildResult & { generated: Set<string>; content: ContentRoute[] }> {
   assertImageApi()
   const inputs = capture && styleInputs(context)
   const outputs = inputs && styleOutputs(context.distDir)
@@ -1060,6 +1063,9 @@ async function buildInto(
   const shell = splitShell(shellWithApp)
   const excluded = shellExcludesMarkdown(shell.before)
   const routeRecords = routeGraph.records()
+  const generated = new Set<string>()
+  if (site.redirects || context.flags.launch)
+    for (const { slug } of routeRecords) if (routeGraph.get(slug)?.kind === 'generated') generated.add(slug)
   if (site.redirects) {
     routeGraph.reserve('redirects.json')
     const routes = routeRecords.map(({ slug, unlisted }) => ({
@@ -1153,6 +1159,8 @@ async function buildInto(
     timings: { ...timings },
     totalMs: total,
     routes: routeGraph.slugs(),
+    generated,
+    content: contentRoutes,
   }
 }
 

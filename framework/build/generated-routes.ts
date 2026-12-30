@@ -66,6 +66,22 @@ function postItems(posts: ContentRoute[]) {
   }))
 }
 
+export function indexGroups(posts: ContentRoute[], route = 'insights/{slug}') {
+  // The index lives at the literal prefix before {slug}: blog/{slug}/entry indexes at /blog/.
+  const indexSlug = route.split('{slug}')[0].replace(/^\/+|\/+$/g, '')
+  const byTag = new Map<string, { label: string; posts: ContentRoute[] }>()
+  for (const p of posts) {
+    for (const t of p.tags) {
+      const slug = slugify(t)
+      if (!slug) continue
+      const group = byTag.get(slug)
+      if (group) group.posts.push(p)
+      else byTag.set(slug, { label: t, posts: [p] })
+    }
+  }
+  return { indexSlug, byTag }
+}
+
 export async function autoGenerateIndexes(
   routeGraph: Pick<RouteGraph, 'compose'>,
   posts: ContentRoute[],
@@ -73,8 +89,7 @@ export async function autoGenerateIndexes(
 ) {
   if (!posts.length) return
   const srcDir = options.srcDir ?? src
-  // The index lives at the literal prefix before {slug}: blog/{slug}/entry indexes at /blog/.
-  const indexSlug = (options.route ?? 'insights/{slug}').split('{slug}')[0]!.replace(/^\/+|\/+$/g, '')
+  const { indexSlug, byTag } = indexGroups(posts, options.route)
   // ponytail: a posts route of "{slug}" has no index prefix; the home page stays authored.
   if (indexSlug) {
     const path = `/${indexSlug}/`
@@ -100,15 +115,6 @@ export async function autoGenerateIndexes(
     })
   }
 
-  const byTag = new Map<string, { label: string; posts: ContentRoute[] }>()
-  for (const p of posts) {
-    for (const t of p.tags) {
-      const slug = slugify(t)
-      if (!slug) continue
-      if (!byTag.has(slug)) byTag.set(slug, { label: t, posts: [] })
-      byTag.get(slug)!.posts.push(p)
-    }
-  }
   if (byTag.size === 0) return
 
   for (const [tagSlug, group] of byTag) {
