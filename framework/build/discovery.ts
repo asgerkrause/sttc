@@ -91,6 +91,7 @@ function blogPostingFor(record: RouteRecord, content: ContentRoute, site: SiteCo
     '@type': 'BlogPosting',
     '@id': `${canonical}#article`,
     headline: record.title,
+    inLanguage: record.locale,
     description: record.description,
     datePublished: content.date ?? content.data.date,
     dateModified: contentDateModified(content),
@@ -193,11 +194,12 @@ function publicSite(site: SiteConfig) {
   }
 }
 
-function routeRepresentation(site: SiteConfig, slug: string) {
+function routeRepresentation(site: SiteConfig, { slug, locale }: RouteRecord) {
   const path = publicPathFromSlug(slug)
   const canonical = absoluteUrl(site.url, path)
   return {
     id: `${canonical}#webpage`,
+    locale,
     path,
     canonical,
     representations: {
@@ -271,7 +273,7 @@ export async function writeDiscovery(distDir: string, input: DiscoveryInput, wri
     const publicMarkdownPath = distFromPublicPath(distDir, publicMarkdownPathFromSlug(route.slug))
     mkdirSync(join(jsonPath, '..'), { recursive: true })
     mkdirSync(join(publicMarkdownPath, '..'), { recursive: true })
-    const representation = routeRepresentation(site, route.slug)
+    const representation = routeRepresentation(site, route)
     const markdown = routeMarkdown(route)
     const markdownFile = `${markdown}\n`
     markdownBySlug.set(route.slug, markdown)
@@ -400,7 +402,7 @@ async function writeManifest(distDir: string, input: DiscoveryInput, write: Writ
     site: publicSite(site),
     graph: '/site.jsonld',
     routes: routes.map((route) => ({
-      ...routeRepresentation(site, route.slug),
+      ...routeRepresentation(site, route),
       slug: route.slug,
       title: route.title,
       description: route.description,
@@ -436,6 +438,7 @@ async function writeSiteGraph(
         description: route.description,
         canonical,
         slug: route.slug,
+        locale: route.locale,
         titlesBySlug,
       },
       route.extraJsonLd,

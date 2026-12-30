@@ -1,0 +1,191 @@
+import { expect, test } from 'bun:test'
+import { rm } from 'fs/promises'
+import { join } from 'path'
+import { compare } from '../benchmarks/incremental/site'
+import { auditPublication } from '../build/discovery-audit'
+import { serializeJsonFeed } from '../build/feeds'
+import { buildForDiscovery } from '../build/index'
+import { withSite } from './site'
+
+const site = { name: 'Cafe', url: 'https://cafe.test', description: 'Our menu.', locale: 'en-US' }
+const home = { path: '/', locale: 'zh-hant-tw' }
+const tea = { path: '/journal/tea/entry/', locale: 'da-dk' }
+const coffee = { path: '/journal/coffee/entry/', locale: 'da-DK' }
+const journal = { path: '/journal/', locale: 'fr' }
+function settings(...localization: (typeof home)[]) {
+  return { 'src/site.json': JSON.stringify({ ...site, localization }) }
+}
+
+const files = {
+  ...settings(home, journal, tea),
+  'src/shell.html': '<html lang="{{locale}}"><head></head><body><main></main></body></html>',
+  'src/components/Section.html': '<section>{{slot}}</section>',
+  'src/components/Note.html': '<p hidden>{{slot}}</p>',
+  'src/components/Book.html':
+    '<!--\n @attr lang! Original language.\n @schema Book inLanguage=lang\n-->\n<p>{{lang}}</p>',
+  'src/pages/index.html':
+    '<head><SEO title="茶" /><meta name="author" content="Cafe"></head><h1>茶</h1><Book lang="ja" />',
+  'src/pages/café&茶.html': '<head><SEO title="Tea room" /></head><h1>Find us</h1>',
+  'content/collections.json': JSON.stringify([
+    { name: 'posts', path: 'content/posts', route: 'journal/{slug}/entry', template: 'post.html' },
+  ]),
+  'src/templates/post.html':
+    '<head>{#if unlisted}<SEO unlisted />{:else}<SEO title="{{title}}" description="{{description}}" />{/if}</head><h1>{{title}}</h1>{{body}}',
+  'content/posts/private.md':
+    '---\ntitle: Private\ndescription: Preview\ndate: 2026-03-04\nunlisted: true\n---\nPrivate.',
+  'content/posts/draft.md': '---\ntitle: Draft\ndescription: Preview\ndate: 2026-03-03\ndraft: true\n---\nDraft.',
+}
+const posts = {
+  'content/posts/coffee.md': '---\ntitle: Coffee\ndescription: Beans\ndate: 2026-03-01\n---\n**Roast**.\n',
+  'content/posts/tea.md':
+    '---\ntitle: Te & is\ndescription: A & B\ndate: 2026-03-02\ndateModified: 2026-03-05\n---\nSmag.\n\n<Note>Hidden</Note>\n',
+}
+
+async function checked(rootDir: string) {
+  expect(await buildForDiscovery({ rootDir, logger: { log() {}, warn() {} } }, auditPublication)).toEqual([])
+}
+
+test('both graphs and route inventories distinguish site, page, generated article and authored languages', async () => {
+  await withSite({ ...files, ...posts }, async ({ dir, dist }) => {
+    await checked(dir)
+    const manifest: unknown = JSON.parse(await dist('site.manifest.json'))
+    const graph: unknown = JSON.parse(await dist('site.jsonld'))
+    expect(manifest).toMatchObject({ site: { locale: 'en-US' } })
+    for (const output of [manifest, graph]) expect(JSON.stringify(output)).not.toMatch(/\/(private|draft|404)\//)
+    const routes = [
+      ['index', '/', 'zh-Hant-TW'],
+      ['café&茶', '/caf%C3%A9&%E8%8C%B6/', 'en-US'],
+      ['journal', '/journal/', 'fr'],
+      ['journal/tea/entry', '/journal/tea/entry/', 'da-DK'],
+      ['journal/coffee/entry', '/journal/coffee/entry/', 'en-US'],
+    ]
+    for (const [slug, path, locale] of routes) {
+      const canonical = site.url + path
+      const record = { slug, canonical, locale }
+      expect(manifest).toMatchObject({ routes: expect.arrayContaining([expect.objectContaining(record)]) })
+      const route: unknown = JSON.parse(await dist('routes/' + slug + '.json'))
+      expect(route).toMatchObject(record)
+      const html = await dist(slug === 'index' ? 'index.html' : slug + '/index.html')
+      const json = html.match(/<script type="application\/ld\+json"[^>]*>(.*?)<\/script>/)?.[1]
+      if (!json) throw new Error('Missing graph for ' + slug)
+      const page: unknown = JSON.parse(json)
+      for (const output of [graph, page]) {
+        const nodes = [expect.objectContaining({ '@id': canonical + '#webpage', inLanguage: locale })]
+        if (slug.endsWith('/entry'))
+          nodes.push(expect.objectContaining({ '@id': canonical + '#article', inLanguage: locale }))
+        if (slug === 'index') nodes.push(expect.objectContaining({ '@type': 'Book', inLanguage: 'ja' }))
+        expect(output).toMatchObject({ '@graph': expect.arrayContaining(nodes) })
+      }
+    }
+    const markdown = await dist('journal/tea/entry/index.md')
+    expect(await dist('routes/journal/tea/entry.md')).toBe(markdown)
+    expect(markdown).toContain('Smag.')
+    const full = await dist('llms-full.txt')
+    for (const text of [await dist('llms.txt'), full]) {
+      expect(text).toContain('[Te & is](https://cafe.test/journal/tea/entry/index.md): A & B')
+      expect(text).toContain('[Tea room](https://cafe.test/caf%C3%A9&%E8%8C%B6/index.md)')
+      expect(text).not.toMatch(/Hidden|Private|Draft|Not found/)
+    }
+    expect(full).toContain('# Te & is\n\nURL: https://cafe.test/journal/tea/entry/\n\n' + markdown)
+  })
+})
+
+test('mixed feeds label each public post in publication order and omit a shared language', async () => {
+  await withSite({ ...files, ...posts }, async ({ dir, dist }) => {
+    await checked(dir)
+    const feed: unknown = JSON.parse(await dist('feed.json'))
+    expect(feed).not.toHaveProperty('language')
+    expect(feed).toMatchObject({
+      items: [
+        {
+          url: 'https://cafe.test/journal/tea/entry/',
+          language: 'da-DK',
+          content_text: 'Smag.',
+          date_published: '2026-03-02T00:00:00.000Z',
+        },
+        { url: 'https://cafe.test/journal/coffee/entry/', language: 'en-US', content_text: '**Roast**.\n' },
+      ],
+    })
+    const rss = await dist('feed.xml')
+    expect(rss).not.toMatch(/<language>|private|draft/)
+    expect(rss.match(/<item[^>]*>/g)).toEqual(['<item xml:lang="da-DK">', '<item xml:lang="en-US">'])
+    expect(rss).toContain(`<item xml:lang="da-DK">
+      <title>Te &amp; is</title>
+      <link>https://cafe.test/journal/tea/entry/</link>
+      <guid>https://cafe.test/journal/tea/entry/</guid>
+      <pubDate>Mon, 02 Mar 2026 00:00:00 GMT</pubDate>
+      <description>A &amp; B</description>`)
+  })
+})
+
+test('reassigning only the locale gives both feeds the common post language and matches a clean build', async () => {
+  const next = settings(home, journal, tea, coffee)
+  await withSite({ ...files, ...posts }, async ({ dir, dist, write, build }) => {
+    await build()
+    await write(next)
+    await checked(dir)
+    const rss = await dist('feed.xml')
+    expect(rss).toContain('<language>da-DK</language>')
+    expect(rss.match(/<item xml:lang="da-DK">/g)).toHaveLength(2)
+    const feed: unknown = JSON.parse(await dist('feed.json'))
+    expect(feed).toMatchObject({ language: 'da-DK', items: [{ language: 'da-DK' }, { language: 'da-DK' }] })
+    await withSite({ ...files, ...posts, ...next }, async (clean) => {
+      await clean.build()
+      compare(join(dir, 'dist'), join(clean.dir, 'dist'))
+    })
+  })
+})
+
+test('drafts and unlisted posts alone publish no feeds, and empty JSON serialization retains the default', async () => {
+  await withSite({ ...files, ...settings(home) }, async ({ dir, dist }) => {
+    await checked(dir)
+    for (const file of ['feed.json', 'feed.xml']) await expect(dist(file)).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+  expect(serializeJsonFeed(site, [])).toContain('"language": "en-US"')
+})
+
+test('removing localization restores legacy graphs, inventories and feeds byte for byte', async () => {
+  const legacy = { 'src/site.json': JSON.stringify(site) }
+  await withSite({ ...files, ...posts, ...legacy }, async ({ dir, dist, write, build }) => {
+    await checked(dir)
+    const outputs = [
+      'journal/tea/entry/index.html',
+      'site.jsonld',
+      'routes/journal/tea/entry.json',
+      'site.manifest.json',
+      'feed.xml',
+      'feed.json',
+    ]
+    const before = await Promise.all(outputs.map(dist))
+    for (const text of before) expect(text).not.toContain('da-DK')
+    expect(before[0]).not.toContain('inLanguage')
+    expect(before[2]).not.toContain('"locale"')
+    expect(before[4]).toContain('<item>')
+    expect(before[5].match(/"language"/g)).toHaveLength(1)
+    await write(settings(tea))
+    await build()
+    for (const file of outputs) expect(await dist(file)).toContain('da-DK')
+    await write(legacy)
+    await checked(dir)
+    expect(await Promise.all(outputs.map(dist))).toEqual(before)
+  })
+})
+
+test('a post serving the localized site’s 404 page stays out of both feeds', async () => {
+  await withSite(
+    {
+      ...files,
+      ...settings(home),
+      'content/collections.json': JSON.stringify([
+        { name: 'posts', path: 'content/posts', route: '{slug}', template: 'post.html' },
+      ]),
+      'content/posts/404.md': '---\ntitle: Missing\ndescription: Preview\ndate: 2026-03-04\n---\nMissing.',
+    },
+    async ({ dir, dist }) => {
+      await rm(join(dir, 'src/pages/404.html'))
+      await checked(dir)
+      expect(await dist('404.html')).toContain('Missing.')
+      for (const file of ['feed.json', 'feed.xml']) await expect(dist(file)).rejects.toMatchObject({ code: 'ENOENT' })
+    },
+  )
+})

@@ -310,6 +310,7 @@ export function buildSchemaGraph(
     description: string
     canonical: string
     slug?: string
+    locale?: string
     titlesBySlug?: Record<string, string>
     dateModified?: string
   },
@@ -334,6 +335,7 @@ export function buildSchemaGraph(
     name: page.title,
     description: page.description,
     url: page.canonical,
+    inLanguage: page.locale,
     isPartOf: { '@id': absoluteUrl(site.url, '/#website') },
     dateModified: page.dateModified || undefined,
   }
