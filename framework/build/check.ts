@@ -169,17 +169,23 @@ function readPage(file: string, html: string, launch: boolean, localized = false
   const tokens: HtmlToken[] = []
   const tags: Page['tags'] = new Map()
   let head = tags
-  let nestedTitleDepth = 0
+  let foreignDepth = 0
+  let templateDepth = 0
   const scanned = localized
     ? markupTokens(html)
     : htmlTokens(html, 0, launch ? undefined : /^(?:head|title|template|noscript)$/i)
   for (const token of scanned) {
     tokens.push(token)
     const name = token.name.toLowerCase()
-    if (!token.selfClosing && (name === 'svg' || (localized && (name === 'template' || name === 'math'))))
-      nestedTitleDepth = Math.max(0, nestedTitleDepth + (token.kind === 'open' ? 1 : -1))
+    if (!token.selfClosing && (name === 'svg' || (localized && name === 'math')))
+      foreignDepth = Math.max(0, foreignDepth + (token.kind === 'open' ? 1 : -1))
+    if (localized && name === 'template' && !token.selfClosing)
+      templateDepth = Math.max(0, templateDepth + (token.kind === 'open' ? 1 : -1))
     if (token.kind === 'open' || token.kind === 'raw') {
-      if (name === 'title' && nestedTitleDepth) continue
+      if (name === 'title' && (foreignDepth || templateDepth)) continue
+      // Language examples in templates are inert. Body noscript links can
+      // still load resources even though they are outside the discovery head.
+      if (templateDepth && name === 'link' && readAttr(token.attrs, 'hreflang') !== undefined) continue
       const named = tags.get(name)
       if (named) named.push(token)
       else tags.set(name, [token])
@@ -310,12 +316,7 @@ function imageSizeWarnings({ file, html, tags }: Page) {
   return warnings
 }
 
-function inspectBuiltPage(
-  { file, html, tokens, tags }: Page,
-  allowBrokenLinks: boolean,
-  siteUrl?: string,
-  active?: Set<HtmlToken>,
-) {
+function inspectBuiltPage({ file, html, tokens, tags }: Page, allowBrokenLinks: boolean, siteUrl?: string) {
   const errors: string[] = []
   if (!html) return { file, errors: [`missing ${file}`], assets: [], links: [], direct: [] }
   const blocks = openTags(tags, 'script').filter((token) => attrOf(token, 'type') === 'application/ld+json')
@@ -328,26 +329,19 @@ function inspectBuiltPage(
       errors.push(`${file}: invalid JSON-LD`)
     }
   }
-  errors.push(...placeholderErrors(file, blankComments(html, tokens)))
+  const comments = tokens.values().filter((token) => token.kind === 'comment' && html.startsWith('<!--', token.index))
+  errors.push(...placeholderErrors(file, blankComments(html, comments)))
   const links = allowBrokenLinks ? [] : openTags(tags, 'a', 'area').flatMap(rootLinks)
-  const direct = allowBrokenLinks
-    ? []
-    : openTags(tags, 'link').flatMap((link) =>
-        active && !active.has(link) && readAttr(link.attrs, 'hreflang') !== undefined ? [] : rootLinks(link),
-      )
+  const direct = allowBrokenLinks ? [] : openTags(tags, 'link').flatMap(rootLinks)
   return { file, errors, assets: pageAssetRefs(tokens, siteUrl), links, direct }
 }
 
 function pageChecks(page: Page, allowBrokenLinks: boolean, siteUrl?: string, localized = false) {
-  const active =
-    localized && (page.tags.has('template') || page.tags.has('noscript'))
-      ? new Set(metadataTokens(page.tokens))
-      : undefined
   return {
-    ...inspectBuiltPage(page, allowBrokenLinks, siteUrl, active),
+    ...inspectBuiltPage(page, allowBrokenLinks, siteUrl),
     imageWarnings: imageSizeWarnings(page),
     emitted: inspectEmittedPage(page),
-    discovery: readDiscoveryHead(page, localized, active),
+    discovery: readDiscoveryHead(page, localized),
   }
 }
 
@@ -1471,8 +1465,12 @@ function discoveryRoute(value: unknown, file: string, fail: (m: string) => void)
   return undefined
 }
 
-function readDiscoveryHead(page: Page, localized = false, active?: Set<HtmlToken>) {
+function readDiscoveryHead(page: Page, localized = false) {
   const { head } = page
+  const active =
+    localized && (page.tags.has('template') || page.tags.has('noscript'))
+      ? new Set(metadataTokens(page.tokens))
+      : undefined
   const links = new Map<string, string[]>()
   const translations = translationHead(page.html, localized)
   let unlisted = translations.unlisted

@@ -377,6 +377,77 @@ test('foreign content keeps asset checks in paired SVG styles and scripts', asyn
   })
 })
 
+for (const [mode, assignments] of Object.entries({ grouped: rows, ungrouped: [{ path: '/da/', locale: 'da' }] })) {
+  const localized = { ...files, 'src/site.json': config(assignments) }
+  for (const [name, markup, problem] of [
+    ['comment only', '<!-- {{missing}} <slot> -->'],
+    ['declaration beside comment', '<!-- icon --><!example {{missing}}>', 'unresolved template placeholder'],
+    ['CDATA', '<svg><text><![CDATA[{{missing}}]]></text></svg>', 'unresolved template placeholder'],
+    [
+      'comment and CDATA',
+      '<!-- icon --><svg><text><![CDATA[{{missing}}]]></text></svg>',
+      'unresolved template placeholder',
+    ],
+    [
+      'MathML CDATA',
+      '<math><mtext><![CDATA[{{missing}}]]></mtext></math><!-- math -->',
+      'unresolved template placeholder',
+    ],
+    ['comment and slot', '<!-- icon --><svg><text><![CDATA[<slot>]]></text></svg>', 'stray <slot> tag'],
+  ]) {
+    test(mode + ' placeholder validation: ' + name, async () => {
+      await withSite(localized, async ({ dir, build, write, dist }) => {
+        await build()
+        const html = await dist('da/index.html')
+        await write({ 'dist/da/index.html': html.replace('</main>', markup + '</main>') })
+        await check(dir, problem)
+        await write({ 'src/pages/da.html': '<h1>Forside</h1>' + markup })
+        if (problem) await expect(build(['--allow-broken-links'])).rejects.toThrow(problem)
+        else await build()
+      })
+    })
+  }
+
+  const stylesheet = '<link rel="stylesheet" hreflang="da" href="/missing.css">'
+  const alternate = '<link rel="alternate stylesheet" hreflang="da" title="Print" href="/missing.css">'
+  const translation = '<link rel="alternate" hreflang="da" href="/missing/">'
+  const valid = (link: string) => link.replace('/missing.css', '/assets/files/fallback.css')
+  for (const { name, markup, broken, head } of [
+    { name: 'stylesheet', markup: stylesheet, broken: true },
+    { name: 'without language', markup: stylesheet.replace(' hreflang="da"', ''), broken: true },
+    { name: 'alternate stylesheet', markup: alternate, broken: true },
+    { name: 'valid stylesheet', markup: valid(stylesheet) },
+    { name: 'alternate stylesheet in head', markup: alternate, broken: true, head: true },
+    { name: 'valid alternate stylesheet in head', markup: valid(alternate), head: true },
+    { name: 'inert translation', markup: '<template>' + translation + '</template>' },
+    { name: 'nested template', markup: '<template><template>' + stylesheet + '</template></template>' },
+    { name: 'after template', markup: '<template>' + translation + '</template>' + stylesheet, broken: true },
+  ]) {
+    test(mode + ' fallback resources: ' + name, async () => {
+      await withSite(
+        { ...localized, 'src/files/fallback.css': 'main { color: black }' },
+        async ({ dir, build, write, dist }) => {
+          const fallback = '<noscript>' + markup + '</noscript>'
+          await build()
+          const html = await dist('da/index.html')
+          const end = head ? '</head>' : '</main>'
+          await write({ 'dist/da/index.html': html.replace(end, fallback + end) })
+          const context = createBuildContext({ rootDir: dir })
+          const { errors } = await runChecks({ context })
+          if (broken) expect(errors.join('\n')).toContain('broken route /missing.css')
+          else expect(errors).toEqual([])
+          expect((await runChecks({ context, allowBrokenLinks: true })).errors).toEqual([])
+          const body = '<h1>Forside</h1>'
+          await write({ 'src/pages/da.html': head ? '<head>' + fallback + '</head>' + body : body + fallback })
+          if (broken) await expect(build()).rejects.toThrow('broken route /missing.css')
+          else expect(await buildForDiscovery({ rootDir: dir, logger }, auditPublication)).toEqual([])
+          await build(['--allow-broken-links'])
+        },
+      )
+    })
+  }
+}
+
 test('ungrouped localization keeps quoted examples but rejects conditional noindex', async () => {
   await withSite(
     {

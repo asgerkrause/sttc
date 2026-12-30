@@ -220,6 +220,8 @@ export function* markupTokens(html: string, scripting = false): Generator<HtmlTo
       if (parent && html.startsWith('<![CDATA[', index)) {
         const close = html.indexOf(']]>', index + 9)
         opening.lastIndex = close < 0 ? html.length : close + 3
+        // CDATA is text. It can contain visible placeholders, even beside a comment.
+        continue
       }
       // Declarations, processing instructions and bogus comments also consume
       // their markup without inserting text or an element into the body.
@@ -288,12 +290,15 @@ function alternate(token: HtmlToken) {
     .toLowerCase()
     .split(/[\t\n\f\r ]+/)
   if (!rel.includes('alternate')) return
-  if (rel.includes('stylesheet')) return null
+  // An authored alternate stylesheet is a resource, even with hreflang.
+  // A stylesheet cannot take the place of an owned translation.
+  const owned = readAttr(token.attrs, 'data-snz-hreflang') !== undefined
+  if (rel.includes('stylesheet')) return owned ? null : undefined
   const type = decodeEntities(readAttr(token.attrs, 'type') ?? '')
   // Authored representations can have their own language but cannot stand in
   // for a generated HTML translation, even when their URLs match.
   if (
-    readAttr(token.attrs, 'data-snz-hreflang') === undefined &&
+    !owned &&
     /^[\t\n\f\r ]*(?:application\/(?:rss\+xml|atom\+xml|feed\+json)|text\/markdown)[\t\n\f\r ]*(?:;|$)/i.test(type)
   )
     return
