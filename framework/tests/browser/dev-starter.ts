@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { appendFile, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Browser, BrowserContextOptions } from 'playwright-core'
@@ -60,7 +60,9 @@ export async function checkDevStarter(browser: Browser, repo: string) {
             const reconnect = page.waitForRequest((request) =>
               request.url().startsWith(dev.url + '/__snz/events?build='),
             )
-            await writeFile(file, source)
+            const staged = join(root, '.page.next')
+            await writeFile(staged, source)
+            await rename(staged, file)
             await page.getByText(next, { exact: true }).waitFor({ timeout: 5000 })
             const events = await reconnect
             const current = await build()
