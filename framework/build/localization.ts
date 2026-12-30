@@ -277,11 +277,22 @@ export function* markupTokens(html: string, scripting = false): Generator<Markup
   }
 }
 
+// HTML inert boundaries do not apply to foreign elements. In particular,
+// SVG title can contain live HTML, including a base or JSON-LD script.
+export function activeTokens(tokens: Iterable<MarkupToken>) {
+  return documentTokens(
+    Iterator.from(tokens).filter(
+      (token) =>
+        !token.foreign || !/^(?:template|textarea|title|noscript|iframe|xmp|noembed|noframes)$/.test(token.name),
+    ),
+  )
+}
+
 // Without scripting, noscript metadata is live. Keep the usual inert boundaries in the body.
 export function* metadataTokens(tokens: Iterable<HtmlToken>) {
   let head = true
   const visible = Iterator.from(tokens).filter((token) => !head || token.name.toLowerCase() !== 'noscript')
-  for (const token of documentTokens(visible)) {
+  for (const token of activeTokens(visible)) {
     const name = token.name.toLowerCase()
     if (name === 'body' || (token.kind === 'close' && name === 'head')) head = false
     yield token

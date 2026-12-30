@@ -34,6 +34,7 @@ import { findDistFile, requestPath } from './dist-file'
 import { loadRedirects, publishedTable, readPublishedRedirects } from './redirects'
 import { loadSiteConfig, localization, type BuildSiteConfig } from './site-config'
 import {
+  activeTokens,
   markupTokens,
   matchesAlternates,
   metadataTokens,
@@ -206,7 +207,7 @@ function readPage(file: string, html: string, launch: boolean, localized = false
     const name = token.name.toLowerCase()
     if (!token.selfClosing && (name === 'svg' || (localized && name === 'math')))
       foreignDepth = Math.max(0, foreignDepth + (token.kind === 'open' ? 1 : -1))
-    if (localized && name === 'template' && !token.selfClosing)
+    if (localized && name === 'template' && !token.selfClosing && !('foreign' in token && token.foreign))
       templateDepth = Math.max(0, templateDepth + (token.kind === 'open' ? 1 : -1))
     if (token.kind === 'open' || token.kind === 'raw') {
       if (name === 'title' && (foreignDepth || templateDepth)) continue
@@ -353,7 +354,7 @@ function inspectBuiltPage(
   if (!html) return { file, errors: [`missing ${file}`], assets: [], links: [], direct: [] }
   const scripts =
     localized && (tags.has('template') || tags.has('noscript'))
-      ? [...documentTokens(tokens)].filter((token) => token.kind === 'raw' && token.name === 'script')
+      ? [...activeTokens(tokens)].filter((token) => token.kind === 'raw' && token.name === 'script')
       : openTags(tags, 'script')
   const blocks = scripts.filter((token) => attrOf(token, 'type') === 'application/ld+json')
   if (blocks.length === 0) errors.push(`${file}: no application/ld+json`)
@@ -487,14 +488,19 @@ async function checkBuiltFiles(
       errors.push(`${file}: route /404/ hreflang links are not allowed on the error page`)
     const language = site?.[localization]?.forPath('/404/')
     if (site && language) {
-      const actual = pageLanguages(head, markupTokens(html), absoluteUrl(site.url, '/404.html'), siteSchema(site))
+      const discovery = readDiscoveryHead(
+        readPage(file, html, false, true),
+        siteSchema(site),
+        absoluteUrl(site.url, '/404.html'),
+      )
+      const actual = discovery.language
       const canonical = absoluteUrl(site.url, '/404/')
-      if (errorPost && actual.graph.get(canonical + '#article') !== language.locale)
+      if (errorPost && actual?.graph.get(canonical + '#article')?.inLanguage !== language.locale)
         errors.push(file + ': HTML JSON-LD #article requires inLanguage ' + language.locale)
       if (
-        actual.lang !== language.locale ||
+        actual?.lang !== language.locale ||
         actual.og !== language.ogLocale ||
-        actual.graph.get(canonical + '#webpage') !== language.locale
+        !matchesPage(actual.graph.get(canonical + '#webpage'), language.locale, discovery)
       )
         errors.push(
           `${file}: expected HTML lang and connected WebPage inLanguage ${language.locale} and og:locale ${language.ogLocale}`,
@@ -879,7 +885,7 @@ function inspectEmittedPage({ file, html, tags, tokens }: Page) {
     )
   }
 
-  for (const script of documentTokens(tokens)) {
+  for (const script of activeTokens(tokens)) {
     const name = script.name.toLowerCase()
     if (script.kind === 'close' && name === 'head') break
     if (name !== 'script' || (script.kind !== 'raw' && script.kind !== 'open')) continue
@@ -1262,7 +1268,7 @@ async function matchesUnlistedIndex(context: BuildContext, page: Page, source: s
   const { html } = page
   for (const path of [routeJsonPathFromSlug(slug), routeMarkdownPathFromSlug(slug), publicMarkdownPathFromSlug(slug)])
     if (await isFile(join(context.distDir, path))) return false
-  const [open, close, ...rest] = [...documentTokens(page.tokens)].filter((token) => token.name.toLowerCase() === 'main')
+  const [open, close, ...rest] = [...activeTokens(page.tokens)].filter((token) => token.name.toLowerCase() === 'main')
   if (open?.kind !== 'open' || close?.kind !== 'close' || rest.length) return false
   const { templates, schemas, scripts, data } = await prepareComponents(context.componentsDir, context.rootDir)
   const instances: ComposeInstance[] = []
@@ -1614,8 +1620,25 @@ function containsClaims(actual: unknown, expected: unknown): boolean {
   return jsonObject(actual) && Object.entries(expected).every(([key, value]) => containsClaims(actual[key], value))
 }
 
+const sameText = (value: string) => value.replace(/\s+/g, ' ').trim()
+
+function matchesPage(
+  node: Record<string, unknown> | undefined,
+  locale: string,
+  route: { title: string; description: string; modified?: string },
+) {
+  return (
+    node?.inLanguage === locale &&
+    typeof node.name === 'string' &&
+    sameText(node.name) === sameText(route.title) &&
+    typeof node.description === 'string' &&
+    sameText(node.description) === sameText(route.description) &&
+    (!route.modified || node.dateModified === route.modified)
+  )
+}
+
 function graphLanguages(graph: unknown, base: string, site: SiteSchema, extras: unknown[] = []) {
-  const owners = new Map<string, string | undefined>()
+  const owners = new Map<string, Record<string, unknown> | undefined>()
   const claims = new Map<string, string | undefined>()
   const generated =
     jsonObject(graph) && graph['@context'] === schemaContext && Array.isArray(graph['@graph']) ? graph['@graph'] : []
@@ -1641,12 +1664,8 @@ function graphLanguages(graph: unknown, base: string, site: SiteSchema, extras: 
           node.mainEntityOfPage['@id'] === node.url + '#webpage' &&
           jsonObject(node.publisher) &&
           node.publisher['@id'] === site.organization
-        : connected &&
-          jsonObject(node.isPartOf) &&
-          node.isPartOf['@id'] === site.website &&
-          typeof node.name === 'string' &&
-          typeof node.description === 'string')
-    owners.set(id, valid && typeof node.inLanguage === 'string' ? node.inLanguage : undefined)
+        : connected && jsonObject(node.isPartOf) && node.isPartOf['@id'] === site.website)
+    owners.set(id, valid ? node : undefined)
   }
 
   const pending = [graph, ...extras].map((node) => ({ node, base }))
@@ -1676,7 +1695,7 @@ function graphLanguages(graph: unknown, base: string, site: SiteSchema, extras: 
     const agrees = !claims.has(id) || claims.get(id) === node.inLanguage
     claims.set(id, agrees && typeof node.inLanguage === 'string' ? node.inLanguage : undefined)
   }
-  for (const [id, locale] of owners) if (claims.get(id) !== locale) owners.set(id, undefined)
+  for (const [id, node] of owners) if (claims.get(id) !== node?.inLanguage) owners.set(id, undefined)
   return { owners, claims }
 }
 
@@ -1690,7 +1709,7 @@ function pageLanguages(
   let generated: Record<string, unknown> | null | undefined
   const extras: unknown[] = []
   let base: string | undefined
-  for (const token of documentTokens(tokens)) {
+  for (const token of activeTokens(tokens)) {
     if (
       base === undefined &&
       token.name === 'base' &&
@@ -1725,7 +1744,7 @@ function pageLanguages(
   return { lang, og, graph: owners }
 }
 
-function readDiscoveryHead(page: Page, expectedSite?: SiteSchema) {
+function readDiscoveryHead(page: Page, expectedSite?: SiteSchema, documentUrl?: string) {
   const localized = !!expectedSite
   const { head } = page
   const active =
@@ -1765,7 +1784,7 @@ function readDiscoveryHead(page: Page, expectedSite?: SiteSchema) {
   return {
     links,
     language: expectedSite
-      ? pageLanguages(translations, page.tokens, links.get('canonical:')?.[0] ?? '', expectedSite)
+      ? pageLanguages(translations, page.tokens, documentUrl ?? links.get('canonical:')?.[0] ?? '', expectedSite)
       : undefined,
     alternates: translations.alternates,
     unlisted,
@@ -1820,7 +1839,6 @@ async function checkDiscoveryArtifacts(
       .owners
   const sitemapEntries = readSitemap(sitemap, !!languages)
   if (!sitemapEntries) fail('dist/sitemap.xml hreflang validation failed: invalid sitemap XML or link structure')
-  const sameText = (value: string) => value.replace(/\s+/g, ' ').trim()
   const sameDate = (a: string | undefined, b: string | undefined) =>
     a === b || (a !== undefined && b !== undefined && Number.isFinite(Date.parse(a)) && Date.parse(a) === Date.parse(b))
   const routesBySlug = Map.groupBy(routes, (route) => route.slug)
@@ -1858,9 +1876,21 @@ async function checkDiscoveryArtifacts(
           id +
           ' requires inLanguage ' +
           language.locale +
-          (suffix === '#webpage' ? ' and a WebSite linked to the configured Organization' : '')
-        if (discovery.language?.graph.get(id) !== language.locale) problem('HTML JSON-LD ' + requirement)
-        if (!unlisted && slug !== '404' && siteGraph?.get(id) !== language.locale) problem('site.jsonld ' + requirement)
+          (suffix === '#webpage' ? ' and matching route SEO with a WebSite linked to the configured Organization' : '')
+        const htmlNode = discovery.language?.graph.get(id)
+        const siteNode = siteGraph?.get(id)
+        // Only the HTML WebPage carries the article modification date.
+        const page = suffix === '#webpage'
+        if (page ? !matchesPage(htmlNode, language.locale, discovery) : htmlNode?.inLanguage !== language.locale)
+          problem('HTML JSON-LD ' + requirement)
+        if (
+          !unlisted &&
+          slug !== '404' &&
+          (page
+            ? !matchesPage(siteNode, language.locale, { title, description })
+            : siteNode?.inLanguage !== language.locale)
+        )
+          problem('site.jsonld ' + requirement)
       }
     }
     if (slug !== '404' && unlisted) noindexSlugs.add(slug)
@@ -1890,7 +1920,7 @@ async function checkDiscoveryArtifacts(
       const pageId = canonical + '#webpage'
       if (claims.has(pageId) && claims.get(pageId) !== language.locale)
         problem(metadataFile + ': conflicting #webpage inLanguage, expected ' + language.locale)
-      if (posts.has(slug) && owners.get(canonical + '#article') !== language.locale)
+      if (posts.has(slug) && owners.get(canonical + '#article')?.inLanguage !== language.locale)
         problem(metadataFile + ': expected canonical BlogPosting #article with inLanguage ' + language.locale)
     }
     // The HTML is this page, and the Markdown is read below.

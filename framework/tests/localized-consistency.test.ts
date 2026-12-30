@@ -63,6 +63,8 @@ for (const [file, pattern, replacement] of [
   ['routes/index.json', '"extraJsonLd": [', '"extraJsonLd": [{"@id":"/#webpage","inLanguage":"fr"},'],
   ['site.jsonld', '"@context": "https://schema.org",', ''],
   ['site.jsonld', '"@context": "https://schema.org"', '"@context":"https://other.test"'],
+  ['site.jsonld', '"description": "Our menu."', '"description": "Stale"'],
+  ['journal/private/entry/index.html', '#webpage","name":"Entry — Cafe"', '#webpage","name":"Stale"'],
   ['site.jsonld', '"@type": "WebSite"', '"@type": "Book"'],
   ['site.jsonld', '"isPartOf":', '"missing":'],
   ['site.jsonld', '"@type": "Organization"', '"@type": "Book"'],
@@ -360,7 +362,14 @@ for (const file of ['index.html', '404/index.html', '404.html']) {
     const graph = {
       '@context': 'https://schema.org',
       '@graph': [
-        { '@type': 'WebSite', '@id': site.url + '/#website', url: site.url, name: site.name },
+        { '@type': 'Organization', '@id': site.url + '/#organization', url: site.url, name: site.name },
+        {
+          '@type': 'WebSite',
+          '@id': site.url + '/#website',
+          url: site.url,
+          name: site.name,
+          publisher: { '@id': site.url + '/#organization' },
+        },
         {
           '@type': 'WebPage',
           '@id': canonical + '#webpage',
@@ -372,7 +381,10 @@ for (const file of ['index.html', '404/index.html', '404.html']) {
         },
       ],
     }
-    const source = '<head><script type="application/ld+json">' + JSON.stringify(graph) + '</script></head><h1>Page</h1>'
+    const source =
+      '<head><SEO title="New &amp; improved" description="Current   hours" /><script type="application/ld+json">' +
+      JSON.stringify(graph) +
+      '</script></head><h1>Page</h1>'
     await withSite(
       { ...files, ...posts, [file === 'index.html' ? 'src/pages/index.html' : 'src/pages/404.html']: source },
       async ({ dir, dist, write, build }) => {
@@ -381,6 +393,8 @@ for (const file of ['index.html', '404/index.html', '404.html']) {
         const renderer = /<script type="application\/ld\+json" data-snz-head>[^]*?<\/script>/
         for (const changed of [
           original.replace(renderer, ''),
+          original.replace('"name":"New & improved"', '"name":"Old"'),
+          original.replace('"description":"Current   hours"', '"description":"Old"'),
           original.replace('type="application/ld+json"', 'type="text/plain"'),
           original.replace('"@type":"Organization"', '"@type":"Book"'),
           original.replace('"publisher":', '"missing":'),
@@ -403,6 +417,7 @@ for (const [prefix, suffix, active] of [
   ['<svg>', '</svg>', false],
   ['<math>', '</math>', false],
   ['<svg><foreignObject>', '</foreignObject></svg>', true],
+  ['<svg><title>', '</title></svg>', true],
   ['<svg><desc>', '</desc></svg>', true],
   ['<math><mtext>', '</mtext></math>', true],
   ['<math><annotation-xml encoding="text/html">', '</annotation-xml></math>', true],
@@ -439,6 +454,37 @@ test('configured organization fields survive authored facts and remain required'
         await write({ 'dist/index.html': extended.replace(field, 'wrong') })
         await check(dir, 'index.html')
       }
+    },
+  )
+})
+
+test('SVG title exposes HTML scripts except inside HTML templates', async () => {
+  await withSite({ ...files, ...posts }, async ({ dir, dist, write, build }) => {
+    const fragment = '<svg><title><script ' + jsonType + '>' + claim + '</script></title></svg>'
+    await write({ 'src/pages/index.html': '<h1>Home</h1><template>' + fragment + '</template>' })
+    await build()
+    const original = await dist('index.html')
+    await write({ 'dist/index.html': original.replace('</body>', fragment + '</body>') })
+    await check(dir, 'index.html')
+    await write({ 'src/pages/index.html': '<h1>Home</h1>' + fragment })
+    await expect(build()).rejects.toThrow('#webpage')
+  })
+})
+
+test('generated WebPage matches the article modification date in HTML', async () => {
+  await withSite(
+    {
+      ...files,
+      ...posts,
+      'content/posts/tea.md': posts['content/posts/tea.md'].replace('date:', 'modified: 2026-03-05\ndate:'),
+    },
+    async ({ dir, dist, write, build }) => {
+      await build()
+      const original = await dist(page)
+      const changed = original.replace('"dateModified":', '"missing":')
+      expect(changed).not.toBe(original)
+      await write({ ['dist/' + page]: changed })
+      await check(dir, page)
     },
   )
 })
