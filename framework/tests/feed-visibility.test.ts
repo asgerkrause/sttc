@@ -606,6 +606,64 @@ const imagePost = {
   'src/templates/post.html': image,
 }
 
+test.each([
+  ['title="{{missing}}" ', '', '', 'Annual plan'],
+  ['', ' class="a  b"', '', 'Annual plan'],
+  [
+    'class="a  b" title="{{missing}}" ',
+    ' style="width:auto; color:{{missing}}"',
+    '<pre>{{body | lower}}</pre>',
+    'Annual plan',
+  ],
+  ['hidden ', ' title="{{missing}}"', '', ''],
+  ['hidden title="{{missing}}" ', ' class="a  b"', '<pre>{{body | lower}}</pre>', '<copy label="annual plan" />'],
+  ['data-snz-no-markdown ', ' title="{{missing}}"', '', ''],
+])('image cleanup preserves quoted post ownership in <img %salt="…" %s>', async (before, after, fallback, expected) => {
+  await withSite(
+    {
+      ...posterPost,
+      'content/posts/story.md': post('<Copy label="Annual plan" />'),
+      'src/components/Copy.html': '{{label}}',
+      'src/components/Poster.html': `<img ${before}${imageSource} alt="Poster: {{slot}}"${after}>`,
+      'src/templates/post.html': '<Poster>{{body}}</Poster>' + fallback,
+    },
+    async (site) => {
+      await site.build()
+      expect(JSON.parse(await site.dist('feed.json')).items[0].content_text).toBe(expected)
+      expect(await site.dist('insights/story/index.html')).toContain('alt="Poster: Annual plan"')
+    },
+  )
+})
+
+test.each([
+  [
+    `<Poster><img title="{{missing}}" ${imageSource} alt="Poster: {{body}}"></Poster>`,
+    '{{slot}}',
+    'Annual plan / Visible',
+  ],
+  [
+    '<Poster>{{body}}</Poster>',
+    '<Image sizes="{{missing}}" src="pic" alt="Poster: {{slot | lower}}" />',
+    '<copy label="annual plan">visible</copy>',
+  ],
+])('image cleanup preserves nested and filtered inputs through %s', async (layout, frame, expected) => {
+  await withSite(
+    {
+      ...imagePost,
+      'content/posts/story.md': post('<Copy label="Annual plan">Visible</Copy>'),
+      'src/components/Copy.html': '{{label}} / {{slot}}',
+      'src/components/Image.html': await Bun.file('templates/default/src/components/Image.html').text(),
+      'src/components/Poster.html': frame,
+      'src/templates/post.html': layout,
+    },
+    async (site) => {
+      await site.build()
+      expect(JSON.parse(await site.dist('feed.json')).items[0].content_text).toBe(expected)
+      expect(await site.dist('insights/story/index.md')).toContain('Poster: ' + expected)
+    },
+  )
+})
+
 test.each(['posts/a-draft', 'posts/z-draft', 'projects/alternate'])(
   'a discarded %s sharing a slug leaves the published post intact',
   async (path) => {

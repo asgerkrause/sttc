@@ -49,7 +49,7 @@ const UNSET = '\\{\\{[\\w.-]+(?::[\\w.-]+)?(?:\\s*\\|\\s*[\\w$]+)?\\}\\}'
 const UNSET_RE = new RegExp(UNSET)
 const COMPONENT_VALUE_RE = /([\w-]+)="([^"]*)"/g
 const CLEANUP_RE = /\{\{|class="|style="/
-const UNSET_ATTR_RE = new RegExp(`\\s[\\w:-]+="${UNSET}"`, 'g')
+const UNSET_ATTR_RE = new RegExp(`(\\s)([\\w:-]+)(=)("${UNSET}")`, 'g')
 const UNSET_VALUE_RE = new RegExp(`^(["']?)${UNSET}\\1$`)
 const CLASS_TOKEN_RE = new RegExp(`(?:${UNSET}|\\S)+`, 'g')
 const TAG_ATTR_RE = new RegExp(`([\\s/]+)([^\\s"'<>/=]+)(?:(\\s*=\\s*)("[^"]*"|'[^']*'|(?:${UNSET}|[^\\s"'>])+))?`, 'g')
@@ -571,93 +571,69 @@ export function createComposer(
     return parts.result()
   }
 
-  /** A change to one attribute shifts later values. Transfer only surviving
-   * values, intersecting each copy with the class tokens or declarations kept. */
-  function adjustAttributes(before: string, after: string, ranges: PostRanges, offset: number) {
-    const values = new Map<string, { text: string; input: PostRanges }>()
-    for (const match of before.matchAll(TAG_ATTR_RE)) {
-      if (!match[4]) continue
-      const [, , name, , raw] = match
-      const quote = /^["']/.test(raw) ? 1 : 0
-      const start = offset + match.index + match[0].length - raw.length + quote
-      const text = raw.slice(quote, raw.length - quote)
-      const input = ranges.slice(start, start + text.length)
-      if (input.copies.length || input.points.length) values.set(name, { text, input })
-    }
+  /** Project a changed class or style onto its surviving tokens or declarations.
+   * Do not give template separators to copies that were removed entirely. */
+  function retainedRanges(input: PostRanges, kept: Kept[], start: number) {
     const projected = new PostRanges()
-    for (const match of after.matchAll(TAG_ATTR_RE)) {
-      const [, , name, , raw] = match
-      const value = values.get(name)
-      if (!value || !raw) continue
-      const quote = /^["']/.test(raw) ? 1 : 0
-      const start = match.index + match[0].length - raw.length + quote
-      const text = raw.slice(quote, raw.length - quote)
-      if (value.text === text) projected.append(value.input, start)
-      else if (/^(class|style)$/i.test(name)) {
-        const kept: Kept[] = []
-        const clean = name.toLowerCase() === 'class' ? cleanClassAttr : cleanStyleAttr
-        if (clean(value.text, kept) !== text) continue
-        for (const copy of value.input.copies) {
-          let from
-          let to = 0
-          for (const part of kept) {
-            if (part.end <= copy.start || part.start >= copy.end) continue
-            from ??= part.at + Math.max(0, copy.start - part.start)
-            to = part.at + Math.min(copy.end, part.end) - part.start
-          }
-          if (from !== undefined) projected.copies.push({ start: start + from, end: start + to, plain: copy.plain })
-        }
-        if (value.input.points.length) projected.points.push({ at: start, kind: 'gap' })
+    for (const copy of input.copies) {
+      let from
+      let to = 0
+      for (const part of kept) {
+        if (part.end <= copy.start || part.start >= copy.end) continue
+        from ??= part.at + Math.max(0, copy.start - part.start)
+        to = part.at + Math.min(copy.end, part.end) - part.start
       }
+      if (from !== undefined) projected.copies.push({ start: start + from, end: start + to, plain: copy.plain })
     }
-    ranges.replace(offset, offset + before.length, after.length, projected)
+    if (input.points.length) projected.points.push({ at: start, kind: 'gap' })
+    return projected
   }
 
+  /** Apply each cleanup at its actual position. A raw slot can contain a
+   * component with its own quotes, so its enclosing value cannot be reparsed. */
+  function pruneAttrs(text: string, pattern: RegExp, ranges: PostRanges | undefined, offset: number) {
+    return text.replace(pattern, (attr, lead: string, name: string, equals: string, value = '', index: number) => {
+      const plain = equals === '=' && value.startsWith('"') && /\s$/.test(lead)
+      if (!UNSET_RE.test(value) && !(plain && /^(?:class|style)$/.test(name))) return attr
+      const space = plain ? lead.slice(0, -1) : ''
+      const change = (replacement: string, projected?: PostRanges) => {
+        if (ranges && replacement !== attr) {
+          ranges.replace(offset + index, offset + index + attr.length, replacement.length, projected)
+          offset += replacement.length - attr.length
+        }
+        return replacement
+      }
+      if (UNSET_VALUE_RE.test(value)) return change(space)
+      const clean = { class: cleanClassAttr, style: cleanStyleAttr }[name.toLowerCase()]
+      if (!clean) return attr
+      const quote = value.match(/^["']/)?.[0]
+      const raw = quote ? value.slice(1, -1) : value
+      const kept: Kept[] | undefined = ranges ? [] : undefined
+      const cleaned = clean(raw, kept)
+      if (!cleaned) return change(space)
+      // A space between declarations would end an unquoted value.
+      const mark = quote ?? '"'
+      const prefix = `${space} ${name}${equals}${mark}`
+      const replacement = prefix + cleaned + mark
+      if (!ranges || !kept || replacement === attr) return replacement
+      const start = offset + index + attr.length - value.length + (quote ? 1 : 0)
+      const input = ranges.slice(start, start + raw.length)
+      return change(replacement, retainedRanges(input, kept, prefix.length))
+    })
+  }
+
+  /** The plain spelling is found anywhere in comments and tags containing
+   * nested components. Elsewhere only clean attributes, never text inside a value. */
   function pruneOptionalPlaceholders(tag: string, nested: boolean, ranges?: PostRanges, offset = 0) {
-    const clean = pruneTag(tag, nested)
-    if (ranges && clean !== tag) adjustAttributes(tag, clean, ranges, offset)
-    return clean
-  }
-
-  /**
-   * Cleans one tag of a rendered template: attributes, classes, and styles with no value go. The plain spelling is
-   * found anywhere in a comment and in a tag with a component in an attribute, whose quotes do not pair up. In any
-   * other tag that would take text inside a value for an attribute.
-   */
-  function pruneTag(tag: string, nested: boolean) {
     // The text of a data script is not markup of this template.
-    if (!nested && /^<script[\s/>]/i.test(tag)) {
-      return tag.replace(TAG_START_RE, (attrs) => attrs.replace(TAG_ATTR_RE, pruneAttr))
+    if (nested || !/^<script[\s/>]/i.test(tag)) {
+      const start = nested ? '' : (tag.match(TAG_START_RE)?.[0] ?? '')
+      const at = offset + start.length
+      let rest = pruneAttrs(tag.slice(start.length), /(\s)(class)(=)("[^"]*")/g, ranges, at)
+      rest = pruneAttrs(rest, /(\s)(style)(=)("[^"]*")/g, ranges, at)
+      tag = start + pruneAttrs(rest, UNSET_ATTR_RE, ranges, at)
     }
-    const start = nested ? '' : (tag.match(TAG_START_RE)?.[0] ?? '')
-    const rest = tag
-      .slice(start.length)
-      .replace(/\sclass="([^"]*)"/g, (_, value: string) => {
-        const cleaned = cleanClassAttr(value)
-        return cleaned ? ` class="${cleaned}"` : ''
-      })
-      .replace(/\sstyle="([^"]*)"/g, (_, value: string) => {
-        const cleaned = cleanStyleAttr(value)
-        return cleaned ? ` style="${cleaned}"` : ''
-      })
-      .replace(UNSET_ATTR_RE, '')
-    return (start + rest).replace(TAG_START_RE, (attrs) => attrs.replace(TAG_ATTR_RE, pruneAttr))
-  }
-
-  /** The same for one attribute in any spelling, such as `style = '...'`. */
-  function pruneAttr(attr: string, lead: string, name: string, equals: string, value = '') {
-    // The plain spelling keeps the space before it, and its class or style is always tidied.
-    const plain = equals === '=' && value.startsWith('"') && /\s$/.test(lead)
-    const space = plain ? lead.slice(0, -1) : ''
-    if (!UNSET_RE.test(value) && !(plain && /^(?:class|style)$/.test(name))) return attr
-    if (UNSET_VALUE_RE.test(value)) return space
-    const clean = { class: cleanClassAttr, style: cleanStyleAttr }[name.toLowerCase()]
-    if (!clean) return attr
-    const quote = value.match(/^["']/)?.[0]
-    const cleaned = clean(quote ? value.slice(1, -1) : value)
-    // Cleaning can put a space between declarations, which would end an unquoted value.
-    const mark = quote ?? '"'
-    return cleaned ? `${space} ${name}${equals}${mark}${cleaned}${mark}` : space
+    return tag.replace(TAG_START_RE, (attrs) => pruneAttrs(attrs, TAG_ATTR_RE, ranges, offset))
   }
 
   /**
@@ -1059,20 +1035,21 @@ export function createComposer(
       if (token.kind === 'comment') continue
       if (token.kind !== 'open' && token.kind !== 'raw') return html
 
+      const start = token.index + 1 + token.name.length
+      const edit =
+        ranges && ((from: number, to: number, size: number) => ranges.replace(start + from, start + to, size))
       let { attrs } = token
       if (extraClasses.length) {
-        attrs = setAttr(attrs, 'class', [readAttr(attrs, 'class'), ...extraClasses].filter(Boolean).join(' '))
+        attrs = setAttr(attrs, 'class', [readAttr(attrs, 'class'), ...extraClasses].filter(Boolean).join(' '), edit)
       }
       // A root that is another component keeps that component's name first.
       const mounted = (readAttr(attrs, 'data-snz-component') ?? '').split(/\s+/).filter(Boolean)
       if (hasComponentScript && !mounted.includes(name)) {
-        attrs = setAttr(attrs, 'data-snz-component', [...mounted, name].join(' '))
+        attrs = setAttr(attrs, 'data-snz-component', [...mounted, name].join(' '), edit)
       }
       if (track && readAttr(attrs, 'data-snz-track') === undefined) {
-        attrs = setAttr(attrs, 'data-snz-track', escapeAttr(track))
+        attrs = setAttr(attrs, 'data-snz-track', escapeAttr(track), edit)
       }
-      const start = token.index + 1 + token.name.length
-      if (ranges && attrs !== token.attrs) adjustAttributes(token.attrs, attrs, ranges, start)
       return html.slice(0, start) + attrs + html.slice(start + token.attrs.length)
     }
     return html

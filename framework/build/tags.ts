@@ -424,13 +424,21 @@ export function scriptSource(attrs: string) {
 }
 
 /** Writes one attribute into an attribute source, in place of an existing one or after the last. */
-export function setAttr(attrs: string, name: string, value: string) {
+export function setAttr(
+  attrs: string,
+  name: string,
+  value: string,
+  edit?: (start: number, end: number, size: number) => void,
+) {
   const found = [...attrs.matchAll(ATTR_RE)]
   const last = found.at(-1)
   const end = last ? last.index + last[0].length : 0
   const tail = attrs.slice(end).trim()
   const attr = `${name}="${value.replaceAll('"', '&quot;')}"`
   const old = found.find((m) => m[1]?.toLowerCase() === name)
+  if (end + tail.length !== attrs.length) edit?.(end, attrs.length, tail.length)
+  if (old) edit?.(old.index, old.index + old[0].length, attr.length)
+  else edit?.(end, end, attr.length + 1)
   if (!old) return `${attrs.slice(0, end)} ${attr}${tail}`
   return `${attrs.slice(0, old.index)}${attr}${attrs.slice(old.index + old[0].length, end)}${tail}`
 }
