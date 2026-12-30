@@ -378,7 +378,7 @@ test('new production tags cannot legitimize a stale dev draft', async () => {
   )
 })
 
-test('launch ownership uses the compiled loader tags once and excludes unlisted posts', async () => {
+test('ownership adds no loader passes and excludes unlisted posts', async () => {
   await withSite(
     {
       ...articles,
@@ -394,18 +394,22 @@ test('launch ownership uses the compiled loader tags once and excludes unlisted 
     },
     async ({ dir, build, write }) => {
       const context = createBuildContext({ rootDir: dir })
-      await build(['--launch'])
       const calls = Bun.file(join(dir, 'calls'))
+      await build()
       expect(await calls.text()).toBe('x')
-      const report = await runChecks({ context, launch: true })
-      expect(report.errors).toEqual([])
+      expect((await runChecks({ context })).errors).toEqual([])
       expect(await calls.text()).toBe('xx')
+      // Launch has two existing passes, including validation of the finished stage.
+      await build(['--launch'])
+      expect(await calls.text()).toBe('xxxx')
+      expect((await runChecks({ context, launch: true })).errors).toEqual([])
+      expect(await calls.text()).toBe('xxxxxx')
       await write({ 'src/templates/post.html': articles['src/templates/post.html'].replace('<SEO ', '<SEO unlisted ') })
       const hidden = await runChecks({ context, launch: true })
       expect(hidden.errors.join()).toContain('nonpublic destination')
       expect(hidden.errors.join()).toContain('draft content emitted to dist/tags/fun/')
       expect(hidden.errors.join()).toContain('draft content emitted to dist/tags/index.html')
-      expect(await calls.text()).toBe('xxx')
+      expect(await calls.text()).toBe('xxxxxxxx')
     },
   )
 })

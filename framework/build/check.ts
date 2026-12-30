@@ -57,7 +57,6 @@ type CheckOptions = {
   context?: BuildContext
   validatedBuildInputs?: boolean
   generated?: Set<string>
-  compiled?: ContentRoute[]
   linkSources?: Map<string, BuildErrorFrame | null>
 }
 
@@ -69,7 +68,7 @@ export async function runChecks(opts: CheckOptions = {}): Promise<CheckReport> {
   const warn = (m: string) => warnings.push(m)
 
   const site = await checkSiteJson(context.srcDir, fail)
-  const compiled = (await checkSourceContracts(context, fail, warn, !!opts.validatedBuildInputs)) ?? opts.compiled
+  const compiled = await checkSourceContracts(context, fail, warn, !!opts.validatedBuildInputs)
   const drafts =
     site?.redirects || opts.launch
       ? await draftOnly(
@@ -104,7 +103,7 @@ export async function runChecks(opts: CheckOptions = {}): Promise<CheckReport> {
   await checkEmittedFiles(context.distDir, context.srcDir, fail, opts.launch ? warn : () => {}, pages)
   await checkDiscoveryArtifacts(context, site, fail, pages)
   if (opts.launch) {
-    await checkLaunchReadiness(context, fail, warn, pages, site, compiled)
+    await checkLaunchReadiness(context, fail, warn, pages, site)
     await checkDraftLeakage(context, fail, drafts)
   }
 
@@ -1203,7 +1202,6 @@ async function checkLaunchReadiness(
     discovery: ReturnType<typeof readDiscoveryHead>
   }[],
   site: SiteConfig | undefined,
-  compiled?: ContentRoute[],
 ) {
   if (await isFile(join(context.distDir, '__build-error.html')))
     fail(
@@ -1255,13 +1253,11 @@ async function checkLaunchReadiness(
     const error = privateOutputUrl(file, readText(file) ?? '')
     if (error) fail(error)
   }
-  const published =
-    compiled ??
-    (await compileContentFrom({
-      rootDir: context.rootDir,
-      srcDir: context.srcDir,
-      includeDrafts: false,
-    }).catch(() => []))
+  const published = await compileContentFrom({
+    rootDir: context.rootDir,
+    srcDir: context.srcDir,
+    includeDrafts: false,
+  }).catch(() => [])
   checkPostAuthors(published, warn)
 }
 

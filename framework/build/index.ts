@@ -692,7 +692,7 @@ async function checkedBuild(
     } else {
       if (!preview) await seedBuildCache(context.distDir, stageDir, context.rootDir)
       const linkSources = new Map<string, BuildErrorFrame | null>()
-      const { generated, content, ...summary } = await buildInto(
+      const { generated, ...summary } = await buildInto(
         stageContext,
         logger,
         linkSources,
@@ -706,7 +706,7 @@ async function checkedBuild(
       result = summary
       // A dev request can arrive during validation. Never serve a build that may still fail checks.
       t = performance.now()
-      // Repair launch checks revalidate loaders and catch their errors. Verify ownership outside that catch.
+      // Launch checks run loaders again and catch their errors. Verify ownership outside that catch.
       const afterLaunch = context.flags.launch ? stage?.context.beforeLoad() : undefined
       report = await runChecks({
         context: stageContext,
@@ -714,7 +714,6 @@ async function checkedBuild(
         launch: context.flags.launch,
         validatedBuildInputs: true,
         generated,
-        compiled: stage ? undefined : content,
         linkSources,
       }).finally(afterLaunch)
     }
@@ -804,7 +803,7 @@ async function buildInto(
   capture?: (snapshot: Snapshot) => void,
   inspection?: { current: DependencyCapture; siteUrl: string },
   discovery?: { source?: FeedSource },
-): Promise<BuildResult & { generated: Set<string>; content: ContentRoute[] }> {
+): Promise<BuildResult & { generated: Set<string> }> {
   assertImageApi()
   const inputs = capture && styleInputs(context)
   const outputs = inputs && styleOutputs(context.distDir)
@@ -1160,7 +1159,6 @@ async function buildInto(
     totalMs: total,
     routes: routeGraph.slugs(),
     generated,
-    content: contentRoutes,
   }
 }
 
