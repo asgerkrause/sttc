@@ -31,6 +31,19 @@ function sourceLine(raw: string, key: string, row?: number) {
   return lineOf(raw, start)
 }
 
+export function parseSiteLocalization(raw: string, site: SiteConfig, rows: Json) {
+  if (Array.isArray(rows)) {
+    const row = rows.findIndex((entry) => isJsonObject(entry) && Object.hasOwn(entry, 'group'))
+    if (row >= 0)
+      throw new BuildError('Translation groups are not supported yet', {
+        file: 'src/site.json',
+        line: sourceLine(raw, 'group', row),
+        hint: 'Remove group and keep path and locale until reciprocal alternates are supported.',
+      })
+  }
+  return parseLocalization(raw, site, rows)
+}
+
 export function parseLocalization(raw: string, site: Pick<SiteConfig, 'url' | 'locale'>, rows: Json | undefined) {
   function fail(row: number | undefined, key: string, message: string, hint: string): never {
     throw new BuildError(message, { file: 'src/site.json', line: sourceLine(raw, key, row), hint })

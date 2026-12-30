@@ -1184,12 +1184,15 @@ async function matchesUnlistedIndex(context: BuildContext, page: Page, source: s
     ),
   )
   const { renderRoute, publishedShellHead } = await import('./index')
-  const shellHead = await publishedShellHead(context, composer, site.runtime === 'none')
+  const shellHead = await publishedShellHead(context, composer, site.runtime === 'none', record.locale)
   if (!shellHead) return false
   const { top, body } = renderRoute(shellHead, record, site, extraJsonLd, titles)
   const expected = routeHeadTail(top)
   if (!expected || routeHeadTail(html) !== expected) return false
-  const rendered = site.runtime === 'none' ? staticNavigation(body, new URL(publicPathFromSlug(slug), site.url)) : body
+  const rendered =
+    site.runtime === 'none' || record.locale
+      ? staticNavigation(body, new URL(publicPathFromSlug(slug), site.url))
+      : body
   return html.slice(open.end, close.index).trim() === rendered
 }
 

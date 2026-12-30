@@ -2,6 +2,7 @@ import { readFile } from 'fs/promises'
 import { resolve } from 'path'
 import { BuildError, lineOf } from './errors'
 import { isJsonObject, isText, type Json, type JsonObject } from './json'
+import { parseSiteLocalization } from './localization'
 import type {
   RobotsGroup,
   SiteAddress,
@@ -19,6 +20,7 @@ const SITE_KEYS = [
   'url',
   'description',
   'locale',
+  'localization',
   'twitter',
   'image',
   'ogImage',
@@ -383,7 +385,13 @@ function decodeUrl(raw: string, value: string) {
   )
 }
 
-type BuildSiteConfig = SiteConfig & { runtime?: 'none'; redirects?: 'vercel.json' }
+// Keep the resolver and its source diagnostics out of template data and serialized site facts.
+export const localization = Symbol('localization')
+export type BuildSiteConfig = SiteConfig & {
+  runtime?: 'none'
+  redirects?: 'vercel.json'
+  [localization]?: ReturnType<typeof parseSiteLocalization>
+}
 
 export function parseSiteConfig(raw: string, file = 'src/site.json'): BuildSiteConfig {
   let parsed: Json
@@ -428,6 +436,7 @@ export function parseSiteConfig(raw: string, file = 'src/site.json'): BuildSiteC
     site.runtime = parsed.runtime
   }
   site.url = decodeUrl(raw, url)
+  if (parsed.localization !== undefined) site[localization] = parseSiteLocalization(raw, site, parsed.localization)
 
   // Checks that existed before the decoder keep their order, so existing errors win.
   setDefined(site, 'product', decodeProduct(raw, parsed.product))

@@ -108,7 +108,7 @@ export class RouteGraph {
     const route =
       existing && existing.kind === owner.kind && existing.source === owner.source ? existing : this.register(owner)
     this.#composed.add(route.slug)
-    const { html, unlisted, renderedBody } = await this.#composer.prepareRoute(body, {
+    const { html, unlisted, renderedBody, locale } = await this.#composer.prepareRoute(body, {
       slug: route.slug,
       fileHint: route.source,
       headLinks: options.headLinks,
@@ -122,6 +122,7 @@ export class RouteGraph {
     if (index >= this.#nextIndex) this.#nextIndex = index + 1
     this.#records[index] = {
       slug: route.slug,
+      locale,
       title,
       description,
       components: this.#instancesFor(route.slug),

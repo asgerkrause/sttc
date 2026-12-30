@@ -78,6 +78,7 @@ import { diagnostic, printJsonResult, BuildError, UnsafeBuildPath, type BuildErr
 import { copyAssetsTo, copyTree } from './assets'
 import { autoGenerateIndexes } from './generated-routes'
 import { extractTemplateData } from './template-data'
+import { renderTemplate } from './template-directives'
 import { runChecks, failOnReport, type CheckReport } from './check'
 import { routeSchemaExtras, writeDiscovery, type RouteRecord } from './discovery'
 import type { ComposeInstance, PostBody } from './compose'
@@ -97,7 +98,7 @@ import {
 import { IO_CONCURRENCY, mapConcurrent } from './concurrency'
 import { escapeHtml } from './html'
 import { loadRedirects } from './redirects'
-import { loadSiteConfig } from './site-config'
+import { loadSiteConfig, localization } from './site-config'
 import { documentTokens, htmlTokens, markLines, scriptSource, setAttr, type HtmlToken } from './tags'
 
 /** The largest max and quality each image renders with. A value that no written-out <Image> tag has fails the build. */
@@ -174,16 +175,24 @@ function shellStyles(shell: string, styles: string | null, components: string | 
   return injectFontPreloads(injectComponentStylesLink(injectGlobalStylesLink(shell, styles), components), fonts)
 }
 
+// Choose branches before extracting shared scripts. Substitute placeholders only in the remaining markup.
+function shellSource(raw: string, locale?: string) {
+  if (!locale) return extractShellHeadScripts(raw)
+  const selected = renderTemplate(raw, { isLocale: { [locale]: true } }, { file: 'src/shell.html' })
+  return extractShellHeadScripts(selected)
+}
+
 // Only a shell with an existing SEO block can have shared assets after the route head.
 export async function publishedShellHead(
   context: BuildContext,
   composer: ReturnType<typeof createComposer>,
   noRuntime: boolean,
+  locale?: string,
 ) {
-  const shell = extractShellHeadScripts(await readFile(context.shellFile, 'utf8')).html
+  const shell = shellSource(await readFile(context.shellFile, 'utf8'), locale).html
   const end = shell.indexOf('</head>')
   if (end < 0) return
-  const head = await composer.prepareShellSource(shell.slice(0, end) + '</head>')
+  const head = await composer.prepareShellSource(shell.slice(0, end) + '</head>', locale)
   if (!seoBlock.test(head)) return '</head>'
   const cssDir = join(context.distDir, 'assets/css')
   const css = await readdir(cssDir)
@@ -335,7 +344,7 @@ export function renderRoute(
 
 function writeStaticRoutes(
   distDir: string,
-  shellHtml: string | ReturnType<typeof splitShell>,
+  shellHtml: string | ((record: RouteRecord) => ReturnType<typeof splitShell>),
   records: RouteRecord[],
   extrasBySlug: Map<string, JsonLdNode[]>,
   site: SiteConfig,
@@ -348,8 +357,8 @@ function writeStaticRoutes(
   dependencies?: DependencyCapture,
   write: (path: string, contents: string) => void = writeFileSync,
 ) {
-  const shell = typeof shellHtml === 'string' ? splitShell(shellHtml) : shellHtml
   for (const record of records) {
+    const shell = typeof shellHtml === 'string' ? splitShell(shellHtml) : shellHtml(record)
     const { top, body } = renderRoute(
       shell.before,
       record,
@@ -359,8 +368,8 @@ function writeStaticRoutes(
       dependencies,
     )
     let html = `${top}\n${body}\n  ${shell.after}`
-    if (staticRoutes) {
-      staticMarkup(html, staticRoutes.get(record.slug)?.source ?? record.slug)
+    if (staticRoutes) staticMarkup(html, staticRoutes.get(record.slug)?.source ?? record.slug)
+    if (staticRoutes || record.locale) {
       html = staticNavigation(html, new URL(publicPathFromSlug(record.slug), site.url))
     }
     const path = publicRoutePath(distDir, record.slug)
@@ -868,6 +877,7 @@ async function buildInto(
 
   let t = performance.now()
   const site = await loadSiteConfig(context.siteFile)
+  const languages = site[localization]
   if (inspection) inspection.siteUrl = site.url
   const {
     cssBlocks,
@@ -895,9 +905,8 @@ async function buildInto(
     },
     scriptComponentNames,
     componentData,
-    { siteFile: context.siteFile, linkSources, onImage: dependencies?.image },
+    { inMemory: { site, year: buildYear() }, linkSources, onImage: dependencies?.image },
   )
-  composer.resetSiteConfig()
 
   // The stage is unique. It may contain only validated image-cache artifacts seeded by build().
   await mkdir(context.distDir, { recursive: true })
@@ -950,16 +959,21 @@ async function buildInto(
 
   t = performance.now()
   const componentsCssDir = join(context.distDir, 'assets', 'css')
-  const scriptBlocks: ScriptBlock[] = []
-
-  const { html: strippedShell, blocks: shellScripts } = extractShellHeadScripts(
-    markLines(await readFile(context.shellFile, 'utf8'), 'links'),
-  )
-  scriptBlocks.push(...shellScripts)
-
-  // Compose the shell before routes so shell component use contributes to site-wide pruning.
-  // Inject assets only after every static, content, and generated route has composed.
-  const composedShellWithoutStyles = await composer.prepareShellSource(strippedShell)
+  const rawShell = markLines(await readFile(context.shellFile, 'utf8'), 'links')
+  const variants = new Map<string | undefined, string>()
+  let shellScripts: ScriptBlock[] = []
+  async function prepareShell(locale?: string) {
+    const { html, blocks } = shellSource(rawShell, locale)
+    if (variants.size && !Bun.deepEquals(blocks, shellScripts))
+      throw new BuildError('Inline shell head scripts must be shared across languages', {
+        file: 'src/shell.html',
+        hint: 'Move language-specific behavior into a component script in the selected branch.',
+      })
+    shellScripts = blocks
+    variants.set(locale, await composer.prepareShellSource(html, locale))
+  }
+  // Localized sites need the final inventory to know which variants contribute assets.
+  if (!languages) await prepareShell()
   tick('shell-css', t)
 
   t = performance.now()
@@ -1000,7 +1014,6 @@ async function buildInto(
     })
     return routeScriptBlocks(route.slug, scripts, route.sourceRel)
   })
-  scriptBlocks.push(...routeScripts.flat())
 
   const feedBodies = new Map<string, PostBody>()
   const afterLoad = context.beforeLoad?.()
@@ -1042,6 +1055,13 @@ async function buildInto(
   const postsRoute = (await loadContentCollections(context.rootDir)).find((c) => c.name === 'posts')!.route
   if (posts.length) for (const name of ['feed.xml', 'feed.json']) routeGraph.reserve(name)
   await autoGenerateIndexes(routeGraph, posts, { srcDir: context.srcDir, route: postsRoute })
+  const routeRecords = routeGraph.records()
+  if (languages) {
+    languages.validate(
+      routeRecords.map(({ slug, unlisted }) => ({ slug, unlisted, draft: contentByslug.get(slug)?.draft })),
+    )
+    for (const { locale } of routeRecords) if (!variants.has(locale)) await prepareShell(locale)
+  }
   const imageOptions = renderedImageOptions(instancesByRoute, writtenImages)
   // A forwarded or Markdown value below the default shows only here, and those images are too large by now.
   const isOversized = (name: string) => {
@@ -1076,19 +1096,13 @@ async function buildInto(
   const usedComponents = new Set(componentUseCounts.keys())
   const usedCssBlocks = cssBlocks.filter(({ source }) => usedComponents.has(source.replace(/\.html$/i, '')))
   const componentsCssFile = await bundleComponentCss(usedCssBlocks, componentsCssDir, outputs?.write)
-  const composedShell = shellStyles(
-    composedShellWithoutStyles,
-    projectCss?.filename ?? null,
-    componentsCssFile,
-    projectCss?.fontPreloads ?? [],
-  )
   // Component lifecycle scripts register before route scripts, but only when the component
   // occurs in the fully composed site.
-  scriptBlocks.splice(
-    shellScripts.length,
-    0,
+  const scriptBlocks = [
+    ...shellScripts,
     ...componentScriptBlocks(new Map([...componentScripts].filter(([name]) => usedComponents.has(name)))),
-  )
+    ...routeScripts.flat(),
+  ]
 
   const jsDir = join(context.distDir, 'assets', 'js')
   const app = await sourceAppFile(context.rootDir)
@@ -1105,13 +1119,22 @@ async function buildInto(
   tick('app', t)
 
   t = performance.now()
-  const shellWithApp =
-    routerJsFile === null
-      ? staticMarkup(composedShell, 'src/shell.html', true)
-      : withHashedScripts(composedShell, appJsFile, routerJsFile, emptyApp)
-  const shell = splitShell(shellWithApp)
-  const excluded = shellExcludesMarkdown(shell.before)
-  const routeRecords = routeGraph.records()
+  function finishShell(variant: string) {
+    const styled = shellStyles(variant, projectCss?.filename ?? null, componentsCssFile, projectCss?.fontPreloads ?? [])
+    const html =
+      routerJsFile === null
+        ? staticMarkup(styled, 'src/shell.html', true)
+        : withHashedScripts(styled, appJsFile, routerJsFile, emptyApp)
+    const shell = splitShell(html)
+    return { ...shell, html, excluded: shellExcludesMarkdown(shell.before) }
+  }
+  const shells = new Map<string | undefined, ReturnType<typeof finishShell>>()
+  for (const [locale, variant] of variants) shells.set(locale, finishShell(variant))
+  function shellFor({ locale }: RouteRecord) {
+    const shell = shells.get(locale)
+    if (!shell) throw new Error('Missing shell for ' + locale)
+    return shell
+  }
   const generated = new Set<string>()
   if (site.redirects || context.flags.launch)
     for (const { slug } of routeRecords) if (routeGraph.get(slug)?.kind === 'generated') generated.add(slug)
@@ -1124,7 +1147,12 @@ async function buildInto(
     const rules = await loadRedirects(context.rootDir, routes)
     await writeFile(join(context.distDir, 'redirects.json'), JSON.stringify(rules))
   }
-  if (excluded) for (const record of routeRecords) record.excludeMarkdown = true
+  const excluded = new Set<string>()
+  for (const record of routeRecords) {
+    if (!shellFor(record).excluded) continue
+    record.excludeMarkdown = true
+    excluded.add(record.slug)
+  }
   dependencies?.posts(posts)
   if (dependencies)
     for (const { slug, internalLinks } of routeRecords) {
@@ -1136,7 +1164,7 @@ async function buildInto(
   const feedPosts = posts.map((post) => {
     const body = feedBodies.get(post.slug)
     if (!body) return post
-    return { ...post, markdown: excluded ? '' : feedMarkdown(body, post.markdown) }
+    return { ...post, markdown: excluded.has(post.slug) ? '' : feedMarkdown(body, post.markdown) }
   })
   await writeFeeds(context.distDir, site, feedPosts)
   if (discovery) discovery.source = { site, posts: feedPosts }
@@ -1168,7 +1196,7 @@ async function buildInto(
   t = performance.now()
   const titles = writeStaticRoutes(
     context.distDir,
-    shell,
+    shellFor,
     routeRecords,
     schemaExtrasBySlug,
     site,
@@ -1177,8 +1205,9 @@ async function buildInto(
     dependencies,
     outputs?.writeSync,
   )
-  // Neither incremental proof covers the project redirect table or its destination inventory.
-  if (capture && !site.redirects) {
+  // A snapshot represents one shared shell and cannot prove redirect or localization ownership.
+  const shared = shells.get(undefined)
+  if (capture && shared && !site.redirects && !languages) {
     const pages: Record<string, string> = Object.create(null)
     for (const record of routeRecords) {
       const structure = structures.get(record.slug)
@@ -1191,7 +1220,7 @@ async function buildInto(
         staticOnly && inputs && outputs && projectCss && !noRuntime && Bun.deepEquals(inputs, styleInputs(context))
           ? { ...projectCss, reused: outputs.digest(), inputs: inputs.digest + pageDigest(pageHashes) }
           : undefined,
-      shell: shellWithApp,
+      shell: shared.html,
       scripts: scriptBlocks,
       images: imageMeta,
       titles,

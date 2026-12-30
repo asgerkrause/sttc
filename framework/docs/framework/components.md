@@ -81,6 +81,36 @@ A named slot's body may contain other components and their slots; the close tag 
 
 Blocks nest: `{#if}` inside `{#each}` and `{#each}` inside `{#if}` both render per item. Expressions are unsupported. Any `{:else...}` other than `{:else}` and `{:else if name}` fails the build.
 
+## Localized shell navigation
+
+Assign languages to existing public paths in `src/site.json`. For example, a site with English and Danish home and pricing pages can add these fields.
+
+```json
+{
+  "locale": "en-US",
+  "localization": [
+    { "path": "/da/", "locale": "da-DK" },
+    { "path": "/da/priser/", "locale": "da-DK" }
+  ]
+}
+```
+
+In `src/shell.html`, use `<html lang="{{locale}}">`. Select navigation with the canonical language tag, including any script and region. Each branch can call its own components.
+
+```html
+{#if isLocale.da-DK}
+<nav><a href="/da/">Forside</a> <a href="/da/priser/">Priser</a></nav>
+{:else}
+<nav><a href="/">Home</a> <a href="/prices/">Prices</a></nav>
+{/if}
+<main></main>
+<footer>{#if isLocale.da-DK}Kontakt{:else}Contact{/if}</footer>
+```
+
+Each path needs its own row, including nested pages, posts and generated indexes. Use the raw path with a trailing slash, such as `/da/kafé/`. Omit drafts, unlisted pages, redirect sources and 404. Translation groups are not supported yet. An unassigned path uses the site locale or `en`, even when `/` has a different assignment. `{{site.locale}}` keeps the configured default.
+
+The initial HTML includes the selected navigation, `aria-current="page"` for matching navigation links, the page’s own canonical URL and its Open Graph locale. This works with `"runtime": "none"`. With JavaScript enabled, keep inline shell head scripts shared across languages. Put language-specific behavior in a component lifecycle script.
+
 ## Build-time JSON
 
 A component can declare inline JSON or load `src/data/*.json`:

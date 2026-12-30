@@ -28,6 +28,7 @@ import { IO_CONCURRENCY, mapConcurrent } from './concurrency'
 
 export type RouteRecord = {
   slug: string
+  locale?: string
   title: string
   description: string
   components: ComposeInstance[]

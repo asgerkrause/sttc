@@ -14,6 +14,7 @@ import { decodeEntities, extractHtmlMetadata } from './html'
 import { isJsonObject, type Json, type JsonObject } from './json'
 import { htmlToMarkdown } from './markdown-output'
 import { absoluteUrl, buildSchemaGraph, type SiteConfig } from './seo'
+import { localization, type BuildSiteConfig } from './site-config'
 import { documentTokens, htmlTokens, readAttr } from './tags'
 import { GENERATOR_NAME, GENERATOR_VERSION } from './version'
 
@@ -191,8 +192,8 @@ function originalHeadLinks(head: string, canonical: string) {
 }
 
 function expectedFields(
-  site: SiteConfig,
-  { title, description, canonical }: { title: string; description: string; canonical: string },
+  site: BuildSiteConfig,
+  { title, description, canonical, slug }: { title: string; description: string; canonical: string; slug: string },
   fields: Map<string, string[]>,
   article: JsonObject | undefined,
 ) {
@@ -205,7 +206,7 @@ function expectedFields(
       'og:description': description,
       'og:url': canonical,
       'og:site_name': site.name,
-      'og:locale': site.locale ?? 'en',
+      'og:locale': site[localization]?.forPath(publicPathFromSlug(slug)).ogLocale ?? site.locale ?? 'en',
       'og:type': article ? 'article' : 'website',
       'twitter:title': title,
       'twitter:description': description,
@@ -255,7 +256,7 @@ function representations(slug: string) {
 type Finding = ReturnType<BuildError['toJSON']> & { severity: 'error'; route: string }
 
 /** Call immediately after a successful full production build, with its complete slug list. */
-export function auditDiscovery(dist: string, slugs: string[], site: SiteConfig) {
+export function auditDiscovery(dist: string, slugs: string[], site: BuildSiteConfig) {
   const findings: Finding[] = []
   const report = (route: string, file: string, message: string, hint: string) => {
     const error = new BuildError(message, { file: 'dist/' + file, hint })
