@@ -83,6 +83,16 @@ export async function startServer(root: string, repo: string, mode: 'preview' | 
   })
   // Read the bound ephemeral port; no guessed port, sleep, or readiness polling.
   const reader = child.stdout.getReader()
+  async function stop() {
+    child.kill()
+    try {
+      // Prepared dev workers inherit stdout and can still use the site after the server exits.
+      while (!(await reader.read()).done) continue
+    } finally {
+      reader.releaseLock()
+      await child.exited
+    }
+  }
   const timeout = setTimeout(() => child.kill(), 15_000)
   try {
     let output = ''
@@ -94,21 +104,14 @@ export async function startServer(root: string, repo: string, mode: 'preview' | 
       if (url) {
         const response = await fetch(url)
         if (!response.ok) throw new Error(`${mode} readiness HTTP ${response.status}`)
-        return {
-          url,
-          stop: async () => {
-            child.kill()
-            await child.exited
-          },
-        }
+        return { url, stop }
       }
+      if (output.length > 4096) output = '…' + output.slice(-4096)
     }
   } catch (error) {
-    child.kill()
-    await child.exited
+    await stop()
     throw error
   } finally {
     clearTimeout(timeout)
-    reader.releaseLock()
   }
 }
