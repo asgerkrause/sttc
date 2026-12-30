@@ -259,7 +259,8 @@ function parse(html: string, copies?: PostCopy[]) {
     if (token.index > at) add(html.slice(at, token.index), at)
     // A skipped input leaves no tag. Visit it before closing its surrounding wrapper.
     while (omissions && omissions[omission] <= token.index) {
-      omit()
+      // A raw slot can carry a gap into an attribute, outside the wrapper’s text.
+      if (omissions[omission] >= at) omit()
       omission++
     }
     const { attrs, end: tagEnd } = readTag(html, token)

@@ -745,6 +745,39 @@ const omittedNote = '<div><span hidden>{{slot}}</span></div>'
 const noteSource = '<Note>Annual plan</Note>'
 const noteExample = noteSource.toLowerCase()
 
+test.each([article, article + example])('nested omissions survive filters and guards in %s', async (layout) => {
+  const skip = '{#if active}{{slot}}{/if}'
+  const loop = '<script type="application/json" data-snz>{"items":[]}</script>'
+  const inner = 'src/components/Inner.html'
+  await withSite(
+    { ...files, 'src/templates/post.html': layout, 'content/posts/story.md': post(noteSource) },
+    async (site) => {
+      for (const [outer, content] of [
+        ['<Inner>' + skip + '</Inner>', '{{slot}}'],
+        ['<Inner>' + skip + '</Inner>', '{{slot | lower}}'],
+        [loop + '<Inner>{#each items as item}{{slot}}{/each}</Inner>', '{{slot | slug}}'],
+        ['<Inner>' + skip + '</Inner>', '{#if slot}unexpected {{slot}}{/if}'],
+        ['<Inner><slot name="title">' + skip + '</slot></Inner>', '{#if slot:title}unexpected {{slot:title}}{/if}'],
+        ['<Inner text="' + skip + '" />', '{{text}}'],
+        ['<Inner text="' + skip + '" />', '{#if text}unexpected {{text}}{/if}'],
+      ]) {
+        const empty = outer.replace('{{slot}}', '') + '<i hidden>{{slot}}</i>'
+        const preview = layout === article ? '' : noteExample
+        // Both inputs produce identical code. Only the deliberately empty one demonstrates whitespace.
+        for (const [component, expected] of [
+          [outer, preview],
+          [empty, '```\n  \n```'],
+        ]) {
+          await site.write({ [note]: component, [inner]: '<pre>\n  ' + content + '\n</pre>' })
+          await site.build()
+          expect(await site.dist('insights/story/index.html')).toContain('<article><pre>\n  \n</pre>')
+          expect(JSON.parse(await site.dist('feed.json')).items[0].content_text).toBe(expected)
+        }
+      }
+    },
+  )
+})
+
 test('skipping an attribute preserves tag parsing, slot trimming and independent code', async () => {
   const panel = 'src/components/Panel.html'
   const skip = '{#if yes}{{label}}{/if}'
@@ -759,6 +792,18 @@ test('skipping an attribute preserves tag parsing, slot trimming and independent
     async (site) => {
       await site.build()
       expect(await site.dist('insights/story/index.html')).toContain('<article><pre>Keep</pre></article>')
+      await site.write({
+        [panel]: '<Inner class="A ' + skip + ' B" style="' + skip + '" text="{{missing}}' + skip + '" />',
+        'src/components/Inner.html': '<pre>{{class}}{#if style}style{/if}{#if text}text{/if}</pre>',
+      })
+      await site.build()
+      expect(await site.dist('insights/story/index.html')).toContain('<article><pre>A B</pre></article>')
+      await site.write({
+        [panel]: '<Inner>' + skip + '</Inner>',
+        'src/components/Inner.html': '<code title="{{slot}}">  </code>',
+      })
+      await site.build()
+      expect(JSON.parse(await site.dist('feed.json')).items[0].content_text).toBe('`  `')
       await site.write({ [panel]: '<code title="' + skip + '">  </code>' })
       await site.build()
       expect(JSON.parse(await site.dist('feed.json')).items[0].content_text).toBe('`  `')

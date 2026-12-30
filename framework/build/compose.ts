@@ -258,7 +258,7 @@ function originalBlocks(part: string, start: number, blocks: PostBlock[], marker
 function postCall(call: ComponentMatch, post?: PostBody) {
   if (!post) return call
   const opening = call.full.slice(call.name.length + 1, call.childrenIndex - call.index)
-  return opening.includes(post.boundary) ? { ...call, attrs: parseAttrs(opening) } : call
+  return opening.includes(post.boundary) || opening.includes(POST_GAP) ? { ...call, attrs: parseAttrs(opening) } : call
 }
 
 /** Odd parts are post copies when every boundary has a partner. Attributes use decoded offsets,
@@ -356,6 +356,7 @@ export function renderPostTemplate(
   post: PostBody | undefined,
   slot: string,
   call?: ComponentMatch,
+  named?: ReadonlyMap<string, string>,
 ) {
   if (!post) return renderTemplate(template, context, options)
   const { boundary } = post
@@ -366,21 +367,17 @@ export function renderPostTemplate(
   }
   if (call) {
     const conditional = template.includes('{#if') || template.includes('{#each')
-    if (conditional) {
-      for (const [key, value] of Object.entries(context)) {
-        if (
-          (key === 'slot' || key.startsWith('slot:')) &&
-          value instanceof SafeHtml &&
-          value.value.trim() &&
-          !bindings.has(key)
-        )
-          bindings.set(key, {})
-      }
+    for (const [key, value] of Object.entries(context)) {
+      if (!(value instanceof SafeHtml) || (key !== 'slot' && !key.startsWith('slot:'))) continue
+      const raw = key === 'slot' ? slot : named?.get(key.slice(5))
+      if (raw?.includes(POST_GAP)) bindings.set(key, { ...bindings.get(key), omitted: true })
+      else if (conditional && value.value.trim() && !bindings.has(key)) bindings.set(key, {})
     }
     for (const [key, raw] of Object.entries(call.attrs)) {
       if (!raw || key === 'slot' || (call.name === 'Image' && key === 'imgMain')) continue
       if (raw.includes(boundary)) bindings.set(key, postBinding(raw, boundary, lineMark(0), false))
       else if (conditional) bindings.set(key, {})
+      if (raw.includes(POST_GAP)) bindings.set(key, { ...bindings.get(key), omitted: true })
     }
     // Inside a post, either placeholder prints the alt. When the alt contains the post,
     // filters on imgMain instead apply to the entire generated tag.
@@ -405,14 +402,23 @@ export function renderPostTemplate(
     if (!field.printed) convert = true
   }
   if (!positions.size) return rendered
-  // Insert only in text. Marks inside tags could change attribute parsing.
+  // Forward gaps in quoted component values, never in tag syntax or native attributes.
   const tokens = htmlTokens(rendered)
   let next = tokens.next()
   let cursor = 0
   let out = ''
   for (const at of [...positions].sort((a, b) => a - b)) {
     while (!next.done && next.value.end <= at) next = tokens.next()
-    if (!next.done && next.value.index < at) continue
+    if (!next.done && next.value.index < at) {
+      if (!isComponentOpen(next.value)) continue
+      // Cleanup normalizes class and style and removes unset values before expansion.
+      const offset = at - next.value.index - next.value.name.length - 1
+      const value = next.value.attrs.matchAll(/([\w-]+)="([^"]*)"/g).find((match) => {
+        const end = match.index + match[0].length - 1
+        return offset >= end - match[2].length && offset <= end
+      })
+      if (!value || value[1] === 'class' || value[1] === 'style' || UNSET_VALUE_RE.test(value[2])) continue
+    }
     out += rendered.slice(cursor, at) + POST_GAP
     cursor = at
   }
@@ -779,6 +785,7 @@ export function createComposer(
       post,
       rest,
       call,
+      named,
     )
     // An unused slot leaves no HTML for discovery to omit. Record the loss where it happened,
     // so an unrelated slot in the surrounding template cannot change the feed.

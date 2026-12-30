@@ -36,6 +36,7 @@ type DirectiveToken =
 /** Per-input observations belong to the binding, even when two inputs print the same text. */
 export type TemplateBinding = {
   printed?: boolean
+  omitted?: boolean
   skipped?: number[]
   insert?: (text: string, print: (part: string) => string, filter?: string) => string
 }
@@ -225,9 +226,9 @@ function placeholder(expr: string) {
   return { path: match?.[1] ?? raw, filter: match?.[2] }
 }
 
-export function renderPlaceholders(segment: string, context: TemplateContext, options: RenderOptions) {
+export function renderPlaceholders(segment: string, context: TemplateContext, options: RenderOptions, offset = 0) {
   if (!options.placeholders) return segment
-  return segment.replace(PLACEHOLDER_RE, (full, expr: string) => {
+  return segment.replace(PLACEHOLDER_RE, (full, expr: string, index: number) => {
     const { path, filter } = placeholder(expr)
     if (!PATH_RE.test(path)) {
       throw new BuildError(`Invalid component placeholder "${expr.trim()}"`, {
@@ -239,9 +240,14 @@ export function renderPlaceholders(segment: string, context: TemplateContext, op
     const print = (part: TemplateValue) => valueToString(filter ? applyFilter(part, filter) : part)
     const text = print(value)
     const binding = options.bindings?.get(path)
-    if (!binding) return text
-    binding.printed = true
-    return binding.insert ? binding.insert(text, print, filter) : text
+    if (binding) {
+      binding.printed = true
+      // Raw slots keep their original gaps. Plain text needs the position of this interpolation.
+      if (binding.omitted && (filter || !isSafeHtml(value))) (binding.skipped ??= []).push(offset + index)
+    }
+    const result = binding?.insert ? binding.insert(text, print, filter) : text
+    offset += result.length - full.length
+    return result
   })
 }
 
@@ -333,7 +339,7 @@ export function renderTemplate(
   offset = 0,
 ): string {
   const tokens = tokenize(template, options.file)
-  if (!tokens.length) return renderPlaceholders(template, context, options)
+  if (!tokens.length) return renderPlaceholders(template, context, options, offset)
 
   let out = ''
   let cursor = 0
@@ -341,7 +347,7 @@ export function renderTemplate(
     const token = tokens[i]!
     switch (token.kind) {
       case 'ifOpen': {
-        out += renderPlaceholders(template.slice(cursor, token.index), context, options)
+        out += renderPlaceholders(template.slice(cursor, token.index), context, options, offset + out.length)
         const close = findClose(tokens, token, i + 1, options.file)
         const elseAt = close.branches.findIndex((item) => item.kind === 'else')
         if (elseAt !== -1 && elseAt !== close.branches.length - 1) {
@@ -371,7 +377,7 @@ export function renderTemplate(
             file: options.file,
             hint: '{#each ...} needs build-time JSON data. Declare <script type="application/json" data-snz> or load src/data/*.json in the component.',
           })
-        out += renderPlaceholders(template.slice(cursor, token.index), context, options)
+        out += renderPlaceholders(template.slice(cursor, token.index), context, options, offset + out.length)
         const close = findClose(tokens, token, i + 1, options.file)
         if (close.branches.length)
           throw new BuildError('Unsupported component each branch', {
@@ -408,6 +414,6 @@ export function renderTemplate(
         assertNever(token)
     }
   }
-  out += renderPlaceholders(template.slice(cursor), context, options)
+  out += renderPlaceholders(template.slice(cursor), context, options, offset + out.length)
   return out
 }
