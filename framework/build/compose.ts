@@ -500,8 +500,38 @@ export function createComposer(
 
   const UNRESOLVED_PLACEHOLDER_RE = /\{\{[\w.-]+(?::[\w.-]+)?\}\}/
 
+  /** Keep each post paired when cleanup drops a class or declaration containing one end.
+   * Close before a template separator and reopen only when post text survives after it. */
+  function attributeParts() {
+    const boundary = currentRoute.getStore()?.post?.boundary
+    let inside = false
+    let resume = ''
+    let out = ''
+    let separator = ''
+    return {
+      add(part: string, next: string) {
+        const cuts = boundary && part.includes(boundary) ? part.split(boundary).length - 1 : 0
+        const after = cuts % 2 ? !inside : inside
+        if (!part || UNSET_RE.test(part) || (cuts && !dropLines(part).trim())) {
+          if (boundary && cuts) {
+            if (inside && !resume) out += boundary
+            resume = after ? boundary : ''
+          }
+        } else {
+          out += separator + resume + part
+          separator = next
+          resume = ''
+        }
+        inside = after
+      },
+      value: () => out,
+    }
+  }
+
   function cleanClassAttr(value: string) {
-    return (value.match(CLASS_TOKEN_RE) ?? []).filter((token) => !UNSET_RE.test(token)).join(' ')
+    const parts = attributeParts()
+    for (const token of value.match(CLASS_TOKEN_RE) ?? []) parts.add(token, ' ')
+    return parts.value()
   }
 
   /** Drops declarations with an unresolved placeholder. A `;` in a string, brackets, or an entity does not end one. */
@@ -512,27 +542,20 @@ export function createComposer(
       // `&bogus;` and `&ampx;` keep a `;` of their own.
       return text.length > 2 ? entity : text.padEnd(entity.length, '\0')
     })
-    let out = ''
-    let separator = ''
+    const parts = attributeParts()
     let start = 0
     let depth = 0
-    const add = (end: number, next: string) => {
-      const decl = value.slice(start, end).trim()
-      if (!decl || UNSET_RE.test(decl)) return
-      out += out ? `${separator} ${decl}` : decl
-      separator = next
-    }
     for (const { 0: token, index } of css.matchAll(STYLE_TOKEN_RE)) {
       if (/^[([{]$/.test(token)) depth++
       else if (/^[)\]}]$/.test(token)) depth = Math.max(0, depth - 1)
       else if (token.startsWith(';') && depth === 0) {
         const end = index + token.length
-        add(index, value.slice(index, end))
+        parts.add(value.slice(start, index).trim(), value.slice(index, end) + ' ')
         start = end
       }
     }
-    add(value.length, '')
-    return out
+    parts.add(value.slice(start).trim(), '; ')
+    return parts.value()
   }
 
   /**

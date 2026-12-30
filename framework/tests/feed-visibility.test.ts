@@ -745,6 +745,103 @@ const omittedNote = '<div><span hidden>{{slot}}</span></div>'
 const noteSource = '<Note>Annual plan</Note>'
 const noteExample = noteSource.toLowerCase()
 
+test.each([
+  ['<Frame text="{{body}}" />', '{{text}}'],
+  ['<Frame text="{{body | lower}}" />', '{{text}}'],
+  ['<Frame>{{body}}</Frame>', '{{slot | lower}}'],
+])('partial attribute cleanup keeps each post copy separate in %s', async (frame, input) => {
+  const component = 'src/components/Frame.html'
+  const visible = '<Copy>Annual plan</Copy>'
+  await withSite(
+    {
+      ...files,
+      'src/templates/post.html': frame + article,
+      'src/components/Copy.html': '{{slot}}',
+      'content/posts/story.md': post(visible),
+      'content/posts/mixed.md': post('Intro\n\n' + visible + '\n\n' + noteSource, '', '2026-02-01'),
+      'content/posts/hidden.md': post(noteSource, '', '2026-01-01'),
+    },
+    async (site) => {
+      for (const attr of [
+        'class="{{missing}}-' + input + '"',
+        'class="' + input + '-{{missing}}"',
+        'class="{{missing}} ' + input + '"',
+        'style="--label:{{missing}}' + input + '"',
+      ]) {
+        const first = '<aside ' + attr + '>Promo</aside>'
+        for (const markup of [first, first + '<aside ' + attr + '>Footer</aside>']) {
+          await site.write({ [component]: markup })
+          await site.build()
+          expect(
+            JSON.parse(await site.dist('feed.json')).items.map((item: { content_text: string }) => item.content_text),
+          ).toEqual([visible + '\n', 'Intro\n\nAnnual plan', ''])
+          expect(await site.dist('insights/story/index.html')).toContain('<article>Annual plan</article>')
+        }
+      }
+    },
+  )
+})
+
+test.each([
+  ['class', 'Pre {{missing}}-{{text}} End', 'plan;Next offer</Copy>'],
+  ['style', 'top:0;{{missing}}-{{text}};left:1', 'Next offer</Copy>'],
+  ['style', '{{text}}-{{missing}};color:red;{{missing}}-{{text}}', '<Copy>Annual plan'],
+])('forwarding a partially cleaned %s excludes template separators from %s', async (attr, value, expected) => {
+  await withSite(
+    {
+      ...files,
+      'src/templates/post.html': '<Frame text="{{body}}" />' + article,
+      'src/components/Copy.html': '{{slot}}',
+      'src/components/Frame.html': '<Child ' + attr + '="' + value + '" />',
+      'src/components/Child.html': '<pre>{{' + attr + '}}</pre>',
+      'content/posts/story.md': post('<Copy>Annual plan;Next offer</Copy>'),
+    },
+    async (site) => {
+      await site.build()
+      expect(JSON.parse(await site.dist('feed.json')).items[0].content_text).toBe(expected)
+    },
+  )
+})
+
+test('shell exclusions follow the route main for component posts and leave ordinary Markdown intact', async () => {
+  const story = '<Data />'
+  await withSite(
+    {
+      ...files,
+      'src/templates/post.html': article,
+      'src/components/Data.html':
+        '<script type="application/json" data-snz>{"value":"ONLYONPAGE"}</script><p>{{value}}</p><div hidden>OMIT</div>',
+      'content/posts/story.md': post(story),
+      'content/posts/plain.md': post(ordinary, '', '2026-02-01'),
+    },
+    async (site) => {
+      const file = 'src/shell.html'
+      const shell = await Bun.file(site.dir + '/' + file).text()
+      const main = '<main></main>'
+      for (const [markup, expected] of [
+        ['<main hidden></main>', ''],
+        ['<main data-snz-no-markdown></main>', ''],
+        ['<div hidden><div>' + main + '</div></div>', ''],
+        ['<div data-snz-no-markdown>' + main + '</div>', ''],
+        ['<dialog>' + main + '</dialog>', ''],
+        ['<main hidden>Preload</main>' + main, 'ONLYONPAGE'],
+        ['<div hidden="until-found">' + main + '</div>', 'ONLYONPAGE'],
+        ['<dialog open>' + main + '</dialog>', 'ONLYONPAGE'],
+        ['<details>' + main + '</details>', 'ONLYONPAGE'],
+        ['<div inert aria-hidden="true">' + main + '</div>', 'ONLYONPAGE'],
+        ['<template><main hidden></main></template><!-- <div hidden> -->' + main, 'ONLYONPAGE'],
+      ]) {
+        await site.write({ [file]: shell.replace(main, markup) })
+        await site.build()
+        expect(JSON.parse(await site.dist('feed.json'))).toMatchObject({
+          items: [{ content_text: expected }, { content_text: ordinary + '\n' }],
+        })
+        expect(await site.dist('insights/story/index.html')).toContain('<article><p>ONLYONPAGE</p>')
+      }
+    },
+  )
+})
+
 test.each(['Link', 'a'])('raw slot gaps cannot supply an unset URL to %s', async (tag) => {
   const skip = '{#if active}{{slot}}{/if}'
   const loop = '<script type="application/json" data-snz>{"items":[]}</script>'

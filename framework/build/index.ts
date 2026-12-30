@@ -72,7 +72,7 @@ import {
   type ContentRoute,
 } from './content'
 import { writeFeeds } from './feeds'
-import { feedMarkdown } from './markdown-output'
+import { feedMarkdown, shellExcludesMarkdown } from './markdown-output'
 import { diagnostic, printJsonResult, BuildError, UnsafeBuildPath, type BuildErrorFrame } from './errors'
 import { copyAssetsTo, copyTree } from './assets'
 import { autoGenerateIndexes } from './generated-routes'
@@ -963,9 +963,11 @@ async function buildInto(
     }
   await writeSitemap(context.distDir, site.url, routeRecords.filter(isPublicRoute))
   await writeRobots(context.distDir, site.url, site.robots?.groups)
+  const excluded = feedBodies.size > 0 && shellExcludesMarkdown(splitShell(composedShell).before)
   const feedPosts = posts.map((post) => {
     const body = feedBodies.get(post.slug)
-    return body ? { ...post, markdown: feedMarkdown(body, post.markdown) } : post
+    if (!body) return post
+    return { ...post, markdown: excluded ? '' : feedMarkdown(body, post.markdown) }
   })
   await writeFeeds(context.distDir, site, feedPosts)
 

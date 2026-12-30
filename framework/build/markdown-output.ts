@@ -2,7 +2,7 @@ import type { PostBlock, PostBody } from './compose'
 import { decodeEntities, sliceHtmlText } from './html'
 import { escapeNativeExamples, normalizeSource, scanBlocks } from './markdown'
 import { slotMark } from './marks'
-import { htmlTokens, readAttr, readAttrs, type HtmlToken } from './tags'
+import { documentTokens, htmlTokens, readAttr, readAttrs, type HtmlToken } from './tags'
 
 // Keep code characters intact until we know their final Markdown context.
 const CODE_SPAN = slotMark(0)
@@ -155,7 +155,7 @@ function imageAltRange(attrs: string) {
   }
 }
 
-function parse(html: string, copies?: PostCopy[]) {
+function parse(html: string, copies?: PostCopy[], tokens: Iterable<HtmlToken> = htmlTokens(html)) {
   const root: Element = { name: '', attrs: '', children: [], closed: true }
   const open = [root]
   let current = 0
@@ -253,7 +253,7 @@ function parse(html: string, copies?: PostCopy[]) {
     open.length = depth
     if (depth <= omittedDepth) omittedDepth = 0
   }
-  for (const token of htmlTokens(html)) {
+  for (const token of tokens) {
     if (token.kind === 'broken' || token.index < at) continue
     const name = token.name.toLowerCase()
     if (token.index > at) add(html.slice(at, token.index), at)
@@ -297,8 +297,14 @@ function parse(html: string, copies?: PostCopy[]) {
     } else omitAt(token.index)
   }
   add(html.slice(at), at)
+  const excluded = omittedDepth > 0
   end(0)
-  return root
+  return { root, excluded }
+}
+
+/** The shell prefix ends immediately inside the main that receives the route. */
+export function shellExcludesMarkdown(before: string) {
+  return parse(before, undefined, documentTokens(htmlTokens(before))).excluded
 }
 
 /** The outermost descendants with one of these names, in order. */
@@ -719,7 +725,7 @@ function escapedMarkdown(printed: string, original: PostBody['original'], source
 export function feedMarkdown({ original, html, copies }: PostBody, source: string) {
   if (!copies.length) return ''
   const bodies: PostCopy[] = copies.map((copy) => ({ ...copy, output: '', chunks: [] }))
-  renderAll(parse(html, bodies), FLOW)
+  renderAll(parse(html, bodies).root, FLOW)
   for (const copy of bodies) {
     if (!copy.visible) continue
     if (copy.plain && !copy.chunks.length) {
@@ -740,7 +746,7 @@ export function feedMarkdown({ original, html, copies }: PostBody, source: strin
 
 /** Conservative, deterministic rendered-HTML to Markdown for agent-readable route alternates. */
 export function htmlToMarkdown(html: string) {
-  return markdown(renderAll(parse(html), FLOW))
+  return markdown(renderAll(parse(html).root, FLOW))
 }
 
 function markdown(output: string) {
