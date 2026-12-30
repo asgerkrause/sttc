@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Browser } from 'playwright-core'
@@ -97,11 +97,15 @@ async function checkLiveText(browser: Browser, repo: string) {
     const rooms = await fixture(root, false, 0)
     await rooms.save('Rooms')
     const file = join(root, 'src/pages/docs.html')
-    const save = (text: string, extra = '', row = 'Reading here') =>
-      writeFile(
-        file,
+    // Stage outside src so a scan can only see the complete edit.
+    const staged = join(root, 'docs.next')
+    const save = async (text: string, extra = '', row = 'Reading here') => {
+      await writeFile(
+        staged,
         `${extra}<section id="intro" style="height:300vh"><h1>Docs</h1><p>${text}</p><input aria-label="Draft"><p id="row" style="margin-top:600px">${row}</p></section>`,
       )
+      await rename(staged, file)
+    }
     await save('Original')
     const dev = await startServer(root, repo, 'dev')
     const page = await browser.newPage()
