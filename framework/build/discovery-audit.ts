@@ -12,7 +12,7 @@ import type { Publication } from './index'
 import { BuildError } from './errors'
 import { decodeEntities, extractHtmlMetadata } from './html'
 import { isJsonObject, type Json, type JsonObject } from './json'
-import { matchesAlternates, metadataTokens, noindex, readSitemap, translationHead } from './localization'
+import { markupTokens, matchesAlternates, metadataTokens, noindex, readSitemap, translationHead } from './localization'
 import { htmlToMarkdown } from './markdown-output'
 import { absoluteUrl, buildSchemaGraph, type SiteConfig } from './seo'
 import { localization, type BuildSiteConfig } from './site-config'
@@ -116,7 +116,8 @@ function pageFacts(html: string, localized: boolean) {
   )
   let routeStart: number | undefined
   let routeEnd: number | undefined
-  for (const token of htmlTokens(withoutRouteCss)) {
+  const routeTokens = htmlTokens(withoutRouteCss)
+  for (const token of localized ? markupTokens(routeTokens) : routeTokens) {
     if (routeStart === undefined) {
       if (readAttr(token.attrs, 'data-snz-head') === undefined) continue
       routeStart = token.index
@@ -139,7 +140,8 @@ function pageFacts(html: string, localized: boolean) {
     : head
   const { title } = extractHtmlMetadata(activeHead)
   const description = fields.get('description')?.[0] ?? ''
-  const titleCount = [...htmlTokens(activeHead)].filter(
+  const titleTokens = htmlTokens(activeHead)
+  const titleCount = [...(localized ? markupTokens(titleTokens) : titleTokens)].filter(
     (token) => token.kind === 'open' && token.name.toLowerCase() === 'title',
   ).length
   return {
@@ -385,7 +387,14 @@ export function auditDiscovery(dist: string, slugs: string[], site: BuildSiteCon
       const expected = listed && languages ? languages.forPath(route).alternates : []
       const hint =
         'Rebuild from the translation groups in src/site.json. Include each member once, including this page.'
-      if (!matchesAlternates(expected, facts.alternates)) report(route, file, 'Inconsistent hreflang links', hint)
+      if (facts.alternates === null)
+        report(
+          route,
+          file,
+          'Invalid or conditional hreflang or robots metadata',
+          'Keep HTML translation links and robots visibility consistent with and without scripts.',
+        )
+      else if (!matchesAlternates(expected, facts.alternates)) report(route, file, 'Inconsistent hreflang links', hint)
       if (!matchesAlternates(expected, translations?.get(canonical)))
         report(route, 'sitemap.xml', 'Inconsistent hreflang links', hint)
       // For a verified directory index, findDistFile first tries its .html sibling.

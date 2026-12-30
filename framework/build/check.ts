@@ -33,7 +33,7 @@ import { createBuildContext, type BuildContext, type BuildLogger } from './build
 import { findDistFile, requestPath } from './dist-file'
 import { loadRedirects, publishedTable, readPublishedRedirects } from './redirects'
 import { loadSiteConfig, localization, type BuildSiteConfig } from './site-config'
-import { matchesAlternates, metadataTokens, readSitemap, translationHead } from './localization'
+import { markupTokens, matchesAlternates, metadataTokens, readSitemap, translationHead } from './localization'
 import { IO_CONCURRENCY, mapConcurrent } from './concurrency'
 import { extractInlineScripts } from './extract-js'
 import { decodeEntities } from './html'
@@ -74,12 +74,13 @@ export async function runChecks(opts: CheckOptions = {}): Promise<CheckReport> {
   const warn = (m: string) => warnings.push(m)
 
   const site = await checkSiteJson(context.srcDir, fail)
+  const localized = !!site?.[localization]
   const compiled = await checkSourceContracts(context, fail, warn, !!opts.validatedBuildInputs, site)
   const drafts =
     site?.redirects || opts.launch
       ? await draftOnly(
           context,
-          compiled?.filter((route) => isPublicPost(route, { localized: !!site?.[localization] })),
+          compiled?.filter((route) => isPublicPost(route, { localized })),
           opts.generated,
           site?.redirects ? fail : warn,
           opts.launch ? warn : undefined,
@@ -92,10 +93,11 @@ export async function runChecks(opts: CheckOptions = {}): Promise<CheckReport> {
     files.publicPages,
     (page, readFailure) => ({
       readFailure,
-      ...pageChecks(page, !!opts.allowBrokenLinks, site?.url, !!site?.[localization]),
+      ...pageChecks(page, !!opts.allowBrokenLinks, site?.url, localized),
       launch: opts.launch ? inspectLaunchPage(page) : undefined,
     }),
     opts.launch,
+    localized,
   )
   for (const page of pages) warnings.push(...page.imageWarnings)
   const moves = await checkRedirects(
@@ -163,12 +165,13 @@ type Page = {
   head: Map<string, HtmlToken[]>
 }
 
-function readPage(file: string, html: string, launch: boolean): Page {
+function readPage(file: string, html: string, launch: boolean, localized = false): Page {
   const tokens: HtmlToken[] = []
   const tags: Page['tags'] = new Map()
   let head = tags
   let svgDepth = 0
-  for (const token of htmlTokens(html, 0, launch ? undefined : /^(?:head|title|template|noscript)$/i)) {
+  const scanned = htmlTokens(html, 0, launch ? undefined : /^(?:head|title|template|noscript)$/i)
+  for (const token of localized ? markupTokens(scanned) : scanned) {
     tokens.push(token)
     const name = token.name.toLowerCase()
     if (name === 'svg' && !token.selfClosing) svgDepth = Math.max(0, svgDepth + (token.kind === 'open' ? 1 : -1))
@@ -199,6 +202,7 @@ function scanPublicPages<T>(
   files: string[],
   inspect: (page: Page, readFailure?: PageReadFailure) => T,
   launch = false,
+  localized = false,
 ) {
   return files.map((file) => {
     let html: string
@@ -208,7 +212,7 @@ function scanPublicPages<T>(
       return inspect(readPage(file, '', launch), { cause })
     }
     // Bun regex captures can share the entire input's backing store. Detach the compact facts.
-    return structuredClone(inspect(readPage(file, html, launch)))
+    return structuredClone(inspect(readPage(file, html, launch, localized)))
   })
 }
 
@@ -1566,7 +1570,7 @@ async function checkDiscoveryArtifacts(
     const listed = entriesByCanonical.get(canonical) ?? []
     const expected = !languages || unlisted || slug === '404' ? [] : languages.forPath(path).alternates
     if (discovery.alternates === null)
-      problem('hreflang links must represent HTML in the head with and without scripts')
+      problem('hreflang links must represent HTML. Links and robots visibility must agree in both scripting modes.')
     else if (!matchesAlternates(expected, discovery.alternates)) problem('hreflang links disagree with src/site.json')
     if (!matchesAlternates(expected, listed[0]?.alternates))
       problem('sitemap.xml hreflang links disagree with src/site.json')

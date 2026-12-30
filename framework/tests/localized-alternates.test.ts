@@ -278,6 +278,85 @@ test('skip-build rejects a second authored owner of a translation', async () => 
 
 const foreign = '<link rel="alternate" hreflang="da-DK" href="https://foreign.test/da/">'
 const robots = '<meta name="robots" content="noindex">'
+const fallback = '<noscript>Please enable JavaScript.</noscript>'
+const iframe = '<noscript><iframe src="https://cafe.test/pixel"></iframe></noscript>'
+const example = (value: string) => `<meta name="example" content='${value}'>`
+const upperLink = foreign.replace('<link', '<LINK')
+for (const [name, markup, problem] of [
+  ['ordinary text fallback', fallback],
+  ['ordinary iframe fallback', iframe],
+  ['style fallback', '<noscript><style>body{display:none}</style></noscript>'],
+  ['text then alternate', fallback + foreign, '/da/ hreflang'],
+  ['iframe then alternate', iframe + foreign, '/da/ hreflang'],
+  ['image then alternate', '<noscript><img src="/tracking.gif"></noscript>' + foreign, '/da/ hreflang'],
+  ['text then robots', fallback + robots, 'Cannot localize /da/'],
+  ['iframe then robots', iframe + robots, 'Cannot localize /da/'],
+  ['text then inert template', fallback + '<template>' + robots + foreign + '</template>'],
+  ['quoted alternate', example(upperLink)],
+  ['quoted missing path', example(upperLink.replace('https://foreign.test/da/', '/missing/'))],
+  ['quoted robots', example(robots.replace('<meta', '<META'))],
+  ['quoted end inside template', '<template>' + example('</TEMPLATE>') + foreign + '</template>'],
+  ['quoted end before a live link', '<template>' + example('</TEMPLATE>') + '</template>' + foreign, '/da/ hreflang'],
+  ['quoted opener inside template', '<template>' + example('<TEMPLATE>') + '</template>' + foreign, '/da/ hreflang'],
+  ['nested HTML templates', '<template><template />' + foreign + '</template>' + foreign + '</template>'],
+]) {
+  test('route head metadata in both scripting modes: ' + name, async () => {
+    await withSite(files, async ({ dir, dist, write, build }) => {
+      const publication = await buildForDiscovery({ rootDir: dir, logger }, (output) => output)
+      const html = await dist('da/index.html')
+      await write({ 'dist/da/index.html': html.replace('</head>', markup + '</head>') })
+      await check(dir, problem)
+      const findings = auditPublication(publication)
+      if (problem) expect(findings.map(({ route }) => route)).toContain('/da/')
+      else expect(findings).toEqual([])
+      await write({ 'src/pages/da.html': '<head>' + markup + '</head><h1>Forside</h1>' })
+      if (problem) await expect(build()).rejects.toThrow(problem)
+      else expect(await buildForDiscovery({ rootDir: dir, logger }, auditPublication)).toEqual([])
+    })
+  })
+}
+
+test('ungrouped localization keeps quoted examples but rejects conditional noindex', async () => {
+  await withSite(
+    {
+      ...files,
+      'src/site.json': config([{ path: '/da/', locale: 'da' }]),
+      'src/pages/da.html': '<head>' + example(upperLink) + '</head><h1>Forside</h1>',
+    },
+    async ({ dir, dist, write, build }) => {
+      expect(await buildForDiscovery({ rootDir: dir, logger }, auditPublication)).toEqual([])
+      expect(await dist('da/index.html')).toContain(upperLink)
+      await check(dir)
+      await write({ 'src/pages/da.html': '<head>' + fallback + robots + '</head><h1>Forside</h1>' })
+      await expect(build()).rejects.toThrow('Cannot localize /da/')
+    },
+  )
+})
+
+test('an unlisted page must stay unlisted with scripting enabled', async () => {
+  await withSite(files, async ({ dir, dist, write }) => {
+    const publication = await buildForDiscovery({ rootDir: dir, logger }, (output) => output)
+    const html = await dist('private/index.html')
+    const changed = html.replace(/<meta name="robots"[^>]+>/, '<noscript>$&</noscript>')
+    expect(changed).not.toBe(html)
+    await write({ 'dist/private/index.html': changed })
+    await check(dir, '/private/')
+    expect(auditPublication(publication).map(({ route }) => route)).toContain('/private/')
+  })
+})
+
+for (const value of ['<LINK rel="canonical" href="/missing/">', '<TITLE>Fake</TITLE>', '</HEAD>']) {
+  test('quoted markup cannot change the published head: ' + value, async () => {
+    await withSite(files, async ({ dir, dist, write }) => {
+      const publication = await buildForDiscovery({ rootDir: dir, logger }, (output) => output)
+      const html = await dist('da/index.html')
+      await write({ 'dist/da/index.html': html.replace('<head>', '<head>' + example(value)) })
+      await check(dir)
+      expect(auditPublication(publication)).toEqual([])
+    })
+  })
+}
+
 for (const [name, anchor, markup, problem] of [
   ['noscript', '<head>', '<head><noscript>' + foreign + '</noscript>', '/da/ hreflang'],
   [

@@ -151,10 +151,23 @@ export function parseLocalization(raw: string, site: Pick<SiteConfig, 'url' | 'l
   }
 }
 
+// The component scanner also emits uppercase tags found in attributes. Keep
+// those out of document metadata, including tokens consumed by closingToken.
+export function* markupTokens(tokens: Iterable<HtmlToken>) {
+  let end = 0
+  for (const token of tokens) {
+    if (token.index < end) continue
+    end = token.end
+    // A slash cannot close an HTML template, even inside another template.
+    if (token.selfClosing && token.name.toLowerCase() === 'template') yield { ...token, selfClosing: false }
+    else yield token
+  }
+}
+
 // Without scripting, noscript metadata is live. Keep the usual inert boundaries in the body.
 export function* metadataTokens(tokens: Iterable<HtmlToken>) {
   let head = true
-  const visible = Iterator.from(tokens).filter((token) => !head || token.name.toLowerCase() !== 'noscript')
+  const visible = markupTokens(tokens).filter((token) => !head || token.name.toLowerCase() !== 'noscript')
   for (const token of documentTokens(visible)) {
     const name = token.name.toLowerCase()
     if (name === 'body' || (token.kind === 'close' && name === 'head')) head = false
@@ -177,7 +190,7 @@ function alternate(token: HtmlToken) {
 
 // closingToken also serves case-sensitive component names. HTML end tags may change case.
 function* normalizedTags(html: string) {
-  for (const token of htmlTokens(html)) {
+  for (const token of markupTokens(htmlTokens(html))) {
     const name = token.name.toLowerCase()
     yield name === token.name ? token : { ...token, name }
   }
@@ -198,11 +211,35 @@ export function translationHead(html: string, localized: boolean) {
   // HTML names and attributes. Character references preserve the other characters
   // as data until the normal value decoding step.
   html = html.replace(/^\uFEFF/, '').replace(/[^\S\t\n\f\r ]/g, (char) => '&#' + char.charCodeAt(0) + ';')
+  const withoutScripts = scanHead(html, localized)
+  if (!withoutScripts.hasNoscript) return withoutScripts
+
+  // With scripting enabled, noscript holds raw text. In particular a fallback
+  // that started the body without scripts can leave the rest of the head live.
+  const scripted = new HTMLRewriter()
+    .on('noscript', {
+      element(el) {
+        el.setInnerContent('')
+      },
+    })
+    .transform(html)
+  const withScripts = scanHead(scripted, localized)
+  const same =
+    withScripts.unlisted === withoutScripts.unlisted &&
+    withScripts.alternates !== null &&
+    matchesAlternates(withScripts.alternates, withoutScripts.alternates)
+  return {
+    alternates: same ? withScripts.alternates : null,
+    unlisted: withScripts.unlisted || withoutScripts.unlisted,
+  }
+}
+
+function scanHead(html: string, localized: boolean) {
   const links: Alternate[] = []
   const tokens = normalizedTags(html)
   let cursor = 0
   let afterHead = false
-  let noscript = false
+  let hasNoscript = false
   let invalid = false
   let unlisted = false
   for (const token of tokens) {
@@ -214,12 +251,11 @@ export function translationHead(html: string, localized: boolean) {
     if (token.kind === 'close') {
       if (name === 'html' || name === 'body' || name === 'br') break
       if (name === 'head') afterHead = true
-      if (name === 'noscript') noscript = false
       continue
     }
     if (name === 'noscript') {
       if (afterHead) break
-      noscript = true
+      hasNoscript = true
       continue
     }
     if (!HEAD_TAG.test(name)) break
@@ -236,10 +272,10 @@ export function translationHead(html: string, localized: boolean) {
     if (name !== 'link' || (!localized && readAttr(token.attrs, 'data-snz-hreflang') === undefined)) continue
     const link = alternate(token)
     if (link === undefined) continue
-    if (noscript || link === null) invalid = true
+    if (link === null) invalid = true
     else links.push(link)
   }
-  return { alternates: invalid ? null : links, unlisted }
+  return { alternates: invalid ? null : links, unlisted, hasNoscript }
 }
 
 function elements(node: Bun.XML.Node) {
