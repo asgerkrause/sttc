@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { link, mkdir, rm, symlink, writeFile } from 'fs/promises'
+import { chmod, link, mkdir, rm, symlink, writeFile } from 'fs/promises'
 import { join } from 'path'
 import { auditPublication } from '../build/discovery-audit'
 import { buildForDiscovery } from '../build/index'
@@ -182,5 +182,55 @@ test('discovery rejects multiply linked publications even when the bytes match',
       await rm(alias)
     }
     expect(compare()).toEqual([])
+  })
+})
+
+const excluded = { 'src/pages/index.html': '<head><SEO unlisted /></head><h1>Hidden</h1>' }
+
+test('an all-excluded site requires a readable empty sitemap', async () => {
+  await withSite(excluded, async (site) => {
+    const compare = await checked(site.dir)
+    const file = 'dist/sitemap.xml'
+    const path = join(site.dir, file)
+    const alias = join(site.dir, 'alias')
+    const empty = await site.dist('sitemap.xml')
+    expect(empty).toMatch(/<urlset[^>]*>\s*<\/urlset>/)
+    const invalid = () =>
+      expect(compare()).toContainEqual(
+        expect.objectContaining({ file, route: '/', message: 'Missing, unsafe or invalid sitemap' }),
+      )
+    await writeFile(path, empty.replace('</urlset>', '<url><loc>https://fixture.test/</loc></url></urlset>'))
+    expect(compare()).toContainEqual(expect.objectContaining({ file, message: 'Incorrect public membership' }))
+    await link(path, alias)
+    invalid()
+    await rm(path)
+    await symlink(alias, path)
+    invalid()
+    await rm(path)
+    invalid()
+    await mkdir(path)
+    invalid()
+    await rm(path, { recursive: true })
+    for (const text of ['', 'SECRET', empty.replace('</urlset>', '<url></url></urlset>')]) {
+      await writeFile(path, text)
+      invalid()
+    }
+    await writeFile(path, empty)
+    if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+      await chmod(path, 0)
+      invalid()
+      await chmod(path, 0o600)
+    }
+    expect(compare()).toEqual([])
+  })
+})
+
+test('all aggregate files are required even when no routes are listed', async () => {
+  await withSite(excluded, async (site) => {
+    const compare = await checked(site.dir)
+    const files = ['llms.txt', 'llms-full.txt', 'site.manifest.json', 'site.jsonld', 'sitemap.xml']
+    for (const file of files) await rm(join(site.dir, 'dist', file))
+    const reported = compare().map((finding) => finding.file)
+    for (const file of files) expect(reported).toContain('dist/' + file)
   })
 })

@@ -308,9 +308,16 @@ export function auditDiscovery(dist: string, slugs: string[], site: SiteConfig) 
       'Regenerate the public site facts and inventory from src/site.json.',
     )
   const entries = Map.groupBy(manifest, (entry) => entry.slug)
-  const sitemap = [...(load('sitemap.xml') ?? '').matchAll(/<loc\b[^>]*>([\s\S]*?)<\/loc>/g)].map((m) =>
-    decodeEntities(m[1].trim()),
-  )
+  const xml = load('sitemap.xml') ?? ''
+  const sitemap = [...xml.matchAll(/<loc\b[^>]*>([\s\S]*?)<\/loc>/g)].map((m) => decodeEntities(m[1].trim()))
+  // Even a site with no listed routes publishes a urlset.
+  if (!sitemap.length && !/^\s*(?:<\?xml[^>]*>\s*)?<urlset\b[^>]*>\s*<\/urlset>\s*$/.test(xml))
+    report(
+      '/',
+      'sitemap.xml',
+      'Missing, unsafe or invalid sitemap',
+      'Rebuild sitemap.xml as a regular file from public routes.',
+    )
   const locations = Map.groupBy(sitemap, (url) => url)
   const graph = object(load('site.jsonld'))
   const nodes = objects(graph?.['@graph'])
@@ -320,7 +327,7 @@ export function auditDiscovery(dist: string, slugs: string[], site: SiteConfig) 
   const expectedNodes = new Set<string>()
   const anonymous = new Set(nodes.filter((node) => !node['@id']).map((node) => JSON.stringify(node)))
   const index = load('llms.txt') ?? ''
-  const full = load('llms-full.txt') ?? ''
+  const full = load('llms-full.txt')
   const prefix = indexPrefix(site)
   const listing = index.slice(prefix.length)
   const featured = new Set(site.discovery?.featured)
@@ -517,6 +524,15 @@ export function auditDiscovery(dist: string, slugs: string[], site: SiteConfig) 
       'Unexpected discovery index content',
       'Rebuild the index with the configured notes, site facts and public pages.',
     )
+  if (!full) {
+    report(
+      '/',
+      'llms-full.txt',
+      'Missing or unreadable aggregate index',
+      'Rebuild llms-full.txt from the index and public route text.',
+    )
+    return findings
+  }
   let offset = full.startsWith(index) ? index.length : full.indexOf(footer, prefix.length) + footer.length
   if (full.slice(0, offset) !== index) report('/', 'llms-full.txt', 'Aggregate index differs from llms.txt', rebuild)
   for (const entry of manifest) {
