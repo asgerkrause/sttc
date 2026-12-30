@@ -959,6 +959,7 @@ async function buildInto(
 
   t = performance.now()
   const componentsCssDir = join(context.distDir, 'assets', 'css')
+  const scriptBlocks: ScriptBlock[] = []
   const rawShell = markLines(await readFile(context.shellFile, 'utf8'), 'links')
   const variants = new Map<string | undefined, string>()
   let shellScripts: ScriptBlock[] = []
@@ -1014,6 +1015,7 @@ async function buildInto(
     })
     return routeScriptBlocks(route.slug, scripts, route.sourceRel)
   })
+  scriptBlocks.push(...routeScripts.flat())
 
   const feedBodies = new Map<string, PostBody>()
   const afterLoad = context.beforeLoad?.()
@@ -1098,11 +1100,10 @@ async function buildInto(
   const componentsCssFile = await bundleComponentCss(usedCssBlocks, componentsCssDir, outputs?.write)
   // Component lifecycle scripts register before route scripts, but only when the component
   // occurs in the fully composed site.
-  const scriptBlocks = [
+  scriptBlocks.unshift(
     ...shellScripts,
     ...componentScriptBlocks(new Map([...componentScripts].filter(([name]) => usedComponents.has(name)))),
-    ...routeScripts.flat(),
-  ]
+  )
 
   const jsDir = join(context.distDir, 'assets', 'js')
   const app = await sourceAppFile(context.rootDir)
