@@ -1052,9 +1052,11 @@ async function buildInto(
       const structure = structures.get(record.slug)
       if (structure && Object.hasOwn(titles, record.slug)) pages[record.slug] = identity(structure, record)
     }
+    // A temporary content directory or CMS media root can disappear before the second source scan.
+    const staticOnly = contentRoutes.length === 0 && imageRoots.length === 1 && images.length === 0 && !encodePlan
     capture({
       styles:
-        inputs && projectCss && !noRuntime && Bun.deepEquals(inputs, styleInputs(context))
+        staticOnly && inputs && projectCss && !noRuntime && Bun.deepEquals(inputs, styleInputs(context))
           ? { ...projectCss, inputs: inputs.digest + pageDigest(pageHashes) }
           : undefined,
       shell: shellWithApp,

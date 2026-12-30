@@ -333,3 +333,91 @@ for (const swap of ['file', 'directory']) {
     20000,
   )
 }
+
+for (const kind of ['post', 'draft', 'media']) {
+  test(
+    'CSS saves discard temporary ' + kind + ' inputs consumed during a full build',
+    async () => {
+      const root = mkdtempSync(join(tmpdir(), 'sttc-css-content-'))
+      const project = join(root, 'site')
+      const messages: Diagnostic[] = []
+      try {
+        await site(project, 4, 'sttc')
+        const pending = join(root, 'pending')
+        const input = kind === 'media' ? '.pages.yml' : 'content'
+        if (kind === 'media') writeFileSync(pending, 'media:\n  input: uploads')
+        else {
+          mkdirSync(join(project, 'src/templates'))
+          writeFileSync(
+            join(project, 'src/templates/post.html'),
+            '<head><SEO title="{{title}}" description="{{description}}" /></head><article><h1>{{title}}</h1>{{body}}</article>',
+          )
+          writeFileSync(
+            join(project, 'src/templates/posts-index.html'),
+            '<section id="posts"><h1>Posts</h1>{{items}}</section>',
+          )
+          mkdirSync(join(pending, 'posts'), { recursive: true })
+          writeFileSync(
+            join(pending, 'posts/ghost.md'),
+            '---\ntitle: Temporary\ndescription: Some post\ndate: 2026-01-01\ndraft: ' +
+              (kind === 'draft') +
+              '\n---\n\nTransient',
+          )
+        }
+        cpSync(join(repo, 'framework'), join(root, 'framework'), { recursive: true })
+        cpSync(join(repo, 'package.json'), join(root, 'package.json'))
+        const index = join(root, 'framework/build/index.ts')
+        // Both source scans see no CMS. Only the initial build reads the temporary input.
+        writeFileSync(
+          index,
+          readFileSync(index, 'utf8')
+            .replace(
+              'const imageRoots = await imageSourceRoots',
+              `const temporary = lstatSync('../pending',{throwIfNoEntry:false})
+          if(temporary) await rename('../pending','${input}')
+          $&`,
+            )
+            .replace(
+              'const contentByslug = new Map',
+              `if(temporary) await rename('${input}','../consumed')
+          $&`,
+            ),
+        )
+        const server = await startServer(project, root, 'dev', messages)
+        try {
+          const status = async () => (await fetch(server.url + '/insights/ghost/')).status
+          expect(await status()).toBe(kind === 'media' ? 404 : 200)
+          expect(lstatSync(join(root, 'consumed'))).toBeDefined()
+          const events = await fetch(server.url + '/__snz/events', { signal: AbortSignal.timeout(15000) })
+          if (!events.body) throw new Error('Missing stream')
+          const reader = events.body.pipeThrough(new TextDecoderStream()).getReader()
+          expect((await reader.read()).value).toContain('hello')
+          for (const color of ['salmon', 'navy']) {
+            const clean = join(root, color)
+            cpSync(join(project, 'src'), join(clean, 'src'), { recursive: true })
+            const css = 'body{color:' + color + '}'
+            writeFileSync(join(clean, 'src/styles.css'), css)
+            const build = Bun.spawn([process.execPath, join(repo, 'framework/build/index.ts')], {
+              cwd: clean,
+              env: { ...process.env, SNZ_DEV: '1' },
+              stdout: 'ignore',
+              stderr: 'inherit',
+            })
+            expect(await build.exited).toBe(0)
+            writeFileSync(join(project, 'src/styles.css'), css)
+            expect((await reader.read()).value).toContain('reload')
+            compare(join(project, 'dist'), join(clean, 'dist'))
+            expect(await status()).toBe(404)
+          }
+          await reader.cancel()
+        } finally {
+          await server.stop()
+        }
+        expect(messages[0].stdout.match(/built styles/g)).toHaveLength(1)
+      } finally {
+        rmSync(root, { recursive: true, force: true })
+      }
+    },
+    20000,
+  )
+}
