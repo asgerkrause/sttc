@@ -1,6 +1,6 @@
 import { readFile } from 'fs/promises'
 import { join } from 'path'
-import { isoDate, type ContentRoute } from './content'
+import { isoDate, postsIndexSlug, type ContentRoute } from './content'
 import { slugify } from './markdown'
 import type { RouteGraph } from './route-graph'
 import { escapeHtml } from './html'
@@ -72,9 +72,8 @@ function postItems(posts: ContentRoute[]) {
   }))
 }
 
-export function indexGroups(posts: ContentRoute[], route = 'insights/{slug}') {
-  // The index lives at the literal prefix before {slug}: blog/{slug}/entry indexes at /blog/.
-  const indexSlug = route.split('{slug}')[0].replace(/^\/+|\/+$/g, '')
+export function indexGroups(posts: ContentRoute[], route?: string) {
+  const indexSlug = postsIndexSlug(route)
   const byTag = new Map<string, { label: string; posts: ContentRoute[] }>()
   for (const p of posts) {
     for (const t of p.tags) {

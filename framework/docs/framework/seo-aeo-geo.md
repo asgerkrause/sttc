@@ -13,7 +13,7 @@ Every route receives deterministic metadata from `src/site.json`, its filename, 
 
 The renderer handles `<SEO />` itself; it is accepted only in the route's leading `<head>` wrapper. `title`, `description`, and optional `image` are the normal page-specific inputs. Canonical URLs derive from route filenames. `ogImage` remains a compatibility alias for `image`.
 
-`src/site.json` accepts only the settings STTC declares: `name`, `url`, `description`, `locale`, `twitter`, `image`, `ogImage`, `scroll`, `organization`, `brand`, `product`, `author`, `authors`, `sameAs`, `contact`, `address`, `topics`, `discovery`, and `robots`. Nested objects accept only their declared fields. An unknown or misspelled key fails the build, naming the key, its line inside its own object, and the known keys. Keep project-specific values in route or component data, not in `site.json`.
+`src/site.json` accepts only the settings STTC declares: `name`, `url`, `description`, `locale`, `localization`, `twitter`, `image`, `ogImage`, `scroll`, `runtime`, `redirects`, `organization`, `brand`, `product`, `author`, `authors`, `sameAs`, `contact`, `address`, `topics`, `discovery`, and `robots`. Nested objects accept only their declared fields. An unknown or misspelled key fails the build, naming the key, its line inside its own object, and the known keys. Keep project-specific values in route or component data, not in `site.json`.
 
 Use `<SEO ... unlisted />` only for a directly reachable route that should be omitted from public discovery. It receives `noindex,nofollow`. Unlisted is not authentication or access control. A page with its own `noindex` robots meta tag but no `unlisted` fails the check, because it would still be listed in the sitemap and the manifest.
 
@@ -77,6 +77,23 @@ The build writes these for public routes. A 404 route is also written to `dist/4
 - same-path markdown aliases, such as `/about/index.md` next to `/about/`
 
 `rel="alternate" type="text/markdown"` points at the same-path markdown. `rel="describedby"` points at the route JSON and at `/llms.txt`.
+
+### Route languages
+
+To opt in, use `<html lang="{{locale}}">` in the shell and add `localization` to `src/site.json`. Assign each language to an existing public path. For example, this post uses Danish while the generated index at `/insights/` keeps the site default.
+
+```json
+{
+  "locale": "en-US",
+  "localization": [{ "path": "/insights/kaffe/", "locale": "da-DK" }]
+}
+```
+
+Unassigned paths use the site locale or `en`. The manifest and route JSON report each route’s `locale`. The page graph and `site.jsonld` carry the same tag in `inLanguage` on generated `WebPage` and `BlogPosting` nodes. Component schemas keep their authored values. Markdown and both LLM files keep the text you wrote.
+
+Each public post carries its language in RSS `<item xml:lang="da-DK">` and JSON Feed `items[].language`. If all public posts share one language, RSS `<channel>` and JSON Feed also report it in `language`. Mixed feeds omit the feed-wide field. With no public posts, STTC writes neither feed.
+
+### Feed content and visibility
 
 JSON Feed keeps source Markdown with normalized image paths. Posts without components keep that source even if the template or shell hides the body. Escaped markup and code examples count as ordinary Markdown.
 

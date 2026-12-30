@@ -67,12 +67,13 @@ import {
 import {
   compileContentFrom,
   contentDateModified,
+  isPublicPost,
   isoDate,
   loadContentCollections,
   withSourceLines,
   type ContentRoute,
 } from './content'
-import { writeFeeds } from './feeds'
+import { writeFeeds, type FeedPost } from './feeds'
 import { feedMarkdown, shellExcludesMarkdown } from './markdown-output'
 import { diagnostic, printJsonResult, BuildError, UnsafeBuildPath, type BuildErrorFrame } from './errors'
 import { copyAssetsTo, copyTree } from './assets'
@@ -97,7 +98,7 @@ import {
 } from './build-context'
 import { IO_CONCURRENCY, mapConcurrent } from './concurrency'
 import { escapeHtml } from './html'
-import { loadRedirects } from './redirects'
+import { parseRedirects, readRedirectConfig, redirectSourceSlugs } from './redirects'
 import { loadSiteConfig, localization } from './site-config'
 import { documentTokens, htmlTokens, markLines, scriptSource, setAttr, type HtmlToken } from './tags'
 
@@ -285,6 +286,7 @@ function enrichRouteHead(
         description: record.description,
         canonical: absoluteUrl(site.url, publicPathFromSlug(record.slug)),
         slug: record.slug,
+        locale: record.locale,
         titlesBySlug,
         dateModified,
       },
@@ -663,7 +665,7 @@ export async function buildWithDependencies(options: BuildOptions = {}) {
   return { ...result, dependencies: capture.current.result(capture.siteUrl) }
 }
 
-type FeedSource = { site: SiteConfig; posts: ContentRoute[] }
+type FeedSource = { site: SiteConfig; posts: FeedPost[] }
 export type Publication = FeedSource & { dist: string; routes: string[] }
 export type LaunchReport = { checks?: CheckReport; published: boolean; lockCleanupFailed: boolean }
 
@@ -1028,6 +1030,8 @@ async function buildInto(
   })
   scriptBlocks.push(...routeScripts.flat())
 
+  const redirectConfig = languages && site.redirects ? await readRedirectConfig(context.rootDir) : undefined
+  const redirectSlugs = redirectConfig === undefined ? undefined : redirectSourceSlugs(redirectConfig)
   const feedBodies = new Map<string, PostBody>()
   const afterLoad = context.beforeLoad?.()
   const contentRoutes = await compileContentFrom({
@@ -1035,6 +1039,8 @@ async function buildInto(
     rootDir: context.rootDir,
     srcDir: context.srcDir,
     siteUrl: site.url,
+    localized: !!languages,
+    redirectSlugs,
     markLinks: true,
     dependencies,
   }).finally(afterLoad)
@@ -1060,11 +1066,14 @@ async function buildInto(
   tick('routes', t)
 
   t = performance.now()
-  const routeRecordsBeforeIndexes = routeGraph.records()
-  const publicContentSlugs = new Set(routeRecordsBeforeIndexes.filter(isPublicRoute).map((record) => record.slug))
+  const composed = new Map<string, RouteRecord>()
+  for (const record of routeGraph.records()) composed.set(record.slug, record)
 
   // Auto-generate the posts index + /tags/{tag}/ + /tags/ index from public posts only.
-  const posts = contentRoutes.filter((c) => c.collection === 'posts' && !c.draft && publicContentSlugs.has(c.slug))
+  const posts = contentRoutes.filter((route) => {
+    const record = composed.get(route.slug)
+    return record && isPublicPost(route, { localized: !!languages, unlisted: record.unlisted })
+  })
   const postsRoute = (await loadContentCollections(context.rootDir)).find((c) => c.name === 'posts')!.route
   if (posts.length) for (const name of ['feed.xml', 'feed.json']) routeGraph.reserve(name)
   await autoGenerateIndexes(routeGraph, posts, { srcDir: context.srcDir, route: postsRoute })
@@ -1156,7 +1165,7 @@ async function buildInto(
       slug,
       unlisted: unlisted || contentByslug.get(slug)?.draft,
     }))
-    const rules = await loadRedirects(context.rootDir, routes)
+    const rules = parseRedirects(redirectConfig ?? (await readRedirectConfig(context.rootDir)), routes)
     await writeFile(join(context.distDir, 'redirects.json'), JSON.stringify(rules))
   }
   const excluded = new Set<string>()
@@ -1175,8 +1184,9 @@ async function buildInto(
   await writeRobots(context.distDir, site.url, site.robots?.groups, outputs?.write)
   const feedPosts = posts.map((post) => {
     const body = feedBodies.get(post.slug)
-    if (!body) return post
-    return { ...post, markdown: excluded.has(post.slug) ? '' : feedMarkdown(body, post.markdown) }
+    const locale = composed.get(post.slug)?.locale
+    if (!body) return locale ? { ...post, locale } : post
+    return { ...post, locale, markdown: excluded.has(post.slug) ? '' : feedMarkdown(body, post.markdown) }
   })
   await writeFeeds(context.distDir, site, feedPosts)
   if (discovery) discovery.source = { site, posts: feedPosts }

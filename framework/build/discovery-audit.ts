@@ -421,7 +421,8 @@ export function auditDiscovery(dist: string, slugs: string[], site: BuildSiteCon
     const extras = objects(data?.extraJsonLd)
     const article = extras.find((node) => node['@type'] === 'BlogPosting')
     const dateModified = typeof article?.dateModified === 'string' ? article.dateModified : undefined
-    const facts = { slug, title, description, canonical, titlesBySlug }
+    const locale = site[localization]?.forPath(route).locale
+    const facts = { slug, title, description, canonical, titlesBySlug, locale }
     const expected = object(JSON.stringify(buildSchemaGraph(site, { ...facts, dateModified }, extras)))
     const schemaHint = 'Regenerate the WebPage and its connected nodes from SEO and declared schemas.'
     const pageGraphs = graphs.filter((graph) =>
@@ -454,7 +455,7 @@ export function auditDiscovery(dist: string, slugs: string[], site: BuildSiteCon
     }
     const base = Array.isArray(entry?.schemas) && entry.schemas[0] === 'CollectionPage' ? 'CollectionPage' : 'WebPage'
     const types = [...new Set([base, ...schemas, ...extras.map((node) => node['@type'])])]
-    const identity = {
+    const identity: JsonObject = {
       slug,
       title,
       description,
@@ -465,6 +466,7 @@ export function auditDiscovery(dist: string, slugs: string[], site: BuildSiteCon
       schemas: types,
       representations: { html: route, markdown: publicMarkdownPathFromSlug(slug), metadata: '/' + metadata },
     }
+    if (locale) identity.locale = locale
     const routeFacts = entry?.lastModified === undefined ? identity : { ...identity, lastModified: entry.lastModified }
     const json = {
       ...routeFacts,

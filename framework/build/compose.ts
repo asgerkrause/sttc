@@ -522,6 +522,30 @@ function mapTokens(
 
 type BuildSiteConfig = Awaited<ReturnType<typeof readSiteConfig>>
 
+/** Attribute values are HTML attribute text: entities decode here and every placeholder escapes on render. */
+function decodeAttrs(attrs: Record<string, string>) {
+  return Object.fromEntries(Object.entries(attrs).map(([key, value]) => [key, decodeEntities(value)]))
+}
+
+function readRouteSeo(source: string) {
+  const head = dropLines(source)
+  const live = blankComments(head)
+  const seoMatch = live.match(SEO_RE)
+  const seoAttrs = seoMatch ? decodeAttrs(parseAttrs(seoMatch[1] ?? '')) : {}
+  return { head, live, seoMatch, seoAttrs }
+}
+
+function seoFlag(value: string | undefined) {
+  if (value === undefined || value === 'false') return false
+  if (value === '1' || value === 'true') return true
+}
+
+/** Tag links need visibility before composition. Leave malformed directives to the route diagnostics. */
+export function isUnlisted(raw: string) {
+  const match = raw.trimStart().match(HEAD_WRAPPER_RE)
+  return !!match && seoFlag(readRouteSeo(match[1]).seoAttrs.unlisted) === true
+}
+
 export type Composer = ReturnType<typeof createComposer>
 
 export function createComposer(
@@ -703,11 +727,6 @@ export function createComposer(
       cursor = m.childrenIndex + m.children.length
     }
     return out + html.slice(cursor)
-  }
-
-  /** Attribute values are HTML attribute text: entities decode here and every placeholder escapes on render. */
-  function decodeAttrs(attrs: Record<string, string>) {
-    return Object.fromEntries(Object.entries(attrs).map(([key, value]) => [key, decodeEntities(value)]))
   }
 
   function titleCase(slug: string) {
@@ -1159,9 +1178,7 @@ export function createComposer(
     const ranges = post?.input?.slice(removed.length, Infinity, padding.length)
     ranges?.trim(0, body.length)
     if (!match) return { seoAttrs: {}, extraHead: '', body, ranges }
-    const head = dropLines(match[1])
-    const live = blankComments(head)
-    const seoMatch = live.match(SEO_RE)
+    const { head, live, seoMatch, seoAttrs } = readRouteSeo(match[1])
     if (!seoMatch && /<SEO\b/i.test(live)) {
       throw new BuildError('<SEO> must be self-closing', { file: fileHint, hint: 'Use <SEO ... /> inside <head>.' })
     }
@@ -1179,7 +1196,6 @@ export function createComposer(
         { file: fileHint, hint: 'The route <head> takes one <SEO ... /> and plain HTML. Move components to the body.' },
       )
     }
-    const seoAttrs = seoMatch ? decodeAttrs(parseAttrs(seoMatch[1] ?? '')) : {}
     const seoAt = seoMatch?.index ?? 0
     const extraHead = (head.slice(0, seoAt) + head.slice(seoAt + (seoMatch?.[0].length ?? 0))).trim()
     return { seoAttrs, extraHead: withoutGenerator(extraHead), body, ranges }
@@ -1196,9 +1212,8 @@ export function createComposer(
   }
 
   function seoBooleanAttr(attrs: Record<string, string>, name: string, fileHint: string) {
-    const value = attrs[name]
-    if (value === undefined || value === 'false') return false
-    if (value === '1' || value === 'true') return true
+    const value = seoFlag(attrs[name])
+    if (value !== undefined) return value
     throw new BuildError(`<SEO /> attribute "${name}" must be bare, "true", or "false"`, {
       file: fileHint,
       hint: `Use ${name}, ${name}="true", or remove the attribute.`,
