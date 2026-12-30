@@ -12,7 +12,7 @@ import type { Publication } from './index'
 import { BuildError } from './errors'
 import { decodeEntities, extractHtmlMetadata } from './html'
 import { isJsonObject, type Json, type JsonObject } from './json'
-import { headAlternates, matchesAlternates, readSitemap, metadataTokens } from './localization'
+import { matchesAlternates, metadataTokens, noindex, readSitemap, translationHead } from './localization'
 import { htmlToMarkdown } from './markdown-output'
 import { absoluteUrl, buildSchemaGraph, type SiteConfig } from './seo'
 import { localization, type BuildSiteConfig } from './site-config'
@@ -71,7 +71,8 @@ function pageFacts(html: string, localized: boolean) {
   const starts: number[] = []
   let slot: number | undefined
   let head = ''
-  let unlisted = false
+  const translations = translationHead(html, localized)
+  let unlisted = translations.unlisted
   const tokens = htmlTokens(html)
   for (const token of localized ? metadataTokens(tokens) : documentTokens(tokens)) {
     const name = token.name.toLowerCase()
@@ -102,8 +103,7 @@ function pageFacts(html: string, localized: boolean) {
     const key = attr('name').toLowerCase()
     const property = attr('property')
     const value = attr('content').trim()
-    // A parameter such as max-image-preview: none is not a standalone directive.
-    if (key === 'robots' && /(?:^|[\s,])(?:noindex|none)(?:[\s,]|$)/i.test(value.replace(/:\s+/g, ':'))) unlisted = true
+    if (!localized && key === 'robots' && noindex(value)) unlisted = true
     if (key === 'description' || key.startsWith('twitter:')) fields.set(key, [...(fields.get(key) ?? []), value])
     if (property.startsWith('og:') || property.startsWith('article:'))
       fields.set(property, [...(fields.get(property) ?? []), value])
@@ -142,7 +142,18 @@ function pageFacts(html: string, localized: boolean) {
   const titleCount = [...htmlTokens(activeHead)].filter(
     (token) => token.kind === 'open' && token.name.toLowerCase() === 'title',
   ).length
-  return { title, description, fields, graphs, unlisted, titleCount, routeHead, mains, slot }
+  return {
+    title,
+    description,
+    fields,
+    graphs,
+    alternates: translations.alternates,
+    unlisted,
+    titleCount,
+    routeHead,
+    mains,
+    slot,
+  }
 }
 
 // applyRouteHead replaces an existing SEO block in place. Only the unmarked suffix shared by
@@ -357,7 +368,7 @@ export function auditDiscovery(dist: string, slugs: string[], site: BuildSiteCon
   const listing = index.slice(prefix.length)
   const featured = new Set(site.discovery?.featured)
   const errorPage = load('404.html')
-  if (errorPage && !matchesAlternates([], headAlternates(errorPage, !languages)))
+  if (errorPage && !matchesAlternates([], translationHead(errorPage, !!languages).alternates))
     report('/404/', '404.html', 'Unexpected hreflang links', 'Remove translation links from the host error page.')
   const documents = slugs.map((slug) => {
     const route = publicPathFromSlug(slug)
@@ -370,12 +381,11 @@ export function auditDiscovery(dist: string, slugs: string[], site: BuildSiteCon
     facts.description = original(facts.description, record?.description)
     const canonical = absoluteUrl(site.url, route)
     const listed = slug !== '404' && !facts.unlisted
-    if (languages || translations || html?.includes('data-snz-hreflang')) {
+    if (languages || translations || facts.alternates !== undefined) {
       const expected = listed && languages ? languages.forPath(route).alternates : []
       const hint =
         'Rebuild from the translation groups in src/site.json. Include each member once, including this page.'
-      if (!matchesAlternates(expected, headAlternates(html ?? '', !languages)))
-        report(route, file, 'Inconsistent hreflang links', hint)
+      if (!matchesAlternates(expected, facts.alternates)) report(route, file, 'Inconsistent hreflang links', hint)
       if (!matchesAlternates(expected, translations?.get(canonical)))
         report(route, 'sitemap.xml', 'Inconsistent hreflang links', hint)
       // For a verified directory index, findDistFile first tries its .html sibling.

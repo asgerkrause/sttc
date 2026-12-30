@@ -33,7 +33,7 @@ import { createBuildContext, type BuildContext, type BuildLogger } from './build
 import { findDistFile, requestPath } from './dist-file'
 import { loadRedirects, publishedTable, readPublishedRedirects } from './redirects'
 import { loadSiteConfig, localization, type BuildSiteConfig } from './site-config'
-import { headAlternates, matchesAlternates, readSitemap, metadataTokens } from './localization'
+import { matchesAlternates, metadataTokens, readSitemap, translationHead } from './localization'
 import { IO_CONCURRENCY, mapConcurrent } from './concurrency'
 import { extractInlineScripts } from './extract-js'
 import { decodeEntities } from './html'
@@ -441,7 +441,10 @@ async function checkBuiltFiles(
     const html = await readFile(file, 'utf8').catch(() => null)
     if (!html) return []
     const errors = placeholderErrors(file, blankComments(html))
-    if (file === join(distDir, '404.html') && !matchesAlternates([], headAlternates(html, !site?.[localization])))
+    if (
+      file === join(distDir, '404.html') &&
+      !matchesAlternates([], translationHead(html, !!site?.[localization]).alternates)
+    )
       errors.push(`${file}: route /404/ hreflang links are not allowed on the error page`)
     return errors
   })
@@ -1465,7 +1468,8 @@ function discoveryRoute(value: unknown, file: string, fail: (m: string) => void)
 function readDiscoveryHead(page: Page, localized = false, active?: Set<HtmlToken>) {
   const { head } = page
   const links = new Map<string, string[]>()
-  let unlisted = false
+  const translations = translationHead(page.html, localized)
+  let unlisted = translations.unlisted
   let modified: string | undefined
   let description = ''
   for (const meta of openTags(head, 'meta')) {
@@ -1475,9 +1479,7 @@ function readDiscoveryHead(page: Page, localized = false, active?: Set<HtmlToken
     const name = attrOf(meta, 'name')
     const content = () => attrOf(meta, 'content') ?? ''
     if (name === 'description' && !description) description = content()
-    if (localized && name?.toLowerCase() === 'robots') {
-      if (/(?:^|[\s,])(?:noindex|none)(?:[\s,]|$)/i.test(content().replace(/:\s+/g, ':'))) unlisted = true
-    } else if (name === 'robots' && /(?:^|[\s,])noindex(?:[\s,]|$)/.test(content())) unlisted = true
+    if (!localized && name === 'robots' && /(?:^|[\s,])noindex(?:[\s,]|$)/.test(content())) unlisted = true
     if (attrOf(meta, 'property') === 'article:modified_time') modified = content()
   }
   for (const link of openTags(head, 'link')) {
@@ -1489,8 +1491,7 @@ function readDiscoveryHead(page: Page, localized = false, active?: Set<HtmlToken
   const [title] = openTags(head, 'title')
   return {
     links,
-    alternates:
-      localized || page.html.includes('data-snz-hreflang') ? headAlternates(page.html, !localized) : undefined,
+    alternates: translations.alternates,
     unlisted,
     markedSlug: (root && attrOf(root, 'data-snz-route')) ?? '',
     modified,

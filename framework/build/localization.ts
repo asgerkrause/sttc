@@ -179,41 +179,56 @@ function* normalizedTags(html: string) {
 }
 
 const HEAD_TAG = /^(?:html|head|base|basefont|bgsound|link|meta|title|script|style|template|noframes)$/
-const NOSCRIPT_TAG = /^(?:basefont|bgsound|link|meta|style|noframes)$/
 
-// A translation has to be in the head in both scripting modes. Text and body elements
-// implicitly close it, even if the literal </head> comes after the generated links.
-export function headAlternates(html: string, generatedOnly = false) {
+export function noindex(content: string) {
+  // A parameter such as max-image-preview: none is not a standalone directive.
+  return /(?:^|[\s,])(?:noindex|none)(?:[\s,]|$)/i.test(content.replace(/:\s+/g, ':'))
+}
+
+// Browsers attach link and meta tags to the head even after </head>, until the
+// body starts. Text can start the body even before the shell's opening <head>.
+export function translationHead(html: string, localized: boolean) {
+  if (!localized && !html.includes('data-snz-hreflang')) return { alternates: undefined, unlisted: false }
   const links: Alternate[] = []
   const tokens = normalizedTags(html)
-  let cursor = 0
-  let closed = false
+  let cursor = html.startsWith('\uFEFF') ? 1 : 0
+  let afterHead = false
   let noscript = false
+  let conditional = false
+  let unlisted = false
   for (const token of tokens) {
     const { name } = token
-    if (name === 'body' || (name === 'head' && token.kind === 'close')) break
-    if (cursor && /[^\t\n\f\r ]/.test(decodeEntities(html.slice(cursor, token.index)))) closed = true
-    if (name === 'head' || cursor) cursor = token.end
+    const gap = html.slice(cursor, token.index).replace(/<!doctype\b[^>]*>/gi, '')
+    if (/[^\t\n\f\r ]/.test(decodeEntities(gap))) break
+    cursor = token.end
     if (token.kind === 'comment') continue
-    if (name === 'noscript') {
-      noscript = token.kind === 'open'
+    if (token.kind === 'close') {
+      if (name === 'html' || name === 'body' || name === 'br') break
+      if (name === 'head') afterHead = true
+      if (name === 'noscript') noscript = false
       continue
     }
-    if (token.kind === 'close') continue
-    if (!(noscript ? NOSCRIPT_TAG : HEAD_TAG).test(name)) closed = true
+    if (name === 'noscript') {
+      if (afterHead) break
+      noscript = true
+      continue
+    }
+    if (!HEAD_TAG.test(name)) break
     if (name === 'title' || name === 'template' || name === 'noframes') {
       const end = closingToken(tokens, name)
       if (!end) break
       cursor = end.end
       continue
     }
-    if (name !== 'link' || (generatedOnly && readAttr(token.attrs, 'data-snz-hreflang') === undefined)) continue
+    if (localized && name === 'meta' && decodeEntities(readAttr(token.attrs, 'name') ?? '').toLowerCase() === 'robots')
+      unlisted ||= noindex(decodeEntities(readAttr(token.attrs, 'content') ?? ''))
+    if (name !== 'link' || (!localized && readAttr(token.attrs, 'data-snz-hreflang') === undefined)) continue
     const link = alternate(token)
     if (!link) continue
-    if (!cursor || closed || noscript) return null
+    if (noscript) conditional = true
     links.push(link)
   }
-  return links
+  return { alternates: conditional ? null : links, unlisted }
 }
 
 function elements(node: Bun.XML.Node) {
@@ -222,15 +237,17 @@ function elements(node: Bun.XML.Node) {
 
 // Bun preserves qualified names. Resolve the closest declaration, including a default namespace.
 function sitemapName(node: Bun.XML.Node, ...parents: Bun.XML.Node[]) {
-  // Bun preserves namespace declarations without enforcing the two reserved bindings.
+  const colon = node.name.indexOf(':')
+  const name = node.name.slice(colon + 1)
+  // Bun checks repeated literal attributes but does not expand qualified names.
+  // Accept only STTC's link fields, xml:lang and namespace declarations.
   for (const [key, uri] of Object.entries(node.attributes)) {
-    if (key !== 'xmlns' && !key.startsWith('xmlns:')) continue
+    if (key === 'xml:lang' || (name === 'link' && ['rel', 'hreflang', 'href'].includes(key))) continue
+    if (key !== 'xmlns' && (!/^xmlns:(?![.\d-])[^:]+$/.test(key) || !uri.trim())) return
     if (key === 'xmlns:xmlns' || uri === 'http://www.w3.org/2000/xmlns/') return
     if ((key === 'xmlns:xml') !== (uri === 'http://www.w3.org/XML/1998/namespace')) return
   }
-  const colon = node.name.indexOf(':')
   const key = colon < 0 ? 'xmlns' : 'xmlns:' + node.name.slice(0, colon)
-  const name = node.name.slice(colon + 1)
   const namespace = [node, ...parents].find((item) => Object.hasOwn(item.attributes, key))?.attributes[key]
   if (namespace === 'http://www.w3.org/1999/xhtml' && name === 'link') return 'alternate'
   if (namespace === 'http://www.sitemaps.org/schemas/sitemap/0.9' && ['urlset', 'url', 'loc', 'lastmod'].includes(name))

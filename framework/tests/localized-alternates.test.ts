@@ -157,9 +157,11 @@ test('skip-build compares active HTML and sitemap links to source even when all 
     }
     await write({ 'dist/sitemap.xml': xml })
     const copy = await dist('404.html')
-    await write({ 'dist/404.html': copy.replace('</head>', equivalent + '</head>') })
-    await check(dir, '/404/ hreflang')
-    expect(auditPublication(publication).map(({ file }) => file)).toContain('dist/404.html')
+    for (const replacement of [equivalent + '</head>', '</head>' + equivalent]) {
+      await write({ 'dist/404.html': copy.replace('</head>', replacement) })
+      await check(dir, '/404/ hreflang')
+      expect(auditPublication(publication).map(({ file }) => file)).toContain('dist/404.html')
+    }
     await write({ 'dist/404.html': copy })
     for (const path of ['private/', '404/', 'insights/kaffe/']) {
       const file = path + 'index.html'
@@ -189,6 +191,11 @@ const english = '<xhtml:link rel="alternate" hreflang="en" href="https://cafe.te
 const alias = english.replace('xhtml:link', 'h:link xmlns:h="http://www.w3.org/1999/xhtml"')
 for (const [name, replacement] of Object.entries({
   equivalent: alias,
+  xmlLang: alias.replace(' rel=', ' xml:lang="en" rel='),
+  defaultNamespace: english.replace('xhtml:link', 'link xmlns="http://www.w3.org/1999/xhtml"'),
+  unboundAttribute: english.replace(' rel=', ' bad:href="https://foreign.test/" rel='),
+  emptyNamespace: english.replace(' rel=', ' xmlns:z="" rel='),
+  duplicateExpanded: english.replace(' rel=', ' xmlns:x="urn:t" xmlns:y="urn:t" x:lang="fr" y:lang="es" rel='),
   reserved: english.replace('xhtml:link', 'xml:link xmlns:xml="http://www.w3.org/1999/xhtml"'),
   rebound: alias.replace('xmlns:h', 'xmlns:xml="http://www.w3.org/1999/xhtml" xmlns:h'),
   duplicate: english + alias,
@@ -205,7 +212,7 @@ for (const [name, replacement] of Object.entries({
       expect(xml).toContain(english)
       await write({ 'dist/sitemap.xml': xml.replace(english, replacement) })
       const findings = auditPublication(publication)
-      const valid = name === 'equivalent'
+      const valid = ['equivalent', 'xmlLang', 'defaultNamespace'].includes(name)
       await check(dir, valid ? undefined : 'sitemap.xml hreflang')
       if (valid) expect(findings).toEqual([])
       else expect(findings.map(({ file }) => file)).toContain('dist/sitemap.xml')
@@ -267,29 +274,42 @@ test('skip-build rejects a second authored owner of a translation', async () => 
 
 const foreign = '<link rel="alternate" hreflang="da-DK" href="https://foreign.test/da/">'
 const robots = '<meta name="robots" content="noindex">'
-for (const [name, markup] of Object.entries({
-  noscript: '<noscript>' + foreign + '</noscript>',
-  noindex: '<template><body></body></template><noscript>' + robots + '</noscript>',
-  div: '<div></div>',
-  image: '<img src="/tracking.gif">',
-  text: 'Not metadata',
-  template: '<template><div><noscript>' + robots + foreign + '</noscript></div></TEMPLATE>',
-})) {
+for (const [name, anchor, markup, problem] of [
+  ['noscript', '<head>', '<head><noscript>' + foreign + '</noscript>', '/da/ hreflang'],
+  [
+    'noindex',
+    '<head>',
+    '<head><template><body></body></template><noscript>' + robots + '</noscript>',
+    'Cannot localize /da/',
+  ],
+  ['div', '<head>', '<head><div></div>', '/da/ hreflang'],
+  ['image', '<head>', '<head><img src="/tracking.gif">', '/da/ hreflang'],
+  ['text', '<head>', '<head>Not metadata', '/da/ hreflang'],
+  ['template', '<head>', '<head><template><div><noscript>' + robots + foreign + '</noscript></div></TEMPLATE>'],
+  ['before head', '<head>', foreign + '<head>', '/da/ hreflang'],
+  ['early text', '<head>', 'Hello<head>', '/da/ hreflang'],
+  ['early end', '<head>', '<head></html>', '/da/ hreflang'],
+  ['after head', '</head>', '</head>' + foreign, '/da/ hreflang'],
+  ['after head robots', '</head>', '</head>' + robots, 'Cannot localize /da/'],
+  ['after head template', '</head>', '</head><template>' + robots + foreign + '</template>'],
+  ['template in noscript', '<head>', '<head><noscript><template>' + robots + foreign + '</template></noscript>'],
+  ['after body text', '</head>', '</head>Body text' + robots + foreign],
+  ['in body', '<body>', '<body>' + robots + foreign],
+]) {
   test('translation links stay in the document head with and without scripts: ' + name, async () => {
     await withSite(files, async ({ dir, dist, write, build }) => {
       const publication = await buildForDiscovery({ rootDir: dir, logger }, (output) => output)
-      const inject = (html: string) => html.replace('<head>', '<head>' + markup)
+      const inject = (html: string) => html.replace(anchor, markup)
       const html = await dist('da/index.html')
       expect(inject(html)).not.toBe(html)
       await write({ 'dist/da/index.html': inject(html) })
-      const valid = name === 'template'
-      await check(dir, valid ? undefined : name === 'noindex' ? 'Cannot localize /da/' : '/da/ hreflang')
+      await check(dir, problem)
       const findings = auditPublication(publication)
-      if (valid) expect(findings).toEqual([])
-      else expect(findings.map(({ route }) => route)).toContain('/da/')
+      if (problem) expect(findings.map(({ route }) => route)).toContain('/da/')
+      else expect(findings).toEqual([])
       await write({ 'src/shell.html': inject(files['src/shell.html']) })
-      if (valid) await build()
-      else await expect(build()).rejects.toThrow()
+      if (problem) await expect(build()).rejects.toThrow()
+      else await build()
     })
   })
 }
