@@ -369,8 +369,12 @@ function backticks(code: string, minimum: number) {
 function pre(element: Element) {
   const body = codeText(preText(element).replace(/^\n+|\n+$/g, ''), element.copy)
   if (element.copy && body) element.copy.visible = true
+  return '\n' + keep(fenced(body)) + '\n'
+}
+
+function fenced(body: string) {
   const fence = backticks(body, 3)
-  return `\n${fence}${keep(`\n${body}\n`)}${fence}\n`
+  return `${fence}\n${body}\n${fence}`
 }
 
 function table(element: Element, rank: number) {
@@ -387,7 +391,7 @@ function table(element: Element, rank: number) {
     .map((row) => {
       let previous: PostCopy | undefined
       return find(row, ['th', 'td']).map((cell) => {
-        const value = tableCell(renderAll(cell, rank))
+        const value = renderAll(cell, rank)
         const { copy } = cell
         if (copy && copy !== element.copy) {
           const group = copies.get(copy) ?? []
@@ -402,20 +406,32 @@ function table(element: Element, rank: number) {
     .filter((row) => row.length)
   for (const [copy, group] of copies) {
     // A lone cell needs no table supplied by the template.
-    copy.output += group.length === 1 && group[0].length === 1 ? `\n${group[0][0]}\n` : tableRows(group)
+    copy.output += tableRows(group, true)
   }
   return captions + tableRows(rows)
 }
 
-function tableRows(rows: string[][]) {
+function tableRows(rows: string[][], partial = false) {
   if (!rows.length) return ''
+  const single = rows.length === 1 && rows[0].length === 1
+  if (single && rows[0][0].includes(BLOCK_FENCE)) return rows[0][0]
+  if (single && partial) return '\n' + tableCell(rows[0][0]) + '\n'
+  // Extract blocks before escaping the cell's pipes. Number the examples in reading order.
+  const examples: string[] = []
+  const extract = (block: string) => {
+    if (!block.includes(BLOCK_FENCE)) return block
+    const label = 'Code ' + (examples.length + 1)
+    examples.push('\n' + label + '\n' + block + '\n')
+    return label
+  }
+  const cell = (value: string) => tableCell(value.split('\n').map(extract).join('\n'))
   const width = Math.max(...rows.map((row) => row.length))
-  const normalized = rows.map((row) => [...row, ...Array(width - row.length).fill('')])
+  const normalized = rows.map((row) => [...row.map(cell), ...Array(width - row.length).fill('')])
   const header = normalized[0]
   return `\n| ${header.join(' | ')} |\n| ${header.map(() => '---').join(' | ')} |\n${normalized
     .slice(1)
     .map((row) => `| ${row.join(' | ')} |`)
-    .join('\n')}\n`
+    .join('\n')}\n${examples.join('')}`
 }
 
 /** Escape encoded pipes too, then protect literal ampersands from the document's final decode. */
@@ -493,11 +509,20 @@ function render(element: Element, limit: number, inList: boolean): string {
     if (name === 'code') {
       const code = codeText(inner, element.copy)
       if (element.copy && code) element.copy.visible = true
-      if (element.copy && code.includes('\n')) return CODE_SPAN + keep(code) + CODE_SPAN
+      if (code.includes('\n')) {
+        // Inline containers cannot reliably hold a multiline span. Emit the
+        // block before a heading, link, list or table can flatten its lines.
+        if (limit < FLOW) return '\n\n' + keep(fenced(code)) + '\n'
+        if (element.copy) return CODE_SPAN + keep(code) + CODE_SPAN
+      }
       return keep(codeSpan(code))
     }
     // A block fence cannot open or close inside inline delimiters. Keep its link separately.
-    if (element.copy && inner.includes(BLOCK_FENCE)) {
+    if (inner.includes(BLOCK_FENCE)) {
+      if ((name === 'summary' || name.startsWith('h')) && !inner.trimStart().startsWith('```')) {
+        const depth = name === 'summary' ? 3 : Number(name[1])
+        return `\n${'#'.repeat(depth)} ${inner}\n`
+      }
       const url = name === 'a' && readAttr(attrs, 'href')
       return url ? `${inner.trimEnd()}\n[${url}](${url})\n` : inner
     }
@@ -576,19 +601,28 @@ function literalExamples(content: string) {
   let text = parts.map((part, i) => (i % 2 ? codeSpan(part) : part)).join('')
   let scan = scanBlocks(text)
   if (parts.length > 1) {
-    // Inline spans cannot cross paragraph boundaries. Only fold affected spans.
+    // A blank line or block can interrupt the span. Separate its fence from adjacent prose.
     let line = 0
-    const folded = parts
-      .map((part, i) => {
-        const start = line
-        line += part.split('\n').length - 1
-        if (!(i % 2)) return part
-        for (let n = start + 1; n <= line; n++) if (!scan.continued.has(n)) return codeSpan(part.replaceAll('\n', ' '))
-        return codeSpan(part)
-      })
-      .join('')
-    if (text !== folded) {
-      text = folded
+    let blocks = ''
+    for (const [i, part] of parts.entries()) {
+      const start = line
+      line += part.split('\n').length - 1
+      if (!(i % 2)) {
+        blocks += part
+        continue
+      }
+      let end = start
+      while (end < line && scan.continued.has(end + 1)) end++
+      if (end === line) blocks += codeSpan(part)
+      else {
+        blocks = blocks.replace(/[ \t]+$/, '')
+        if (blocks && !blocks.endsWith('\n')) blocks += '\n'
+        blocks += fenced(part)
+        if (i < parts.length - 2 || parts[i + 1]) blocks += '\n'
+      }
+    }
+    if (text !== blocks) {
+      text = blocks
       scan = scanBlocks(text)
     }
   }

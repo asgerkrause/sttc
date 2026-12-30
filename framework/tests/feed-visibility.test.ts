@@ -1208,6 +1208,67 @@ test.each([
   )
 })
 
+test.each([
+  ['const low = 12<br><br>const high = 34', 'const low = 12\n\nconst high = 34'],
+  ['const low = 12&#13;&#13;const high = 34', 'const low = 12\n\nconst high = 34'],
+  ['const low = 12<br>// upper bound<br><br>const high = 34', 'const low = 12\n// upper bound\n\nconst high = 34'],
+  ['echo one<br># second line<br>echo two', 'echo one\n# second line\necho two'],
+])('published code retains paragraph breaks in %s', async (input, expected) => {
+  const story = 'content/posts/story.md'
+  await withSite(
+    {
+      ...files,
+      'src/templates/post.html': article,
+      'src/components/Snippet.html': '<code><span>{{slot}}</span></code>',
+      [story]: post('<Snippet>' + input + '</Snippet>\n\n<Note>OMIT</Note>'),
+    },
+    async (site) => {
+      await site.build()
+      const feed = JSON.parse(await site.dist('feed.json')).items[0].content_text
+      expect(feed).toBe('```\n' + expected + '\n```')
+      expect(render(feed)).toBe('<pre><code>' + expected + '</code></pre>')
+      await site.write({ [story]: post(feed) })
+      await site.build()
+      expect(await site.dist('insights/story/index.html')).toContain('<article>' + render(feed) + '</article>')
+    },
+  )
+})
+
+test.each([
+  ['<h3>Run {{slot}}</h3>', '<h3 id="run">Run</h3>'],
+  ['<a href="/">Run {{slot}}</a>', '<a href="/">/</a>'],
+  ['<ol start="10"><li>Run {{slot}}</li><li>Next</li></ol>', '<li>Next</li>'],
+  [
+    '<table><tr><th>Plan</th><th>Steps</th></tr><tr><td>Run</td><td>{{slot}}</td></tr></table>',
+    '<td>Run</td><td>Code 1</td>',
+  ],
+])('published code survives single-line formatting in %s', async (layout, label) => {
+  const story = 'content/posts/story.md'
+  await withSite(
+    {
+      ...files,
+      'src/templates/post.html': article,
+      'src/components/Snippet.html': layout.replace('{{slot}}', '<code>{{slot}}</code>'),
+    },
+    async (site) => {
+      for (const gap of ['<br>', '&#10;&#10;']) {
+        const input = 'echo one' + gap + 'echo &#96;&#96;&#96; | more'
+        const expected = 'echo one' + (gap === '<br>' ? '\n' : '\n\n') + 'echo ``` | more'
+        await site.write({ [story]: post('<Snippet>' + input + '</Snippet>\n\n<Note>OMIT</Note>') })
+        await site.build()
+        const feed = JSON.parse(await site.dist('feed.json')).items[0].content_text
+        expect(feed).not.toContain('OMIT')
+        expect(feed).toContain('````')
+        expect(await site.dist('insights/story/index.md')).toBe(feed + '\n')
+        const html = render(feed)
+        expect(html).toContain('Run')
+        expect(html).toContain(label)
+        expect(html).toContain('<pre><code>' + expected + '</code></pre>')
+      }
+    },
+  )
+})
+
 test('prose and literal code normalize nonbreaking spaces independently', async () => {
   const body = '<Copy>One&nbsp;two <code>one&#160;two</code><span hidden>OMIT</span></Copy>'
   await withSite(
@@ -1367,9 +1428,9 @@ for (const layout of ['<Frame text="{{body}}" />', '<Image src="pic" alt="{{body
 }
 
 test.each([
-  ['&gt; <code>Preview&#10;&lt;input&gt;</code>', '<code>Preview &lt;input&gt;</code>'],
-  ['# <code>Preview&#10;foo()</code>', '<code>Preview foo()</code>'],
-  ['<code>A&NewLine;&NewLine;B</code>', '<code>A  B</code>'],
+  ['&gt; <code>Preview&#10;&lt;input&gt;</code>', '<code>Preview\n&lt;input&gt;</code>'],
+  ['# <code>Preview&#10;foo()</code>', '<code>Preview\nfoo()</code>'],
+  ['<code>A&NewLine;&NewLine;B</code>', '<code>A\n\nB</code>'],
   ['<code>Preview&#10;&lt;button&gt;</code>', '<code>Preview &lt;button&gt;</code>'],
   ['&lt;button&gt;Save&lt;/button&gt;', '&lt;button&gt;Save&lt;/button&gt;'],
   ['&lt;input type=&quot;text&quot;&gt;', '&lt;input type=&quot;text&quot;&gt;'],
@@ -1409,11 +1470,12 @@ for (const [encoded, literal] of [
 ]) {
   const escapedTag = '\\' + literal
   const block = '```\n' + literal + '\n```'
+  const preview = '```\nPreview\n' + literal + '\n```'
   const linked = '<a href="/"><pre><code>' + encoded + '</code></pre></a>'
   test.each([
-    ['&gt; <code>Preview&#10;' + encoded + '</code>', '> `Preview ' + literal + '`'],
-    ['# <code>Preview&#10;' + encoded + '</code>', '# `Preview ' + literal + '`'],
-    ['&gt; - <code>Preview&#10;' + encoded + '</code>', '> - `Preview ' + literal + '`'],
+    ['&gt; <code>Preview&#10;' + encoded + '</code>', '>\n' + preview],
+    ['# <code>Preview&#10;' + encoded + '</code>', '#\n' + preview],
+    ['&gt; - <code>Preview&#10;' + encoded + '</code>', '> -\n' + preview],
     [linked, block + '\n[/](/)'],
     ['<ul><li>' + linked + '</li></ul>', '- ' + (block + '\n[/](/)').replaceAll('\n', '\n  ')],
     ['<strong><pre><code>' + encoded + '</code></pre></strong>', block],
@@ -1431,7 +1493,8 @@ for (const [encoded, literal] of [
         const feed = JSON.parse(await site.dist('feed.json')).items[0].content_text
         expect(feed).toBe(expected)
         const html = render(feed)
-        expect(html).toContain(encoded + '</code>')
+        expect(html).toContain((input.includes('Preview') ? '<code>Preview\n' : '<code>') + encoded + '</code>')
+        expect(html).not.toMatch(/<(Note|Missing)\b/)
         if (input.includes('href')) expect(html).toContain('<a href="/">/</a>')
         await site.write({ [story]: post(feed) })
         await site.build()
@@ -1445,13 +1508,16 @@ for (const [encoded, literal] of [
     ['&gt;&emsp;' + encoded, '>\u2003' + escapedTag],
     ['&gt;&thinsp;&gt;&emsp;+&ensp;' + encoded, '>\u2009>\u2003+\u2002' + escapedTag],
     ['<ul><li>Outer<ul><li>&gt;&emsp;' + encoded + '</li></ul></li></ul>', '- Outer\n  - >\u2003' + literal],
-    ['<code>Preview\n' + encoded + '\nAfter</code>', '`Preview ' + literal + ' After`'],
-    ['<code>Preview&#10;&#10;' + encoded + '&#10;&#10;After</code>', '`Preview  ' + literal + '  After`'],
-    ['<code>Preview&#10;' + encoded + '&#10;&#96;After</code>', '``Preview ' + literal + ' `After``'],
-    ['<code>Preview&#13;' + encoded + '&#13;&#96;&#96;After</code>', '```Preview ' + literal + ' ``After```'],
-    ['<code>Preview\n-&thinsp;' + encoded + '\nAfter</code>', '`Preview -\u2009' + literal + ' After`'],
-    ['<code>Preview\n&gt;&emsp;' + encoded + '\nAfter</code>', '`Preview >\u2003' + literal + ' After`'],
-    ['<ul><li><code>Preview\n    ' + encoded + '\nAfter</code></li></ul>', '- `Preview     ' + literal + ' After`'],
+    ['<code>Preview\n' + encoded + '\nAfter</code>', '```\nPreview\n' + literal + '\nAfter\n```'],
+    ['<code>Preview&#10;&#10;' + encoded + '&#10;&#10;After</code>', '```\nPreview\n\n' + literal + '\n\nAfter\n```'],
+    ['<code>Preview&#10;' + encoded + '&#10;&#96;After</code>', '```\nPreview\n' + literal + '\n`After\n```'],
+    ['<code>Preview&#13;' + encoded + '&#13;&#96;&#96;After</code>', '```\nPreview\n' + literal + '\n``After\n```'],
+    ['<code>Preview\n-&thinsp;' + encoded + '\nAfter</code>', '```\nPreview\n-\u2009' + literal + '\nAfter\n```'],
+    ['<code>Preview\n&gt;&emsp;' + encoded + '\nAfter</code>', '```\nPreview\n>\u2003' + literal + '\nAfter\n```'],
+    [
+      '<ul><li><code>Preview\n    ' + encoded + '\nAfter</code></li></ul>',
+      '- ```\n  Preview\n      ' + literal + '\n  After\n  ```',
+    ],
     ['<code>Preview\n' + encoded + '</code>', '`Preview\n' + literal + '`'],
     ['<pre><code>Preview\n' + encoded + '\nAfter</code></pre>', '```\nPreview\n' + literal + '\nAfter\n```'],
   ])('generated feed examples survive Markdown and composition for %s', async (input, expected) => {
@@ -1470,6 +1536,7 @@ for (const [encoded, literal] of [
         const html = render(feed)
         expect(html).toContain(encoded)
         if (input.includes('<code>')) expect(html).toContain('<code>Preview')
+        expect(html).not.toMatch(/<(Note|Missing)\b/)
         await site.write({ [story]: post(feed) })
         await site.build()
         expect(await site.dist('insights/story/index.html')).toContain(`<article>${html}</article>`)
