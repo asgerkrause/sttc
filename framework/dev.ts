@@ -275,8 +275,8 @@ async function check(): Promise<void> {
     // Only the early attempt can be discarded. The normal retry must make progress under continuous saves.
     const single = page && page.length === 1 && retryAt === Infinity ? page[0] : undefined
     const published = await runBuild(
-      (page && early) || single ? current : undefined,
-      single,
+      (page && early) || single || (styles && snapshot) ? current : undefined,
+      styles ? 'src/styles.css' : single,
       styles ? current : undefined,
     )
     retryAt = published ? Infinity : 0

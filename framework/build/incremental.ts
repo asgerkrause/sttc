@@ -6,7 +6,7 @@ import { checkPageEdit } from './check'
 import { prepareComponents } from './components'
 import { createComposer, type ComposeInstance } from './compose'
 import { llmsHeading, routeMarkdown, routeSchemaExtras, type RouteRecord } from './discovery'
-import { bundleProjectCss } from './extract-css'
+import { bundleProjectCss, type ProjectCssAsset } from './extract-css'
 import { writeAppJs, type ScriptBlock } from './extract-js'
 import type { ImageMeta } from './images'
 import { htmlToMarkdown } from './markdown-output'
@@ -19,6 +19,7 @@ import { htmlTokens, markLines } from './tags'
 
 // Sent only between the dev server and its own children. No disk cache survives a restart.
 export type Snapshot = {
+  styles?: ProjectCssAsset & { inputs: string }
   shell: string
   scripts: ScriptBlock[]
   images: Record<string, ImageMeta>

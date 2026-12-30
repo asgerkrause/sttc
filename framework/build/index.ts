@@ -82,6 +82,7 @@ import { routeSchemaExtras, writeDiscovery, type RouteRecord } from './discovery
 import type { ComposeInstance, PostBody } from './compose'
 import { writeComponentsReadme } from './docs'
 import { identity, outputStamp, publishText, pageMarkup, stageText, type Snapshot } from './incremental'
+import { stageStyles, styleInputs } from './styles-edit'
 import { buildYear, discoverSourceRoutes } from './source-files'
 import { RouteGraph } from './route-graph'
 import { publicPathFromSlug } from '../runtime/lib/paths.js'
@@ -631,7 +632,14 @@ async function checkedBuild(
       snapshot = state
     }
     let changed: Awaited<ReturnType<typeof stageText>>
-    if (capture && current && edit) {
+    let styled: Awaited<ReturnType<typeof stageStyles>>
+    if (capture && current && edit?.source === 'src/styles.css') {
+      styled = await stageStyles(context, stageContext, edit.snapshot, lock.check).catch(() => undefined)
+      if (styled) snapshot = styled.snapshot
+      else await rm(stageDir, { recursive: true, force: true })
+    } else if (capture && current && edit) {
+      // A page publication changes the inputs covered by the stylesheet proof.
+      delete edit.snapshot.styles
       snapshot = edit.snapshot
       changed = await stageText(context, stageDir, edit.source, snapshot, writeStaticRoutes).catch(() => undefined)
       if (!changed) {
@@ -644,6 +652,10 @@ async function checkedBuild(
     if (changed) {
       result = { timings: {}, routes: [changed.slug], totalMs: 0 }
       report = changed.report
+    } else if (styled) {
+      result = { timings: {}, routes: styled.routes, totalMs: 0 }
+      report = styled.report
+      for (const warning of styled.warnings) logger.warn(warning)
     } else {
       if (!preview) await seedBuildCache(context.distDir, stageDir, context.rootDir)
       const linkSources = new Map<string, BuildErrorFrame | null>()
@@ -668,10 +680,10 @@ async function checkedBuild(
         validatedBuildInputs: true,
         linkSources,
       }).finally(afterLaunch)
-      const publicPath = (message: string) => message.replaceAll(stageDir, () => context.distDir)
-      report.errors = report.errors.map(publicPath)
-      report.warnings = report.warnings.map(publicPath)
     }
+    const publicPath = (message: string) => message.replaceAll(stageDir, () => context.distDir)
+    report.errors = report.errors.map(publicPath)
+    report.warnings = report.warnings.map(publicPath)
     result.timings.lock = lockMs
     await failOnReport(report, logger)
     result.timings.check = Math.round(performance.now() - t)
@@ -701,7 +713,9 @@ async function checkedBuild(
           .join(' · ') + ` · total ${result.totalMs}ms`,
       )
     } else {
-      logger.log(`built ${changed ? '1 route' : result.routes.length + ' routes'} in ${result.totalMs}ms`)
+      logger.log(
+        `built ${styled ? 'styles' : changed ? '1 route' : result.routes.length + ' routes'} in ${result.totalMs}ms`,
+      )
     }
     // Delete only on success. A failed restore must leave the backup intact.
     if (backupDir) await rm(backupDir, { recursive: true, force: true }).catch(() => {})
@@ -732,6 +746,7 @@ async function buildInto(
   inspection?: { current: DependencyCapture; siteUrl: string },
 ): Promise<BuildResult> {
   assertImageApi()
+  const inputs = capture && styleInputs(context)
   const dependencies = inspection?.current
 
   const t0 = performance.now()
@@ -1028,6 +1043,8 @@ async function buildInto(
       if (structure && Object.hasOwn(titles, record.slug)) pages[record.slug] = identity(structure, record)
     }
     capture({
+      styles:
+        inputs && projectCss && !noRuntime && inputs === styleInputs(context) ? { ...projectCss, inputs } : undefined,
       shell: shellWithApp,
       scripts: scriptBlocks,
       images: imageMeta,

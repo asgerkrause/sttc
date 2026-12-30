@@ -1,0 +1,112 @@
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'fs'
+import { join, sep } from 'path'
+import { copyAssetsTo } from './assets'
+import { runChecks } from './check'
+import { prepareComponents } from './components'
+import { writeComponentsReadme } from './docs'
+import { processOgImage, pruneStaleImages, sourceOgImagePath } from './images'
+import type { BuildContext } from './build-context'
+import { bundleProjectCss } from './extract-css'
+import { writeAppJs, writeRouterJs } from './extract-js'
+import { outputStamp, type Snapshot } from './incremental'
+import { sourceAppFile, sourceRouterFile, sourceStylesDir, sourceStylesFile } from './paths'
+import { loadSiteConfig } from './site-config'
+import { buildYear } from './source-files'
+
+// Static sites only. Include hidden data and reject links, CMS inputs and image planning.
+export function styleInputs({ rootDir, srcDir }: BuildContext) {
+  try {
+    if (['.pages.yml', 'content', 'media'].some((name) => lstatSync(join(rootDir, name), { throwIfNoEntry: false })))
+      return
+    const hash = new Bun.CryptoHasher('sha256')
+    let remaining = 8 * 1024 * 1024
+    function visit(path: string, rel: string) {
+      const entry = lstatSync(path)
+      hash.update(JSON.stringify(rel))
+      if (entry.isDirectory()) {
+        for (const name of readdirSync(path).sort()) visit(join(path, name), rel + '/' + name)
+      } else {
+        if (!entry.isFile() || rel.startsWith('/images/')) throw new Error('Unsupported input')
+        if (rel === '/styles.css' || (rel.startsWith('/styles/') && rel.endsWith('.css'))) return
+        remaining -= entry.size
+        if (remaining < 0) throw new Error('Large source tree')
+        hash.update(JSON.stringify([entry.size])).update(readFileSync(path))
+      }
+    }
+    visit(srcDir, '')
+    return hash.digest('hex')
+  } catch {
+    return
+  }
+}
+
+export async function stageStyles(
+  context: BuildContext,
+  staged: BuildContext,
+  snapshot: Snapshot,
+  checkLock: () => void,
+) {
+  const { rootDir, distDir } = context
+  const stage = staged.distDir
+  const prior = snapshot.styles
+  if (!prior || snapshot.year !== buildYear() || styleInputs(context) !== prior.inputs) return
+  const site = await loadSiteConfig(context.siteFile)
+  if (site.runtime === 'none' || outputStamp(distDir)() !== snapshot.output) return
+  const cache = join(rootDir, 'node_modules/.cache/sttc')
+  const warnings: string[] = []
+  await pruneStaleImages(join(stage, 'assets/images'), join(cache, 'images'), [])
+  await processOgImage(sourceOgImagePath(rootDir), join(stage, 'assets'), cache, {
+    warn: (message) => warnings.push(message),
+    log: () => {},
+  })
+  if (!(await copyAssetsTo(rootDir, stage, { scroll: site.scroll ?? 'lenis' }))) return
+  const css = join(stage, 'assets/css')
+  const bundle = await bundleProjectCss(sourceStylesFile(rootDir), sourceStylesDir(rootDir), css)
+  if (!bundle || !Bun.deepEquals(bundle.fontPreloads, prior.fontPreloads)) return
+  const { templates, schemas } = await prepareComponents(context.componentsDir, rootDir)
+  checkLock()
+  await writeComponentsReadme(rootDir, templates, schemas)
+  const js = join(stage, 'assets/js')
+  await writeAppJs(await sourceAppFile(rootDir), js, snapshot.scripts)
+  await writeRouterJs(sourceRouterFile(), js)
+  const names = (dir: string) => readdirSync(dir, { recursive: true, encoding: 'utf8' }).sort()
+  if (!Bun.deepEquals(names(js), names(join(distDir, 'assets/js')))) return
+  // Only the generated head link may change. Leave identical URLs in authored text alone.
+  const old = '<link rel="stylesheet" href="/assets/css/' + prior.filename + '">'
+  const next = old.replace(prior.filename, bundle.filename)
+  function replace(html: string) {
+    if (html.split(old).length !== 2 || html.indexOf(old) > html.indexOf('</head>')) throw new Error('Ambiguous link')
+    return html.replace(old, next)
+  }
+  const shell = replace(snapshot.shell)
+  const routes = []
+  for (const path of names(distDir)) {
+    const source = join(distDir, path)
+    const target = join(stage, path)
+    const entry = lstatSync(source)
+    if (entry.isDirectory()) {
+      mkdirSync(target, { recursive: true })
+      continue
+    }
+    if (!entry.isFile() || entry.nlink !== 1) return
+    if (path === join('assets/css', prior.filename)) continue
+    if (path.startsWith('assets' + sep)) {
+      if (existsSync(target)) {
+        if (!readFileSync(source).equals(readFileSync(target))) return
+        continue
+      }
+      if (!/^assets\/css\/(components\.[a-f0-9]{8}\.css|routes\/.*\.css)$/.test(path)) return
+    } else if (path.endsWith('.html')) {
+      writeFileSync(target, replace(readFileSync(source, 'utf8')))
+      if (path !== '404.html')
+        routes.push(path === 'index.html' ? 'index' : path.slice(0, -'/index.html'.length).split(sep).join('/'))
+      continue
+    }
+    copyFileSync(source, target)
+  }
+  if (outputStamp(distDir)() !== snapshot.output || styleInputs(context) !== prior.inputs) return
+  // Recompose on errors so link diagnostics retain their original source frames.
+  const report = await runChecks({ context: staged, validatedBuildInputs: true })
+  if (report.errors.length) return
+  return { report, warnings, routes, snapshot: { ...snapshot, shell, styles: { ...bundle, inputs: prior.inputs } } }
+}

@@ -1,0 +1,213 @@
+import { expect, test } from 'bun:test'
+import {
+  cpSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'fs'
+import { tmpdir } from 'os'
+import { join } from 'path'
+import { site } from '../benchmarks/astro-edit/site'
+import { compare } from '../benchmarks/incremental/site'
+import { startServer, type Diagnostic } from '../benchmarks/performance/process'
+
+const repo = join(import.meta.dir, '../..')
+
+test('checked CSS saves preserve documents, companions and the next page edit', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'sttc-css-'))
+  const path = (name: string) => join(root, name)
+  const write = (name: string, value: string) => writeFileSync(path(name), value)
+  const css = 'src/styles.css'
+  const catalog = '.snz/components-catalog.md'
+  const messages: Diagnostic[] = []
+  const expected: string[] = []
+  try {
+    await site(root, 4, 'sttc')
+    write('src/pages/docs.html', '<section id="docs"><h1>Docs</h1><Notice /></section><style>h1{margin:0}</style>')
+    write('src/components/Notice.html', '<aside>Notice</aside><style>aside{padding:1px}</style>')
+    write('src/files/raw.html', '<p>Raw</p>')
+    write('src/styles/local.css', 'body{color:green}')
+    write('src/styles/test.woff2', 'font')
+    write(css, '@import "./styles/local.css";')
+    mkdirSync(path('outside'))
+    write('outside/value.ts', 'export const value = 1')
+    write('src/app.ts', 'import {value} from "../outside/value"; console.log(value)')
+    const server = await startServer(root, repo, 'dev', messages)
+    try {
+      const response = await fetch(server.url + '/__snz/events', { signal: AbortSignal.timeout(30000) })
+      if (!response.body) throw new Error('Missing stream')
+      const reader = response.body.pipeThrough(new TextDecoderStream()).getReader()
+      const next = async () => (await reader.read()).value
+      expect(await next()).toContain('hello')
+      async function save(kind: string, change: () => void, error?: string) {
+        const ref = mkdtempSync(join(tmpdir(), 'sttc-clean-'))
+        try {
+          if (error) cpSync(path('dist'), join(ref, 'prior'), { recursive: true })
+          change()
+          const event = await next()
+          for (const dir of ['src', 'outside']) cpSync(path(dir), join(ref, dir), { recursive: true })
+          for (const dir of ['content', '.pages.yml'])
+            if (lstatSync(path(dir), { throwIfNoEntry: false })) cpSync(path(dir), join(ref, dir), { recursive: true })
+          const build = Bun.spawn([process.execPath, join(repo, 'framework/build/index.ts')], {
+            cwd: ref,
+            env: { ...process.env, SNZ_DEV: '1' },
+            stdout: 'ignore',
+            stderr: 'pipe',
+          })
+          const stderr = await new Response(build.stderr).text()
+          const docs = await fetch(server.url + '/docs/')
+          if (error) {
+            expect(await build.exited).not.toBe(0)
+            expect(stderr).toContain(error)
+            expect(event).toContain('build-error')
+            expect(docs.status).toBe(500)
+            expect(await docs.text()).toContain(error)
+            cpSync(path('dist'), join(ref, 'failed'), { recursive: true })
+            rmSync(join(ref, 'failed/__build-error.html'))
+            compare(join(ref, 'failed'), join(ref, 'prior'))
+            return
+          }
+          expect(await build.exited).toBe(0)
+          expect(event).toContain('reload')
+          expect(docs.status).toBe(200)
+          compare(path('dist'), join(ref, 'dist'))
+          expect(readFileSync(path(catalog), 'utf8')).toBe(readFileSync(join(ref, catalog), 'utf8'))
+          expected.push(kind)
+        } finally {
+          rmSync(ref, { recursive: true, force: true })
+        }
+      }
+      const full = '5 routes'
+      const fast = 'styles'
+      write('dist/llms-full.txt', 'tampered')
+      await save(full, () => write(css, 'body{color:red}'))
+      rmSync(path('dist/404.html'))
+      await save(full, () => write(css, 'body{color:blue}'))
+      rmSync(path('dist/llms-full.txt'))
+      symlinkSync(path('outside/value.ts'), path('dist/llms-full.txt'))
+      await save(full, () => write(css, 'body{color:orange}'))
+      expect(readFileSync(path('outside/value.ts'), 'utf8')).toBe('export const value = 1')
+      write('outside/value.ts', 'export const value = 2')
+      await save(full, () => write(css, '@import "./styles/local.css";'))
+      rmSync(path(catalog))
+      write('outside/extra.css', 'body{color:salmon}')
+      await save(fast, () => write(css, '@import "../outside/extra.css";'))
+      write('outside/extra.css', 'body{color:gold}')
+      await save(fast, () => write(css, '@import "../outside/extra.css"; @import "./styles/local.css";'))
+      const old = lstatSync(path('dist/llms-full.txt')).ino
+      await save(fast, () => write('src/styles/local.css', 'body{color:purple}'))
+      expect(lstatSync(path('dist/llms-full.txt')).ino).not.toBe(old)
+      const face = '@font-face{font-family:Test;src:url("./styles/test.woff2") format("woff2")}'
+      await save(full, () => write(css, face))
+      await save(fast, () => write(css, face + 'body{margin:0}'))
+      await save(full, () => write('src/styles/test.woff2', 'changed font'))
+      await save(fast, () => write(css, face + 'body{margin:1px}'))
+      await save('1 route', () =>
+        write('src/pages/rooms.html', readFileSync(path('src/pages/rooms.html'), 'utf8').replace('eight', 'nine')),
+      )
+      await save(full, () => write(css, 'p{padding:0}'))
+      await save(full, () => renameSync(path('src/styles/local.css'), path('src/styles/other.css')))
+      await save(full, () => {
+        write('src/components/Notice.html', '<aside>Changed</aside>')
+        write(css, 'p{margin:0}')
+      })
+      await save('', () => write(css, '@import "./missing.css";'), 'Missing CSS import')
+      await save(full, () => write(css, 'body{margin:1px}'))
+      await save('', () => write(css, 'p{background:url("/assets/files/missing.png")}'), 'missing public asset')
+      await save(full, () => write(css, 'body{margin:2px}'))
+      symlinkSync(path('outside/value.ts'), path('src/.linked'))
+      await save(full, () => write(css, 'body{margin:3px}'))
+      rmSync(path('src/.linked'))
+      mkdirSync(path('content'))
+      await save(full, () => write(css, 'body{margin:4px}'))
+      await save(full, () => write(css, 'body{margin:5px}'))
+      rmSync(path('content'), { recursive: true })
+      await save(full, () => write('.pages.yml', 'media:\n  input: media'))
+      await save(full, () => write(css, 'body{margin:9px}'))
+      rmSync(path('.pages.yml'))
+      await save(full, () => {
+        write('src/images/logo.svg', '<svg/>')
+        write(css, 'body{margin:6px}')
+      })
+      await save(full, () => write(css, 'body{margin:7px}'))
+      await reader.cancel()
+    } finally {
+      await server.stop()
+    }
+    expect(Array.from(messages[0].stdout.matchAll(/built (styles|\d+ routes?) in/g), (m) => m[1]).slice(1)).toEqual(
+      expected,
+    )
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+}, 40000)
+
+test('a failed directory swap rolls back and a superseded CSS stage never reloads', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'sttc-css-fault-'))
+  const project = join(root, 'project')
+  const dist = join(project, 'dist')
+  const marker = join(project, '.staged')
+  try {
+    await site(project, 4, 'sttc')
+    cpSync(join(repo, 'framework'), join(root, 'framework'), { recursive: true })
+    cpSync(join(repo, 'package.json'), join(root, 'package.json'))
+    const index = join(root, 'framework/build/index.ts')
+    writeFileSync(
+      index,
+      readFileSync(index, 'utf8')
+        .replace(
+          'await rename(stageDir, context.distDir)',
+          `if (await Bun.file('.fail').exists()) throw new Error('test rename failure')
+        await rename(stageDir, context.distDir)`,
+        )
+        .replace(
+          'if (styled) snapshot = styled.snapshot',
+          `if (styled) {
+        snapshot = styled.snapshot
+        if (await Bun.file('.pause').exists()) {
+          await Bun.write('.staged','ready')
+          for(let i=0;i<1000 && await Bun.file('.pause').exists();i++) await Bun.sleep(5)
+        }
+      }`,
+        ),
+    )
+    const server = await startServer(project, root, 'dev', [])
+    try {
+      const events = await fetch(server.url + '/__snz/events', { signal: AbortSignal.timeout(15000) })
+      if (!events.body) throw new Error('Missing stream')
+      const reader = events.body.pipeThrough(new TextDecoderStream()).getReader()
+      const next = async () => (await reader.read()).value
+      expect(await next()).toContain('hello')
+      const save = (color: string) => writeFileSync(join(project, 'src/styles.css'), 'body{color:' + color + '}')
+      cpSync(dist, join(root, 'prior'), { recursive: true })
+      writeFileSync(join(project, '.fail'), '1')
+      save('red')
+      expect(await next()).toContain('build-error')
+      expect(await (await fetch(server.url)).text()).toContain('test rename failure')
+      cpSync(dist, join(root, 'failed'), { recursive: true })
+      rmSync(join(root, 'failed/__build-error.html'))
+      compare(join(root, 'failed'), join(root, 'prior'))
+      rmSync(join(project, '.fail'))
+      save('green')
+      expect(await next()).toContain('reload')
+      writeFileSync(join(project, '.pause'), '1')
+      save('pink')
+      for (let i = 0; i < 1000 && !(await Bun.file(marker).exists()); i++) await Bun.sleep(5)
+      expect(await Bun.file(marker).exists()).toBe(true)
+      writeFileSync(join(project, 'src/components/Notice.html'), '<aside>Newer write</aside>')
+      rmSync(join(project, '.pause'))
+      expect(await next()).toContain('reload')
+      expect(await (await fetch(server.url)).text()).toContain('Newer write')
+      await reader.cancel()
+    } finally {
+      await server.stop()
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+}, 20000)
