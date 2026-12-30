@@ -4,9 +4,15 @@ import { resolveImageAttrs, type ImageMeta } from './images'
 import { rejectStyleInRoute } from './extract-css'
 import { HEAD_WRAPPER_RE } from './extract-js'
 import { absoluteUrl, buildSchemaGraph } from './seo'
-import { loadSiteConfig as readSiteConfig } from './site-config'
+import { loadSiteConfig as readSiteConfig, localization } from './site-config'
 import { buildYear } from './source-files'
-import { publicPath, publicMarkdownPathFromSlug, routeJsonPathFromSlug, slugFromPath } from '../runtime/lib/paths.js'
+import {
+  publicPath,
+  publicPathFromSlug,
+  publicMarkdownPathFromSlug,
+  routeJsonPathFromSlug,
+  slugFromPath,
+} from '../runtime/lib/paths.js'
 import {
   blankComments,
   closingToken,
@@ -64,8 +70,7 @@ export function runtimeRequired(file: string, feature: string): never {
   })
 }
 
-/** Match the runtime's syncNavCurrent on the final document, leaving template contents alone. */
-export function staticNavigation(html: string, page: URL) {
+function outsideTemplates(html: string, selector: string, visit: (el: HTMLRewriterTypes.Element) => void) {
   let inTemplate = false
   return new HTMLRewriter()
     .on('template', {
@@ -77,16 +82,31 @@ export function staticNavigation(html: string, page: URL) {
         })
       },
     })
-    .on('nav a[href]', {
+    .on(selector, {
       element(el) {
-        if (inTemplate) return
-        const url = URL.parse(decodeEntities(el.getAttribute('href') ?? ''), page)
-        if (url?.origin !== page.origin) return
-        if (publicPath(url.pathname) === publicPath(page.pathname)) el.setAttribute('aria-current', 'page')
-        else el.removeAttribute('aria-current')
+        if (!inTemplate) visit(el)
       },
     })
     .transform(html)
+}
+
+/** Match syncNavCurrent. A generated body can inherit its base from the surrounding shell. */
+export function staticNavigation(html: string, page: URL, localizedDocument?: string) {
+  let base: URL | undefined
+  if (localizedDocument && /<base\b/i.test(localizedDocument)) {
+    outsideTemplates(localizedDocument, 'base[href]', (el) => {
+      if (base || el.namespaceURI !== 'http://www.w3.org/1999/xhtml') return
+      // Only the first href counts. Chromium gives malformed bases an opaque document base.
+      const url = URL.parse(decodeEntities(el.getAttribute('href') ?? ''), page) ?? new URL('about:blank')
+      base = url.protocol === 'data:' || url.protocol === 'javascript:' ? page : url
+    })
+  }
+  return outsideTemplates(html, 'nav a[href]', (el) => {
+    const url = URL.parse(decodeEntities(el.getAttribute('href') ?? ''), base ?? page)
+    if (url?.origin !== page.origin) return
+    if (publicPath(url.pathname) === publicPath(page.pathname)) el.setAttribute('aria-current', 'page')
+    else el.removeAttribute('aria-current')
+  })
 }
 
 export function staticMarkup(html: string, file: string, shell = false) {
@@ -171,6 +191,27 @@ export function staticMarkup(html: string, file: string, shell = false) {
     }
   }
   return out + html.slice(cursor)
+}
+
+function rejectLocaleMeta(html: string, file: string, source = html) {
+  // Without scripting, noscript's head metadata is live. Keep all other inert boundaries.
+  const tokens = htmlTokens(html).filter((token) => token.name.toLowerCase() !== 'noscript')
+  for (const { kind, name, attrs, index, end } of documentTokens(tokens)) {
+    if (kind === 'close' && name.toLowerCase() === 'head') break
+    if (kind !== 'open' || name.toLowerCase() !== 'meta') continue
+    if (!/(?:^|\s)og:locale(?:\s|$)/i.test(decodeEntities(readAttr(attrs, 'property') ?? ''))) continue
+    // Shell branch selection and script extraction can move the authored tag.
+    const at = source === html ? index : source.indexOf(html.slice(index, end))
+    throw buildErrorAt(
+      'The renderer supplies og:locale for localized routes',
+      at < 0 ? html : source,
+      at < 0 ? index : at,
+      {
+        file,
+        hint: 'Remove the og:locale meta tag and assign the language in src/site.json.',
+      },
+    )
+  }
 }
 
 /** STTC supplies the generator for every page, including pages without a route head. */
@@ -677,18 +718,6 @@ export function createComposer(
       .join(' ')
   }
 
-  async function defaultSeoAttrs(slug: string): Promise<Record<string, string>> {
-    const site = await loadSiteConfig()
-    if (slug === 'index') {
-      return { title: site.name, path: '/', description: site.description }
-    }
-    return {
-      title: `${titleCase(slug)} — ${site.name}`,
-      path: `/${slug}/`,
-      description: site.description,
-    }
-  }
-
   async function enrichSeoAttrs(attrs: Record<string, string>) {
     const site = await loadSiteConfig()
     const title = attrs.title ?? site.name
@@ -1173,15 +1202,16 @@ export function createComposer(
     })
   }
 
-  async function mergeSeoAttrs(slug: string, overrides: Record<string, string>, fileHint: string) {
-    const defaults = await defaultSeoAttrs(slug)
-    if (overrides.path && overrides.path !== defaults.path) {
+  function mergeSeoAttrs(site: BuildSiteConfig, slug: string, overrides: Record<string, string>, fileHint: string) {
+    const path = publicPathFromSlug(slug)
+    if (overrides.path && overrides.path !== path) {
       throw new BuildError('<SEO /> path does not match its route', {
         file: fileHint,
-        hint: `Remove path, or use path="${defaults.path}". Canonical URLs are derived from the route filename.`,
+        hint: `Remove path, or use path="${path}". Canonical URLs are derived from the route filename.`,
       })
     }
-    return { ...defaults, ...overrides }
+    const title = slug === 'index' ? site.name : `${titleCase(slug)} — ${site.name}`
+    return { title, path, description: site.description, ...overrides }
   }
 
   function twitterSiteMeta(handle: string) {
@@ -1191,7 +1221,7 @@ export function createComposer(
     return `\n<meta name="twitter:site" content="${escapeAttr(site)}">`
   }
 
-  async function expandSeoMarkup(attrs: Record<string, string>, unlisted = false) {
+  async function expandSeoMarkup(attrs: Record<string, string>, unlisted = false, ogLocale?: string) {
     const seo = await enrichSeoAttrs(attrs)
     const schemaJson = seo.schemaJson.replace(/</g, '\\u003c')
     const robots = unlisted ? '\n<meta name="robots" content="noindex,nofollow">' : ''
@@ -1212,7 +1242,7 @@ export function createComposer(
 <meta property="og:description" content="${escapeAttr(seo.description)}">
 <meta property="og:url" content="${escapeAttr(seo.canonical)}">
 <meta property="og:image" content="${escapeAttr(seo.image)}">
-<meta property="og:locale" content="${escapeAttr(seo.locale)}">${twitterSiteMeta(seo.twitter)}
+<meta property="og:locale" content="${escapeAttr(ogLocale ?? seo.locale)}">${twitterSiteMeta(seo.twitter)}
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="${escapeAttr(seo.title)}">
 <meta name="twitter:description" content="${escapeAttr(seo.description)}">
@@ -1227,7 +1257,7 @@ export function createComposer(
   async function composeRoute(
     raw: string,
     route: RouteComposeInput,
-  ): Promise<{ html: string; unlisted: boolean; renderedBody?: string }> {
+  ): Promise<{ html: string; unlisted: boolean; renderedBody?: string; locale?: string }> {
     const { slug, fileHint, headLinks = [], data = {} } = route
     const routedRaw = Object.keys(data).length
       ? renderTemplate(raw, data, {
@@ -1252,15 +1282,17 @@ export function createComposer(
     const unlisted = seoBooleanAttr(seoOverrides, 'unlisted', fileHint)
     delete seoOverrides.unlisted
 
-    const seoMarkup = await expandSeoMarkup(
-      await mergeSeoAttrs(slug, seoOverrides, fileHint),
-      unlisted || slug === '404',
-    )
+    const site = await loadSiteConfig()
+    const language = site[localization]?.forPath(publicPathFromSlug(slug))
+    if (language && seoHead) rejectLocaleMeta(routedRaw, fileHint)
+    const attrs = mergeSeoAttrs(site, slug, seoOverrides, fileHint)
+    const seoMarkup = await expandSeoMarkup(attrs, unlisted || slug === '404', language?.ogLocale)
     const composedBody = ensureHeadingIds(await composeAuthored(body, fileHint, ranges), fileHint).trimStart()
     const headExtras = [seoHead, ...headLinks].filter(Boolean)
     const extraHead = headExtras.length ? `\n${headExtras.join('\n')}` : ''
     return {
       html: `<head>\n${seoMarkup}${extraHead}\n</head>\n${composedBody}`,
+      locale: language?.locale,
       unlisted,
       renderedBody: extraHead ? undefined : composedBody,
     }
@@ -1270,7 +1302,7 @@ export function createComposer(
     return (await prepareRoute(raw, route)).html
   }
 
-  async function prepareShellSource(raw: string) {
+  async function prepareShellSource(raw: string, locale?: string, source = raw) {
     const fileHint = 'src/shell.html'
     if (/<SEO\b/i.test(blankComments(raw))) {
       throw new BuildError('<SEO /> is route-only and cannot appear in src/shell.html', {
@@ -1284,7 +1316,7 @@ export function createComposer(
     const shellVars = {
       siteName: site.name,
       currentYear: options.inMemory?.year ?? buildYear(),
-      locale: site.locale ?? 'en',
+      locale: locale ?? site.locale ?? 'en',
       scroll,
     }
     let substituted = renderPlaceholders(raw, shellVars, {
@@ -1300,7 +1332,19 @@ export function createComposer(
           '',
         )
     }
-    return withoutGenerator(await composeAuthored(substituted, fileHint))
+    const shell = withoutGenerator(await composeAuthored(substituted, fileHint))
+    if (locale) {
+      rejectLocaleMeta(shell, fileHint, source)
+      const root = documentTokens(htmlTokens(shell)).find(
+        (token) => token.kind === 'open' && token.name.toLowerCase() === 'html',
+      )
+      if (!root || decodeEntities(readAttr(root.attrs, 'lang') ?? '') !== locale)
+        throw buildErrorAt(`Expected HTML lang="${locale}"`, raw, raw.search(/<html\b/i), {
+          file: fileHint,
+          hint: 'Use <html lang="{{locale}}"> in the shell so every route receives its own language.',
+        })
+    }
+    return shell
   }
 
   return {
