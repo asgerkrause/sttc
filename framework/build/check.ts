@@ -500,7 +500,12 @@ async function checkBuiltFiles(
       if (
         actual?.lang !== language.locale ||
         actual.og !== language.ogLocale ||
-        !matchesPage(actual.graph.get(canonical + '#webpage'), language.locale, discovery)
+        !matchesPage(
+          actual.graph.get(canonical + '#webpage'),
+          language.locale,
+          discovery,
+          errorPost ? actual.modified : undefined,
+        )
       )
         errors.push(
           `${file}: expected HTML lang and connected WebPage inLanguage ${language.locale} and og:locale ${language.ogLocale}`,
@@ -1625,7 +1630,8 @@ const sameText = (value: string) => value.replace(/\s+/g, ' ').trim()
 function matchesPage(
   node: Record<string, unknown> | undefined,
   locale: string,
-  route: { title: string; description: string; modified?: string },
+  route: { title: string; description: string },
+  modified?: string,
 ) {
   return (
     node?.inLanguage === locale &&
@@ -1633,7 +1639,7 @@ function matchesPage(
     sameText(node.name) === sameText(route.title) &&
     typeof node.description === 'string' &&
     sameText(node.description) === sameText(route.description) &&
-    (!route.modified || node.dateModified === route.modified)
+    (!modified || node.dateModified === modified)
   )
 }
 
@@ -1656,8 +1662,11 @@ function graphLanguages(graph: unknown, base: string, site: SiteSchema, extras: 
     if (!article && node['@type'] !== 'WebPage') continue
     const id = node.url + (article ? '#article' : '#webpage')
     if (node['@id'] !== id) continue
-    const valid =
-      !owners.has(id) &&
+    // A component may add facts for this same ID before or after the renderer.
+    // Count only complete candidates. All language claims are checked below.
+    const complete =
+      typeof node.description === 'string' &&
+      typeof node[article ? 'headline' : 'name'] === 'string' &&
       (node['@context'] === undefined || node['@context'] === schemaContext) &&
       (article
         ? jsonObject(node.mainEntityOfPage) &&
@@ -1665,7 +1674,7 @@ function graphLanguages(graph: unknown, base: string, site: SiteSchema, extras: 
           jsonObject(node.publisher) &&
           node.publisher['@id'] === site.organization
         : connected && jsonObject(node.isPartOf) && node.isPartOf['@id'] === site.website)
-    owners.set(id, valid ? node : undefined)
+    if (complete) owners.set(id, owners.has(id) ? undefined : node)
   }
 
   const pending = [graph, ...extras].map((node) => ({ node, base }))
@@ -1741,7 +1750,18 @@ function pageLanguages(
   const { owners } = graphLanguages(generated, base ?? documentUrl, site, extras)
   // Do not mistake authored additions to a page for another copy of the renderer block.
   if (extras.some((extra) => Bun.deepEquals(extra, generated))) owners.clear()
-  return { lang, og, graph: owners }
+  // enrichRouteHead copies the first BlogPosting date, never an authored meta tag.
+  const article: unknown = Array.isArray(generated?.['@graph'])
+    ? generated['@graph'].find((node: unknown) => jsonObject(node) && node['@type'] === 'BlogPosting')
+    : undefined
+  const modified =
+    jsonObject(article) &&
+    typeof article['@id'] === 'string' &&
+    owners.get(article['@id']) === article &&
+    typeof article.dateModified === 'string'
+      ? article.dateModified
+      : undefined
+  return { lang, og, graph: owners, modified }
 }
 
 function readDiscoveryHead(page: Page, expectedSite?: SiteSchema, documentUrl?: string) {
@@ -1870,7 +1890,9 @@ async function checkDiscoveryArtifacts(
     if (language) {
       if (discovery.language?.lang !== language.locale) problem('HTML lang must be ' + language.locale)
       if (discovery.language?.og !== language.ogLocale) problem('expected one og:locale of ' + language.ogLocale)
-      for (const suffix of posts.has(slug) ? ['#webpage', '#article'] : ['#webpage']) {
+      const post = posts.has(slug)
+      const pageDate = post ? discovery.language?.modified : undefined
+      for (const suffix of post ? ['#webpage', '#article'] : ['#webpage']) {
         const id = canonical + suffix
         const requirement =
           id +
@@ -1881,7 +1903,9 @@ async function checkDiscoveryArtifacts(
         const siteNode = siteGraph?.get(id)
         // Only the HTML WebPage carries the article modification date.
         const page = suffix === '#webpage'
-        if (page ? !matchesPage(htmlNode, language.locale, discovery) : htmlNode?.inLanguage !== language.locale)
+        if (
+          page ? !matchesPage(htmlNode, language.locale, discovery, pageDate) : htmlNode?.inLanguage !== language.locale
+        )
           problem('HTML JSON-LD ' + requirement)
         if (
           !unlisted &&

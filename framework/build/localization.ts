@@ -191,6 +191,15 @@ function htmlIntegrationPoint(parent: string | undefined, name: string, attrs: s
   return /^(?:text\/html|application\/xhtml\+xml)$/i.test(decodeEntities(readAttr(attrs, 'encoding') ?? ''))
 }
 
+// These HTML tags exit foreign content up to the nearest integration point.
+function exitsForeignContent(name: string, attrs: string, closing: boolean) {
+  if (closing) return name === 'br' || name === 'p'
+  if (name === 'font') return ['color', 'face', 'size'].some((key) => readAttr(attrs, key) !== undefined)
+  return /^(?:b|big|blockquote|body|br|center|code|dd|div|dl|dt|em|embed|h[1-6]|head|hr|i|img|li|listing|menu|meta|nobr|ol|p|pre|ruby|s|small|span|strong|strike|sub|sup|table|tt|u|ul|var)$/.test(
+    name,
+  )
+}
+
 // Published HTML has no components. Attribute values end at their own quote,
 // even when they contain matching component names in separate tags. Retain
 // source offsets for the route head, title and main content comparisons.
@@ -217,7 +226,7 @@ export function* markupTokens(html: string, scripting = false): Generator<Markup
   for (let match = opening.exec(html); match; match = opening.exec(html)) {
     const { index } = match
     const name = match[2]?.toLowerCase()
-    const parent = scopes.at(-1)
+    let parent = scopes.at(-1)
     if (!name) {
       if (parent && html.startsWith('<![CDATA[', index)) {
         const close = html.indexOf(']]>', index + 9)
@@ -238,6 +247,12 @@ export function* markupTokens(html: string, scripting = false): Generator<Markup
     // leaving text, script bodies and offsets in the original document unchanged.
     const attrs = html.slice(start, end - 1).replace(/[^\S\t\n\f\r ]/g, (char) => '&#' + char.charCodeAt(0) + ';')
     opening.lastIndex = end
+    if ((parent === 'svg' || parent === 'math') && exitsForeignContent(name, attrs, !!match[1])) {
+      do {
+        scopes.pop()
+        parent = scopes.at(-1)
+      } while (parent === 'svg' || parent === 'math')
+    }
     const foreign = parent === 'svg' || parent === 'math'
     if (match[1]) {
       // An enclosing SVG can end with a title still open.

@@ -416,6 +416,12 @@ for (const file of ['index.html', '404/index.html', '404.html']) {
 for (const [prefix, suffix, active] of [
   ['<svg>', '</svg>', false],
   ['<math>', '</math>', false],
+  ['<svg><p></p>', '</svg>', true],
+  ['<math><p></p>', '</math>', true],
+  ['<math></br>', '</math>', true],
+  ['<svg><font color="red">', '</font></svg>', true],
+  ['<svg><font>', '</font></svg>', false],
+  ['<svg><foreignObject><math><div></div></math></foreignObject>', '</svg>', false],
   ['<svg><foreignObject>', '</foreignObject></svg>', true],
   ['<svg><title>', '</title></svg>', true],
   ['<svg><desc>', '</desc></svg>', true],
@@ -485,6 +491,80 @@ test('generated WebPage matches the article modification date in HTML', async ()
       expect(changed).not.toBe(original)
       await write({ ['dist/' + page]: changed })
       await check(dir, page)
+    },
+  )
+})
+
+test('matching component facts extend a generated BlogPosting without replacing it', async () => {
+  const url = site.url + tea.path
+  const topic = '<Topic uri="' + url + '#article" url="' + url + '" lang="da-DK" topic="Tea" />'
+  await withSite(
+    {
+      ...files,
+      ...posts,
+      'src/components/Topic.html':
+        '<!--\n @attr uri! Article ID.\n @attr url! Canonical URL.\n @attr lang! Language.\n @attr topic! Topic.\n @schema BlogPosting @id=uri,url=url,inLanguage=lang,keywords=topic\n-->\n<p>{{topic}}</p>',
+      'content/posts/tea.md': posts['content/posts/tea.md'] + '\n' + topic,
+    },
+    async ({ dir, dist, write, build }) => {
+      await build()
+      await check(dir)
+      for (const file of [page, metadata]) {
+        const original = await dist(file)
+        expect(original).toContain('"keywords"')
+        for (const changed of [
+          original.replace(/"da-DK"(?=,\s*"keywords")/, '"fr"'),
+          original.replace('"mainEntityOfPage":', '"missing":'),
+        ]) {
+          expect(changed).not.toBe(original)
+          await write({ ['dist/' + file]: changed })
+          await check(dir, file)
+        }
+        await write({ ['dist/' + file]: original })
+      }
+    },
+  )
+})
+
+for (const [type, suffix] of [
+  ['WebPage', '#webpage'],
+  ['BlogPosting', '#article'],
+] as const) {
+  test(type + ' accepts matching facts in either order and requires a complete node', async () => {
+    await withSite({ ...files, ...posts }, async ({ dir, dist, write, build }) => {
+      await build()
+      const original = await dist(page)
+      const url = site.url + tea.path
+      const fact = JSON.stringify({ '@type': type, '@id': url + suffix, url, inLanguage: 'da-DK', keywords: 'Tea' })
+      for (const changed of [
+        original.replace('"@graph":[', '$&' + fact + ','),
+        original.replace(']}</script>', ',' + fact + '$&'),
+      ]) {
+        expect(changed).not.toBe(original)
+        await write({ ['dist/' + page]: changed })
+        await check(dir)
+        await write({
+          ['dist/' + page]: changed.replace(type === 'WebPage' ? '"isPartOf":' : '"mainEntityOfPage":', '"missing":'),
+        })
+        await check(dir, page)
+      }
+    })
+  })
+}
+
+test('authored Article metadata does not supply a generated WebPage modification date', async () => {
+  const date = '2026-03-04T00:00:00Z'
+  const extra =
+    '<meta property="article:modified_time" content="' +
+    date +
+    '"><script type="application/ld+json">' +
+    JSON.stringify({ '@context': 'https://schema.org', '@type': 'Article', dateModified: date, inLanguage: 'en' }) +
+    '</script>'
+  await withSite(
+    { ...files, ...posts, 'src/pages/index.html': '<head>' + extra + '</head><h1>Cafe</h1>' },
+    async ({ dir, build }) => {
+      await build()
+      await check(dir)
     },
   )
 })
