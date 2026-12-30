@@ -285,7 +285,14 @@ const upperLink = foreign.replace('<link', '<LINK')
 const escapedScript = '<script type="text/plain"><!--<script></script>' + foreign + '--></script>'
 const pair = (inside: string) =>
   '<meta name="example" content="<CODE>">' + inside + '<meta name="end" content="</CODE>">'
+const icon = '<template><svg><title/></svg></template>'
+const titled = '<template><svg><title>ok</title></svg></template>'
 for (const [name, markup, problem] of [
+  ['SVG title', icon],
+  ['SVG titles around link', icon + foreign + titled, '/da/ hreflang'],
+  ['SVG titles around robots', icon + robots + titled, 'Cannot localize /da/'],
+  ['nested SVG', '<template><svg><svg><title/></svg><title/></svg></template>' + robots, 'Cannot localize /da/'],
+  ['MathML', '<template><math><title/></math></template>' + foreign, '/da/ hreflang'],
   ['paired examples', pair('')],
   ['paired examples around link', pair(foreign), '/da/ hreflang'],
   ['paired examples around robots', pair(robots), 'Cannot localize /da/'],
@@ -331,6 +338,45 @@ for (const [name, markup, problem] of [
   })
 }
 
+for (const [name, markup] of [
+  ['SVG title', '<svg><title/></svg>'],
+  ['SVG style', '<svg><style/></svg>'],
+  ['SVG script', '<svg><script/></svg>'],
+  ['nested SVG', '<svg><foreignObject><svg><title/></svg></foreignObject><title/></svg>'],
+  ['MathML', '<math><mrow><title/></mrow></math>'],
+]) {
+  test('body links after foreign content: ' + name, async () => {
+    const source = '<h1>Forside</h1>' + markup + '<a href="/">Home</a>'
+    await withSite({ ...files, 'src/pages/da.html': source }, async ({ dir, dist, write, build }) => {
+      expect(await buildForDiscovery({ rootDir: dir, logger }, auditPublication)).toEqual([])
+      await check(dir)
+      const broken = (html: string) => html.replace('<a href="/">', '<a href="/missing/">')
+      await write({ 'dist/da/index.html': broken(await dist('da/index.html')) })
+      const context = createBuildContext({ rootDir: dir })
+      expect((await runChecks({ context })).errors.join('\n')).toContain('broken route /missing/')
+      expect((await runChecks({ context, allowBrokenLinks: true })).errors).toEqual([])
+      await write({ 'src/pages/da.html': broken(source) })
+      await expect(build()).rejects.toThrow('broken route /missing/')
+      await build(['--allow-broken-links'])
+    })
+  })
+}
+
+test('foreign content keeps asset checks in paired SVG styles and scripts', async () => {
+  await withSite(files, async ({ dir, dist, write, build }) => {
+    await build()
+    const html = await dist('da/index.html')
+    for (const tag of [
+      '<style>circle { fill: url(/assets/files/missing.svg) }</style>',
+      '<style><![CDATA[/*</style>*/circle { fill: url(/assets/files/missing.svg) }]]></style>',
+      '<script>const text = "/assets/files/missing.svg"</script>',
+    ]) {
+      await write({ 'dist/da/index.html': html.replace('</main>', '<svg>' + tag + '</svg></main>') })
+      await check(dir, 'missing public asset /assets/files/missing.svg')
+    }
+  })
+})
+
 test('ungrouped localization keeps quoted examples but rejects conditional noindex', async () => {
   await withSite(
     {
@@ -373,6 +419,28 @@ for (const value of ['<LINK rel="canonical" href="/missing/">', '<TITLE>Fake</TI
 }
 
 for (const [name, anchor, markup, problem] of [
+  ['SVG script and style', '<head>', '<head><template><svg><script/><style/></svg></template>'],
+  ['MathML title', '<head>', '<head><template><math><title/></math></template>'],
+  ['foreign CDATA', '<head>', '<head><template><svg><![CDATA[<g></template>' + foreign + ']]></svg></template>'],
+  [
+    'SVG integration point',
+    '<head>',
+    '<head><template><svg><foreignObject data-path=x/><style/></template>' +
+      foreign +
+      '</style></foreignObject></svg></template>',
+  ],
+  [
+    'MathML integration point',
+    '<head>',
+    '<head><template><math><mtext><title/></template>' + foreign + '</title></mtext></math></template>',
+  ],
+  [
+    'MathML annotation integration point',
+    '<head>',
+    '<head><template><math><annotation-xml encoding="text/html"><script type="text/plain"/></template>' +
+      foreign +
+      '</script></annotation-xml></math></template>',
+  ],
   ['double escaped script', '<head>', '<head>' + escapedScript],
   ['after escaped script', '</head>', escapedScript + robots + '</head>', 'Cannot localize /da/'],
   ['quoted end tag value', '</head>', '<style></style title=">">' + foreign + '</head>', '/da/ hreflang'],

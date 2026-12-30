@@ -173,34 +173,73 @@ function textEnd(html: string, start: number, name: string) {
   return html.length
 }
 
+// Foreign scripts and styles can contain CDATA. Preserve the text for asset
+// checks, but never scan past child markup looking for a matching end tag.
+function foreignTextEnd(html: string, start: number, name: string) {
+  const markup = /<!\[CDATA\[[\s\S]*?\]\]>|<!--[\s\S]*?-->|<\/?([a-z][^\t\n\f\r />]*)/gi
+  markup.lastIndex = start
+  for (let match = markup.exec(html); match; match = markup.exec(html)) {
+    if (!match[1]) continue
+    return match[0][1] === '/' && match[1].toLowerCase() === name ? match.index : undefined
+  }
+}
+
+function htmlIntegrationPoint(parent: string | undefined, name: string, attrs: string) {
+  if (parent === 'svg') return /^(?:foreignobject|desc|title)$/.test(name)
+  if (parent !== 'math') return false
+  if (name !== 'annotation-xml') return /^(?:mi|mo|mn|ms|mtext)$/.test(name)
+  return /^(?:text\/html|application\/xhtml\+xml)$/i.test(decodeEntities(readAttr(attrs, 'encoding') ?? ''))
+}
+
 // Published HTML has no components. Attribute values end at their own quote,
 // even when they contain matching component names in separate tags. Retain
 // source offsets for the route head, title and main content comparisons.
 export function* markupTokens(html: string, scripting = false): Generator<HtmlToken> {
+  // Only namespace boundaries change how we read text. An SVG foreignObject
+  // can contain HTML, which can in turn contain another SVG or MathML tree.
+  const scopes: string[] = []
   const opening = /<!--(?:-?>|[\s\S]*?(?:--!?>|$))|<(?:[!?]|\/(?![a-z]))[^>]*(?:>|$)|<(\/?)([a-z][^\t\n\f\r />]*)/gi
   const attribute =
     /[\t\n\f\r /]+|[^\t\n\f\r />][^\t\n\f\r />=]*(?:[\t\n\f\r ]*=[\t\n\f\r ]*(?:"[^"]*(?:"|$)|'[^']*(?:'|$)|[^\t\n\f\r >]*))?/y
   function tagEnd(start: number) {
+    let slash = false
     attribute.lastIndex = start
     while (html[attribute.lastIndex] !== '>') {
-      if (!attribute.test(html)) return
+      const part = attribute.exec(html)
+      if (!part) return
+      // The slash in an unquoted attribute value belongs to that value.
+      slash = part[0].endsWith('/') && !part[0].includes('=')
     }
-    return attribute.lastIndex + 1
+    return { end: attribute.lastIndex + 1, slash }
   }
   for (let match = opening.exec(html); match; match = opening.exec(html)) {
     const { index } = match
     const name = match[2]?.toLowerCase()
+    const parent = scopes.at(-1)
     if (!name) {
+      if (parent && html.startsWith('<![CDATA[', index)) {
+        const close = html.indexOf(']]>', index + 9)
+        opening.lastIndex = close < 0 ? html.length : close + 3
+      }
       // Declarations, processing instructions and bogus comments also consume
       // their markup without inserting text or an element into the body.
       yield { kind: 'comment', name: '', attrs: '', selfClosing: false, body: '', index, end: opening.lastIndex }
       continue
     }
     const start = opening.lastIndex
-    const end = tagEnd(start)
-    if (!end) return
+    const tag = tagEnd(start)
+    if (!tag) return
+    const { end, slash } = tag
     const attrs = html.slice(start, end - 1)
     opening.lastIndex = end
+    const foreign = parent === 'svg' || parent === 'math'
+    if (match[1]) {
+      // An enclosing SVG can end with a title still open.
+      const scope = scopes.lastIndexOf(name)
+      if (scope >= 0) scopes.length = scope
+    } else if (!slash && (name === 'svg' || name === 'math' || htmlIntegrationPoint(parent, name, attrs))) {
+      scopes.push(name)
+    }
     const token: HtmlToken = {
       kind: match[1] ? 'close' : 'open',
       name,
@@ -208,19 +247,24 @@ export function* markupTokens(html: string, scripting = false): Generator<HtmlTo
       body: '',
       index,
       end,
-      selfClosing: name !== 'template' && attrs.endsWith('/'),
+      selfClosing: slash && (foreign || name !== 'template'),
     }
+    const raw = name === 'script' || name === 'style'
     const text =
-      /^(?:script|style|title|textarea|iframe|xmp|noembed|noframes)$/.test(name) || (scripting && name === 'noscript')
-    if (match[1] || !text) {
+      raw || /^(?:title|textarea|iframe|xmp|noembed|noframes)$/.test(name) || (scripting && name === 'noscript')
+    if (match[1] || !text || (foreign && (!raw || slash))) {
       yield token
       continue
     }
     // A trailing slash on an HTML start tag does not end a text element.
-    const stop = textEnd(html, end, name)
+    const stop = foreign ? foreignTextEnd(html, end, name) : textEnd(html, end, name)
+    if (stop === undefined) {
+      yield token
+      continue
+    }
     opening.lastIndex = stop
-    if (name === 'script' || name === 'style') {
-      opening.lastIndex = tagEnd(stop + 2 + name.length) ?? html.length
+    if (raw) {
+      opening.lastIndex = tagEnd(stop + 2 + name.length)?.end ?? html.length
       yield { ...token, kind: 'raw', body: html.slice(end, stop), end: opening.lastIndex }
     } else yield { ...token, selfClosing: false }
   }

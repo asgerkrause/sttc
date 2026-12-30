@@ -169,17 +169,17 @@ function readPage(file: string, html: string, launch: boolean, localized = false
   const tokens: HtmlToken[] = []
   const tags: Page['tags'] = new Map()
   let head = tags
-  let svgDepth = 0
+  let nestedTitleDepth = 0
   const scanned = localized
     ? markupTokens(html)
     : htmlTokens(html, 0, launch ? undefined : /^(?:head|title|template|noscript)$/i)
   for (const token of scanned) {
     tokens.push(token)
     const name = token.name.toLowerCase()
-    if (name === 'svg' && !token.selfClosing) svgDepth = Math.max(0, svgDepth + (token.kind === 'open' ? 1 : -1))
+    if (!token.selfClosing && (name === 'svg' || (localized && (name === 'template' || name === 'math'))))
+      nestedTitleDepth = Math.max(0, nestedTitleDepth + (token.kind === 'open' ? 1 : -1))
     if (token.kind === 'open' || token.kind === 'raw') {
-      // The title of an SVG names that image, not the page.
-      if (name === 'title' && svgDepth) continue
+      if (name === 'title' && nestedTitleDepth) continue
       const named = tags.get(name)
       if (named) named.push(token)
       else tags.set(name, [token])
