@@ -49,6 +49,7 @@ test('help wins over invalid arguments, writes and JSON, even for discovery', as
   expect(guide.stdout).toContain('sttc types [--json]')
   expect(guide.stdout).toContain('sttc audit --performance [--json]')
   expect(guide.stdout).toContain('sttc audit --discovery [--json]')
+  expect(guide.stdout).toContain('sttc verify --launch [--json]')
   expect(guide.stdout).toContain('sttc migrate astro <source> [--write <new-directory>] [--json]')
   expect(run(cwd, 'bun', cli, 'commands')).toEqual(guide)
   for (const args of [
@@ -60,6 +61,7 @@ test('help wins over invalid arguments, writes and JSON, even for discovery', as
     ['migrate', 'astro', '.', '--write', 'site', '--json', '--help'],
     ['help', 'migrate'],
     ['audit', '--bad', '--help'],
+    ['verify', '--fix', '--json', '-h'],
     ['types', '--json', '--launch', '--help'],
     ['build', '--json', '--skip-build', '--help'],
     ['new', 'cms', '--force', '--help'],
@@ -233,6 +235,7 @@ test('packed binary lists only installed commands from an empty directory with n
     inspect: ['--json'],
     impact: ['--json'],
     audit: ['--performance', '--discovery', '--json'],
+    verify: ['--launch', '--json'],
     build,
     check: [...check, '--fix', '--dry-run'],
     doctor: check,

@@ -109,14 +109,16 @@ export function diagnostic(error: unknown) {
 export const jsonVersion = 1
 
 export function jsonResult(
-  command: 'build' | 'check' | 'commands' | 'types' | 'audit' | 'migrate' | 'inspect' | 'impact',
+  command: 'build' | 'check' | 'commands' | 'types' | 'audit' | 'verify' | 'migrate' | 'inspect' | 'impact',
   errors: (ReturnType<typeof diagnostic> & { code?: string; hint?: string })[],
   warnings: (string | BuildError)[],
   profile?: { timings: Record<string, number>; totalMs: number },
   outputs?: string[],
   performance?: import('./performance-audit').PerformanceReport,
   details?:
-    { dryRun: boolean; fixes: import('./check-fix').QuoteFix[] } | { discovery: { routes: number; posts: number } },
+    | { dryRun: boolean; fixes: import('./check-fix').QuoteFix[] }
+    | { discovery: { routes: number; posts: number }; published?: true }
+    | { published: boolean },
 ) {
   return JSON.stringify({
     version: jsonVersion,

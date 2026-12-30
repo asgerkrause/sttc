@@ -21,7 +21,9 @@ bun run new cms
 
 `build` runs `check` at the end. `doctor` typechecks, then runs `check`; `--launch` adds the production gate.
 
-Use `bun run build --json` or `bun run check --json` for machine-readable errors and warnings. Require exit status zero and a valid version 1 success result; missing or truncated output is not success. For handoff unset `SNZ_DEV` and run a fresh `bun run check --json --launch`. Use `--skip-build` only to inspect existing output. Run `bun run typecheck` separately from JSON checks; the `doctor` script also emits compiler output.
+Use `bun run build --json` or `bun run check --json` for machine-readable errors and warnings. Use `--skip-build` only to inspect existing output.
+
+For handoff run `bun run typecheck` separately, then `bunx --no-install sttc verify --launch --json`. Verification runs trusted loaders with `SNZ_DEV` unset, checks a fresh production build, publishes it locally to `dist/` and audits discovery and feeds. Require both exits zero and one v1 `verify` success with empty errors, a warnings array, `published: true` and completed `discovery.routes` and `discovery.posts` counts. A failed audit can leave the new output in place. Fix source and repeat before preview or handoff.
 
 ## Source
 
@@ -74,6 +76,6 @@ Lenis smooth scrolling is optional and self-hosted. Set `"scroll": "lenis"` in `
 
 ## Verification
 
-Run `bun run build` after structural edits and `bun run doctor -- --launch` before handoff. `check` fails only on renderer contracts; stylesheet count, non-deferred head scripts, and `@import` in emitted CSS warn under `--launch`. Launch mode rejects the placeholder URL, the 1×1 `og.png`, and the starter's name, description, and home title; it also rejects a retained build error and the scaffold descriptions `...` and `TODO`. Review warnings for missing author and product paths. Never fabricate production values. Measure Lighthouse against `bun run preview` or the production origin, not `bun run dev`.
+Run `bun run build` after structural edits. Check verified routes in a browser with `bun run preview` and obtain owner review of public claims and launch settings. Stylesheet count, non-deferred head scripts and `@import` in emitted CSS warn under `--launch`. Launch mode rejects the placeholder URL, the 1×1 `og.png`, the starter's name, description and home title, a retained build error and scaffold descriptions `...` and `TODO`. Review duplicate IDs and missing author and product paths. Never fabricate production values. Measure Lighthouse against preview or the production origin.
 
 `vercel.json` ships with Vercel build settings and cache headers; only hashed `css|js|woff` assets are immutable.

@@ -5,11 +5,13 @@ import { build, buildForDiscovery } from './index'
 import { budgets, checkBuildPaths, measure } from './performance-audit'
 import { loadSiteConfig } from './site-config'
 
-if (process.argv.includes('--discovery')) await discoveryAudit()
-else await performanceAudit()
+if (import.meta.main) {
+  if (process.argv.includes('--discovery')) await discoveryAudit()
+  else await performanceAudit()
+}
 
 // Discovery also rejects hard links. Check each directory before descending.
-function checkDiscoveryPaths() {
+export function checkDiscoveryPaths() {
   function visit(path: string) {
     const stat = lstatSync(path, { throwIfNoEntry: false })
     if (!stat) return
