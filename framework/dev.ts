@@ -66,8 +66,9 @@ async function styleAssets(state: string) {
     for (const _path of new Bun.Glob('**/*').scanSync({ cwd: dist, dot: true, onlyFiles: false })) {
       if (++entries > 1024) return
     }
-    const { outputStamp } = await import('./build/incremental')
+    const { outputStamp, outputRootStamp } = await import('./build/incremental')
     const { output } = JSON.parse(state)
+    const rootStamp = outputRootStamp(dist)
     if (outputStamp(dist)() !== output) return
     const assets = join(dist, 'assets')
     const companions = new Map<string, string>()
@@ -87,7 +88,7 @@ async function styleAssets(state: string) {
       for await (const chunk of file.stream()) hash.update(chunk)
       companions.set(name, hash.digest('hex'))
     }
-    if (href && outputStamp(dist)() === output) return { href, companions }
+    if (href && outputStamp(dist)() === output && outputRootStamp(dist) === rootStamp) return { href, companions }
   } catch {
     // Missing or changing output can only force a normal reload.
   }
@@ -275,8 +276,8 @@ async function check(): Promise<void> {
     // Only the early attempt can be discarded. The normal retry must make progress under continuous saves.
     const single = page && page.length === 1 && retryAt === Infinity ? page[0] : undefined
     const published = await runBuild(
-      (page && early) || single ? current : undefined,
-      single,
+      (page && early) || single || (styles && snapshot) ? current : undefined,
+      styles ? 'src/styles.css' : single,
       styles ? current : undefined,
     )
     retryAt = published ? Infinity : 0
@@ -852,6 +853,11 @@ async function scanSources() {
     ...[...optional].map((path) => watchTree(path, true, false)),
   ])
   for (const [path, stamp] of trees.flat()) files.set(path, stamp)
+  // A prepared child has already loaded the renderer version for discovery.
+  // In a consumer project this file lies outside both watched framework trees.
+  const manifest = join(packageRoot, '..', 'package.json')
+  const pkg = await stat(manifest, { bigint: true }).catch(() => null)
+  if (pkg) files.set(manifest, [pkg.dev, pkg.ino, pkg.ctimeNs, pkg.size].join(':'))
   return { files, roots }
 }
 

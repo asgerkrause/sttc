@@ -6,7 +6,7 @@ import { checkPageEdit } from './check'
 import { prepareComponents } from './components'
 import { createComposer, type ComposeInstance } from './compose'
 import { llmsHeading, routeMarkdown, routeSchemaExtras, type RouteRecord } from './discovery'
-import { bundleProjectCss } from './extract-css'
+import { bundleProjectCss, type ProjectCssAsset } from './extract-css'
 import { writeAppJs, type ScriptBlock } from './extract-js'
 import type { ImageMeta } from './images'
 import { htmlToMarkdown } from './markdown-output'
@@ -19,6 +19,7 @@ import { htmlTokens, markLines } from './tags'
 
 // Sent only between the dev server and its own children. No disk cache survives a restart.
 export type Snapshot = {
+  styles?: ProjectCssAsset & { inputs: string; reused: string }
   shell: string
   scripts: ScriptBlock[]
   images: Record<string, ImageMeta>
@@ -51,6 +52,13 @@ export function identity(markup: string, { renderedHtml: _html, renderedBody: _b
   return digest([markup, record])
 }
 
+// Publication itself changes root ctime. Compare it only within a single read window.
+export function outputRootStamp(dir: string) {
+  const root = lstatSync(dir, { bigint: true })
+  if (!root.isDirectory()) throw new Error('Missing output directory')
+  return [root.dev, root.ino, root.ctimeNs].join(':')
+}
+
 // Detect another publisher, missing files and out-of-band writes without rereading pages.
 export function outputStamp(dir: string) {
   const paths = Array.from(new Bun.Glob('**/*').scanSync({ cwd: dir, onlyFiles: false, dot: true })).sort()
@@ -63,7 +71,8 @@ export function outputStamp(dir: string) {
     const entry = lstatSync(index === 0 ? dir : dir + sep + paths[index])
     if (entry.isSymbolicLink()) throw new Error('Linked output')
     metadata[index * 3] = entry.ino
-    metadata[index * 3 + 1] = entry.ctimeMs
+    // Publishing renames only the root, changing its ctime without changing its contents.
+    metadata[index * 3 + 1] = index === 0 ? entry.mtimeMs : entry.ctimeMs
     metadata[index * 3 + 2] = entry.size
   }
   for (let i = 0; i < paths.length; i++) update(i)
@@ -155,6 +164,7 @@ export async function stageText(
   ])
   if (app.status === 'rejected' || styles.status === 'rejected') return
 
+  const rootStamp = outputRootStamp(distDir)
   const stamp = outputStamp(distDir)
   if (stamp() !== snapshot.output) return
   const reused: string[] = []
@@ -198,7 +208,7 @@ export async function stageText(
   const header = llmsHeading(site, record) + '\n'
   const section = header + read(route).toString()
   // Refresh only reused paths to catch writes between the scan and the reads.
-  if (stamp(reused) !== snapshot.output) return
+  if (stamp(reused) !== snapshot.output || outputRootStamp(distDir) !== rootStamp) return
   const at = full.indexOf(section)
   if (at < 0 || at !== full.lastIndexOf(section)) return
   for (const path of [route, alias]) {

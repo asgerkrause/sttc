@@ -461,7 +461,11 @@ export function injectFontPreloads(shellHtml: string, hrefs: string[]) {
  * Bundles all component <style> blocks into dist/assets/css/components.{hash}.css.
  * Returns the hashed filename, or null when there are no styles to bundle.
  */
-export async function bundleComponentCss(blocks: CssBlock[], distCssDir: string): Promise<string | null> {
+export async function bundleComponentCss(
+  blocks: CssBlock[],
+  distCssDir: string,
+  write: (path: string, contents: string) => Promise<void> = writeFile,
+): Promise<string | null> {
   // Wipe any previous hashed components bundle so we don't leak stale files.
   for (const entry of await readdir(distCssDir).catch(() => [])) {
     if (/^components(\.[a-f0-9]+)?\.css$/i.test(entry)) {
@@ -476,7 +480,7 @@ export async function bundleComponentCss(blocks: CssBlock[], distCssDir: string)
   const hash = assetHash(minified)
   const filename = `components.${hash}.css`
   await mkdir(distCssDir, { recursive: true })
-  await writeFile(join(distCssDir, filename), minified)
+  await write(join(distCssDir, filename), minified)
   return filename
 }
 
@@ -484,6 +488,7 @@ export async function bundleRouteCss(
   slug: string,
   cssBlocks: string[],
   distCssDir: string,
+  write: (path: string, contents: string) => void = writeFileSync,
 ): Promise<RouteCssAsset | null> {
   const css = cssBlocks
     .map((block) => block.trim())
@@ -498,7 +503,7 @@ export async function bundleRouteCss(
   const filename = `${base}.${hash}.css`
   const routesDir = join(distCssDir, 'routes')
   mkdirSync(routesDir, { recursive: true })
-  writeFileSync(join(routesDir, filename), minified)
+  write(join(routesDir, filename), minified)
   return { href: `/assets/css/routes/${filename}`, filename }
 }
 

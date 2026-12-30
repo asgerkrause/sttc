@@ -377,7 +377,12 @@ function sitemapLastModified(route: SitemapRoute) {
   return typeof route === 'string' ? undefined : route.lastModified
 }
 
-export async function writeSitemap(distDir: string, siteUrl: string, routes: SitemapRoute[]) {
+export async function writeSitemap(
+  distDir: string,
+  siteUrl: string,
+  routes: SitemapRoute[],
+  write: (path: string, contents: string) => Promise<void> = writeFile,
+) {
   const entries = new Map<string, string | undefined>()
   for (const route of routes) {
     const slug = sitemapSlug(route)
@@ -395,10 +400,15 @@ export async function writeSitemap(distDir: string, siteUrl: string, routes: Sit
 ${lines.join('\n')}
 </urlset>
 `
-  await writeFile(join(distDir, 'sitemap.xml'), xml)
+  await write(join(distDir, 'sitemap.xml'), xml)
 }
 
-export async function writeRobots(distDir: string, siteUrl: string, groups: RobotsGroup[] = []) {
+export async function writeRobots(
+  distDir: string,
+  siteUrl: string,
+  groups: RobotsGroup[] = [],
+  write: (path: string, contents: string) => Promise<void> = writeFile,
+) {
   const sitemap = absoluteUrl(siteUrl, '/sitemap.xml')
   const configured = groups.length ? groups : [{ userAgents: ['*'], allow: ['/'] }]
   const lines = configured.flatMap((group, index) => [
@@ -408,5 +418,5 @@ export async function writeRobots(distDir: string, siteUrl: string, groups: Robo
     ...(group.allow?.length || group.disallow?.length ? (group.allow ?? []) : ['/']).map((path) => `Allow: ${path}`),
     ...(group.disallow ?? []).map((path) => `Disallow: ${path}`),
   ])
-  await writeFile(join(distDir, 'robots.txt'), `${lines.join('\n')}\n\nSitemap: ${sitemap}\n`)
+  await write(join(distDir, 'robots.txt'), `${lines.join('\n')}\n\nSitemap: ${sitemap}\n`)
 }

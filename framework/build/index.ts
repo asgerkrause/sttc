@@ -82,6 +82,7 @@ import { routeSchemaExtras, writeDiscovery, type RouteRecord } from './discovery
 import type { ComposeInstance, PostBody } from './compose'
 import { writeComponentsReadme } from './docs'
 import { identity, outputStamp, publishText, pageMarkup, stageText, type Snapshot } from './incremental'
+import { pageDigest, pageInput, stageStyles, styleInputs, styleOutputs } from './styles-edit'
 import { buildYear, discoverSourceRoutes } from './source-files'
 import { RouteGraph } from './route-graph'
 import { publicPathFromSlug } from '../runtime/lib/paths.js'
@@ -293,6 +294,7 @@ function writeStaticRoutes(
       .map((record) => [record.slug, record.title]),
   ),
   dependencies?: DependencyCapture,
+  write: (path: string, contents: string) => void = writeFileSync,
 ) {
   const shell = typeof shellHtml === 'string' ? splitShell(shellHtml) : shellHtml
   for (const record of records) {
@@ -311,9 +313,9 @@ function writeStaticRoutes(
     }
     const path = publicRoutePath(distDir, record.slug)
     mkdirSync(join(path, '..'), { recursive: true })
-    writeFileSync(path, html)
+    write(path, html)
     // Hosts serve a root 404.html for unmatched paths (Vercel, Netlify, static file servers).
-    if (record.slug === '404') writeFileSync(join(distDir, '404.html'), html)
+    if (record.slug === '404') write(join(distDir, '404.html'), html)
   }
   return titlesBySlug
 }
@@ -662,7 +664,14 @@ async function checkedBuild(
       snapshot = state
     }
     let changed: Awaited<ReturnType<typeof stageText>>
-    if (capture && current && edit) {
+    let styled: Awaited<ReturnType<typeof stageStyles>>
+    if (capture && current && edit?.source === 'src/styles.css') {
+      styled = await stageStyles(context, stageContext, edit.snapshot, lock.check).catch(() => undefined)
+      if (styled) snapshot = styled.snapshot
+      else await rm(stageDir, { recursive: true, force: true })
+    } else if (capture && current && edit) {
+      // A page publication changes the inputs covered by the stylesheet proof.
+      delete edit.snapshot.styles
       snapshot = edit.snapshot
       changed = await stageText(context, stageDir, edit.source, snapshot, writeStaticRoutes).catch(() => undefined)
       if (!changed) {
@@ -675,6 +684,10 @@ async function checkedBuild(
     if (changed) {
       result = { timings: {}, routes: [changed.slug], totalMs: 0 }
       report = changed.report
+    } else if (styled) {
+      result = { timings: {}, routes: styled.routes, totalMs: 0 }
+      report = styled.report
+      for (const warning of styled.warnings) logger.warn(warning)
     } else {
       if (!preview) await seedBuildCache(context.distDir, stageDir, context.rootDir)
       const linkSources = new Map<string, BuildErrorFrame | null>()
@@ -700,15 +713,23 @@ async function checkedBuild(
         validatedBuildInputs: true,
         linkSources,
       }).finally(afterLaunch)
-      const publicPath = (message: string) => message.replaceAll(stageDir, () => context.distDir)
-      report.errors = report.errors.map(publicPath)
-      report.warnings = report.warnings.map(publicPath)
     }
+    const publicPath = (message: string) => message.replaceAll(stageDir, () => context.distDir)
+    report.errors = report.errors.map(publicPath)
+    report.warnings = report.warnings.map(publicPath)
     result.timings.lock = lockMs
     if (discovery?.launch) discovery.launch.checks = report
     await failOnReport(report, logger)
     result.timings.check = Math.round(performance.now() - t)
     t = performance.now()
+    // Fingerprint the checked stage before exposing it to writes in dist.
+    if (snapshot && !changed) {
+      try {
+        snapshot.output = outputStamp(stageDir)()
+      } catch {
+        snapshot = undefined
+      }
+    }
     if (current && !(await current())) throw superseded
     lock.check()
     if (!preview) {
@@ -723,7 +744,7 @@ async function checkedBuild(
     if (discovery?.source) discovery.published({ ...discovery.source, dist: context.distDir, routes: result.routes })
     if (snapshot && process.send) {
       try {
-        snapshot.output = changed ? changed.stamp(changed.files) : outputStamp(context.distDir)()
+        if (changed) snapshot.output = changed.stamp(changed.files)
         process.send(JSON.stringify(snapshot))
       } catch {}
     }
@@ -736,7 +757,9 @@ async function checkedBuild(
           .join(' · ') + ` · total ${result.totalMs}ms`,
       )
     } else {
-      logger.log(`built ${changed ? '1 route' : result.routes.length + ' routes'} in ${result.totalMs}ms`)
+      logger.log(
+        `built ${styled ? 'styles' : changed ? '1 route' : result.routes.length + ' routes'} in ${result.totalMs}ms`,
+      )
     }
     // Delete only on success. A failed restore must leave the backup intact.
     if (backupDir) await rm(backupDir, { recursive: true, force: true }).catch(() => {})
@@ -779,6 +802,8 @@ async function buildInto(
   discovery?: { source?: FeedSource },
 ): Promise<BuildResult> {
   assertImageApi()
+  const inputs = capture && styleInputs(context)
+  const outputs = inputs && styleOutputs(context.distDir)
   const dependencies = inspection?.current
 
   const t0 = performance.now()
@@ -898,8 +923,10 @@ async function buildInto(
   for (const owner of staticOwners) routeGraph.register(owner)
 
   const structures = new Map<string, string>()
+  const pageHashes: string[] = []
   const routeScripts = await mapConcurrent(sourceRoutes, IO_CONCURRENCY, async (route, index) => {
     const source = readFileSync(route.sourcePath, 'utf8')
+    if (inputs) pageHashes.push(pageInput(route.sourceRel, source))
     const structure = capture && pageMarkup(source)
     if (structure) structures.set(route.slug, structure)
     const routeRaw = markLines(source, 'links')
@@ -910,7 +937,7 @@ async function buildInto(
     })
     const { body: withoutScripts, scripts } = extractRouteTopScripts(routeHtml, route.sourceRel)
     const { html: body, css } = extractRouteStyleBlocks(withoutScripts)
-    const cssAsset = !planOnly && (await bundleRouteCss(route.slug, css, componentsCssDir))
+    const cssAsset = !planOnly && (await bundleRouteCss(route.slug, css, componentsCssDir, outputs?.writeSync))
     if (cssAsset) dependencies?.routeStyles.add(route.sourceRel)
     await routeGraph.compose(staticOwners[index]!, body, {
       headLinks: cssAsset ? [routeCssLink(cssAsset)] : undefined,
@@ -994,7 +1021,7 @@ async function buildInto(
 
   const usedComponents = new Set(componentUseCounts.keys())
   const usedCssBlocks = cssBlocks.filter(({ source }) => usedComponents.has(source.replace(/\.html$/i, '')))
-  const componentsCssFile = await bundleComponentCss(usedCssBlocks, componentsCssDir)
+  const componentsCssFile = await bundleComponentCss(usedCssBlocks, componentsCssDir, outputs?.write)
   const composedShell = injectFontPreloads(
     injectComponentStylesLink(
       injectGlobalStylesLink(composedShellWithoutStyles, projectCss?.filename ?? null),
@@ -1039,8 +1066,8 @@ async function buildInto(
       const owner = routeGraph.get(slug)
       if (owner) dependencies.route(owner, internalLinks)
     }
-  await writeSitemap(context.distDir, site.url, routeRecords.filter(isPublicRoute))
-  await writeRobots(context.distDir, site.url, site.robots?.groups)
+  await writeSitemap(context.distDir, site.url, routeRecords.filter(isPublicRoute), outputs?.write)
+  await writeRobots(context.distDir, site.url, site.robots?.groups, outputs?.write)
   const feedPosts = posts.map((post) => {
     const body = feedBodies.get(post.slug)
     if (!body) return post
@@ -1060,13 +1087,17 @@ async function buildInto(
   )
   const schemaExtrasBySlug = new Map([...routeExtrasBySlug].map(([slug, extras]) => [slug, extras.extraJsonLd]))
 
-  await writeDiscovery(context.distDir, {
-    site,
-    routes: routeRecords,
-    componentSchemas: schemas,
-    contentByslug,
-    routeExtrasBySlug,
-  })
+  await writeDiscovery(
+    context.distDir,
+    {
+      site,
+      routes: routeRecords,
+      componentSchemas: schemas,
+      contentByslug,
+      routeExtrasBySlug,
+    },
+    outputs?.write,
+  )
   tick('discovery', t)
 
   t = performance.now()
@@ -1079,6 +1110,7 @@ async function buildInto(
     noRuntime ? routeGraph : undefined,
     undefined,
     dependencies,
+    outputs?.writeSync,
   )
   if (capture) {
     const pages: Record<string, string> = Object.create(null)
@@ -1086,7 +1118,13 @@ async function buildInto(
       const structure = structures.get(record.slug)
       if (structure && Object.hasOwn(titles, record.slug)) pages[record.slug] = identity(structure, record)
     }
+    // A temporary content directory or CMS media root can disappear before the second source scan.
+    const staticOnly = contentRoutes.length === 0 && imageRoots.length === 1 && images.length === 0 && !encodePlan
     capture({
+      styles:
+        staticOnly && inputs && outputs && projectCss && !noRuntime && Bun.deepEquals(inputs, styleInputs(context))
+          ? { ...projectCss, reused: outputs.digest(), inputs: inputs.digest + pageDigest(pageHashes) }
+          : undefined,
       shell: shellWithApp,
       scripts: scriptBlocks,
       images: imageMeta,
