@@ -204,7 +204,9 @@ function parse(html: string, copies?: PostCopy[]) {
       // Leading indentation can be its own text node. Only nonblank output establishes visibility.
       if (
         part &&
-        (copy.started || decodeEntities(part).trim() || (!image && open.some((node) => node.name === 'pre')))
+        (copy.started ||
+          decodeEntities(part).trim() ||
+          (!image && open.some((node) => node.name === 'pre' || node.name === 'code')))
       ) {
         if (image) {
           // Keep the post's text in the alt only if the image itself survives conversion.
@@ -417,7 +419,10 @@ function tableCell(value: string) {
 
 function list(element: Element, rank: number, nested: boolean) {
   // Keep loose content beside items without counting it toward ordered list numbers.
-  const children = element.children.filter((child) => typeof child !== 'string' || child.trim())
+  // A template's post text arrives in an anonymous node. Whitespace alone never separates items.
+  const children = element.children.filter((child) =>
+    typeof child === 'string' ? child.trim() : child.name || child.children.join('').trim(),
+  )
   const direct = children.some((child) => typeof child !== 'string' && child.name === 'li')
   if (!direct && (element.name === 'menu' || children.some((child) => typeof child === 'string' || !child.name)))
     return `\n${renderAll(element, FLOW, nested)}\n`

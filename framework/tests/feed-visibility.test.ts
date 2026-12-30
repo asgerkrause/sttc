@@ -752,6 +752,7 @@ test.each([
   [omittedNote, article + lowerImage, noteExample],
   [omittedNote, article + `<img ${imageSource} alt="Poster: {{body | lower}}">`, noteExample],
   [omittedNote, '{{body}}{{body}}{{body | lower}}{{body | slug}}', noteExample],
+  ['&Tab;<i hidden>{{slot}}</i>', '<code>{{body}}</code>' + example, noteExample],
   ['&nbsp;', '{{body}}{{body | lower}}{{body | slug}}', noteExample],
   [omittedNote, article + article + '<dialog>{{body | lower}}</dialog>', ''],
   ['<div></div>', article, ''],
@@ -802,6 +803,58 @@ test('an image contributes only where Markdown actually renders it', async () =>
       await site.write({ 'src/templates/post.html': article + example })
       await site.build()
       expect(JSON.parse(await site.dist('feed.json'))).toMatchObject({ items: [{ content_text: body + '\n' }] })
+    },
+  )
+})
+
+test.each([
+  ['<ol start="4">{{body}}</ol>', '4. First\n5. Second'],
+  ['<ol start="4"><li>Chrome</li>{{body}}</ol>', '5. First\n6. Second'],
+  ['<ul>{{body}}</ul>', '- First\n- Second'],
+  ['<menu>{{body}}</menu>', '- First\n- Second'],
+])('post whitespace keeps list markers in %s', async (layout, expected) => {
+  await withSite(
+    {
+      ...files,
+      'src/components/Entry.html': '<li>{{slot}}</li>',
+      [note]: '<li hidden>{{slot}}</li>',
+      'src/templates/post.html': layout,
+    },
+    async (site) => {
+      for (const gap of ['', '\n', '\n\n']) {
+        const body = ['<Entry>First</Entry>', '<Entry>Second</Entry>', '<Note>OMIT</Note>'].join(gap)
+        await site.write({ 'content/posts/story.md': post(body) })
+        await site.build()
+        expect(JSON.parse(await site.dist('feed.json')).items[0].content_text).toBe(expected)
+        expect(await site.dist('insights/story/index.md')).toContain(expected)
+      }
+    },
+  )
+})
+
+test.each(['ul', 'ol'])('post whitespace cannot turn a wrapper into loose text under %s', async (tag) => {
+  const layout = `<${tag}>{{body}}</${tag}>`
+  await withSite(
+    {
+      ...files,
+      'src/components/Data.html': '<div>Only on page</div>',
+      'src/components/Copy.html': '{{slot}}',
+    },
+    async (site) => {
+      for (const gap of ['', '\n\n']) {
+        const body = '<Data />' + gap + '<Note>Hidden</Note>'
+        await site.write({ 'content/posts/story.md': post(body), 'src/templates/post.html': layout })
+        await site.build()
+        expect(JSON.parse(await site.dist('feed.json')).items[0].content_text).toBe('')
+        await site.write({ 'src/templates/post.html': layout + example })
+        await site.build()
+        expect(JSON.parse(await site.dist('feed.json')).items[0].content_text).toBe(
+          body.toLowerCase().replace('\n\n', '\n'),
+        )
+        await site.write({ 'content/posts/story.md': post('<Copy>Loose text</Copy>' + gap + '<Note>Hidden</Note>') })
+        await site.build()
+        expect(JSON.parse(await site.dist('feed.json')).items[0].content_text).toBe('Loose text')
+      }
     },
   )
 })
@@ -1064,6 +1117,9 @@ test.each([
 })
 
 test.each([
+  ['<code>{{body}}</code>', '&Tab;', '\t'],
+  ['<code><span>{{body}}</span></code>', '&#32;'.repeat(4), '    '],
+  ['<code>{{body}}</code>', '&nbsp;', '\u00a0'],
   ['<pre>{{body}}</pre>', '&#32;'.repeat(4), '    '],
   ['<pre><code>{{body}}</code></pre>', '&Tab;', '\t'],
   ['<pre>Prefix{{body}}Suffix</pre>', '&nbsp;', '\u00a0'],
@@ -1655,6 +1711,9 @@ test.each(['<code>{{body}}</code>', '<code><span>{{body}}</span></code>', '<Snip
       async (site) => {
         await site.build()
         expect(JSON.parse(await site.dist('feed.json')).items[0].content_text).toBe('str.replaceAll("\u00a0", " ")')
+        await site.write({ [story]: post('<Copy>&Tab;<i hidden>OMIT</i>echo hello</Copy>') })
+        await site.build()
+        expect(JSON.parse(await site.dist('feed.json')).items[0].content_text).toBe('\techo hello')
         await site.write({ [story]: post('<Copy><br>print(1)<br><i hidden>OMIT</i></Copy>') })
         await site.build()
         expect(JSON.parse(await site.dist('feed.json')).items[0].content_text).toBe('print(1)')
