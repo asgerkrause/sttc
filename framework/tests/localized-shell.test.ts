@@ -466,6 +466,8 @@ for (const runtime of [undefined, 'none']) {
 
   test(`og:locale follows the rejected tag through shell composition (${mode})`, async () => {
     const file = 'src/shell.html'
+    const slash = '<meta/property="og:locale" content="en_US">'
+    const conditional = '<meta{#if isLocale.da-DK} property="og:locale"{:else} name="author"{/if} content="en_US">'
     const meta = '<meta property="og:locale" content="en_US">'
     const example = (tag: string) => `<Example>${tag}</Example>`
     await withSite(
@@ -476,10 +478,12 @@ for (const runtime of [undefined, 'none']) {
         'src/components/Generated.html': meta,
       },
       async ({ build, write }) => {
-        for (const before of [
-          example(meta),
-          example(meta.replace('en_US', 'da_DK')),
-          '<meta name="generator" property="og:locale" content="Other">',
+        for (const [before, active] of [
+          [example(meta), meta],
+          [example(meta), slash],
+          [example(conditional), conditional],
+          [example(meta.replace('en_US', 'da_DK')), meta],
+          ['<meta name="generator" property="og:locale" content="Other">', meta],
         ]) {
           const source = (tag: string) =>
             shell.replace(
@@ -488,7 +492,7 @@ for (const runtime of [undefined, 'none']) {
             )
           await write({ [file]: source('') })
           await build()
-          for (const tag of [meta, `<noscript>${meta}</noscript>`, '<Generated />']) {
+          for (const tag of [active, `<noscript>${active}</noscript>`, '<Generated />']) {
             await write({ [file]: source(tag) })
             await expect(build()).rejects.toMatchObject({
               file,

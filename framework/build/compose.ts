@@ -1343,7 +1343,7 @@ export function createComposer(
     // copy, then carry each opening "<" through the real slot and generator edits.
     let ranges: PostRanges | undefined
     if (locale && /property\s*=/i.test(substituted) && /og:locale|&#|&colon;/i.test(substituted)) {
-      const marked = source.replace(/<meta\s/gi, (tag: string, at: number) => slotMark(at) + tag)
+      const marked = source.replace(/<meta/gi, (tag: string, at: number) => slotMark(at) + tag)
       const selected =
         source === raw
           ? marked
