@@ -109,6 +109,8 @@ Unassigned paths use the site locale or `en`. The manifest and route JSON report
 
 Each public post carries its language in RSS `<item xml:lang="da-DK">` and JSON Feed `items[].language`. If all public posts share one language, RSS `<channel>` and JSON Feed also report it in `language`. Mixed feeds omit the feed-wide field. With no public posts, STTC writes neither feed.
 
+With localization enabled, `bun run check --skip-build --json` compares the published language fields with `src/site.json`. It checks each feed against public posts by canonical URL, including custom post paths. These checks still run with `--allow-broken-links`. Rebuild after changing an assignment or post visibility.
+
 ### Feed content and visibility
 
 JSON Feed keeps source Markdown with normalized image paths. Posts without components keep that source even if the template or shell hides the body. Escaped markup and code examples count as ordinary Markdown.

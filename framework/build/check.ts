@@ -33,11 +33,19 @@ import { createBuildContext, type BuildContext, type BuildLogger } from './build
 import { findDistFile, requestPath } from './dist-file'
 import { loadRedirects, publishedTable, readPublishedRedirects } from './redirects'
 import { loadSiteConfig, localization, type BuildSiteConfig } from './site-config'
-import { markupTokens, matchesAlternates, metadataTokens, readSitemap, translationHead } from './localization'
+import {
+  activeTokens,
+  markupTokens,
+  matchesAlternates,
+  metadataTokens,
+  readSitemap,
+  translationHead,
+  validNamespace,
+} from './localization'
 import { IO_CONCURRENCY, mapConcurrent } from './concurrency'
 import { extractInlineScripts } from './extract-js'
 import { decodeEntities } from './html'
-import { absoluteUrl, authorsFor } from './seo'
+import { absoluteUrl, authorsFor, buildSchemaGraph } from './seo'
 import {
   blankComments,
   documentTokens,
@@ -74,7 +82,8 @@ export async function runChecks(opts: CheckOptions = {}): Promise<CheckReport> {
   const warn = (m: string) => warnings.push(m)
 
   const site = await checkSiteJson(context.srcDir, fail)
-  const localized = !!site?.[localization]
+  const expectedSite = site?.[localization] && siteSchema(site)
+  const localized = !!expectedSite
   const compiled = await checkSourceContracts(context, fail, warn, !!opts.validatedBuildInputs, site)
   const drafts =
     site?.redirects || opts.launch
@@ -93,7 +102,7 @@ export async function runChecks(opts: CheckOptions = {}): Promise<CheckReport> {
     files.publicPages,
     (page, readFailure) => ({
       readFailure,
-      ...pageChecks(page, !!opts.allowBrokenLinks, site?.url, localized),
+      ...pageChecks(page, !!opts.allowBrokenLinks, site?.url, expectedSite),
       launch: opts.launch ? inspectLaunchPage(page) : undefined,
     }),
     opts.launch,
@@ -107,9 +116,28 @@ export async function runChecks(opts: CheckOptions = {}): Promise<CheckReport> {
     site?.redirects ? context : null,
     new Set(drafts.map((route) => route.slug)),
   )
-  const frames = await checkBuiltFiles(context.distDir, files, fail, pages, moves, site, opts.linkSources)
+  // Standalone checks already compiled the sources. A checked build must not run loaders again.
+  const posts = new Map<string, PostOwner>()
+  if (localized) {
+    const sources: (ContentIdentities[number] & { body?: string })[] =
+      compiled ?? (await contentIdentities(context.rootDir, fail))
+    for (const { collection, draft, slug, body } of sources) {
+      if (collection === 'posts' && (!draft || process.env.SNZ_DEV))
+        posts.set(slug, { draft, published: body === undefined ? undefined : !isUnlisted(body) })
+    }
+  }
+  const frames = await checkBuiltFiles(
+    context.distDir,
+    files,
+    fail,
+    pages,
+    moves,
+    site,
+    opts.linkSources,
+    posts.has('404'),
+  )
   await checkEmittedFiles(context.distDir, context.srcDir, fail, opts.launch ? warn : () => {}, pages)
-  await checkDiscoveryArtifacts(context, site, fail, pages)
+  await checkDiscoveryArtifacts(context, site, fail, pages, posts)
   if (opts.launch) {
     await checkLaunchReadiness(context, fail, warn, pages, site)
     await checkDraftLeakage(context, fail, drafts)
@@ -179,7 +207,7 @@ function readPage(file: string, html: string, launch: boolean, localized = false
     const name = token.name.toLowerCase()
     if (!token.selfClosing && (name === 'svg' || (localized && name === 'math')))
       foreignDepth = Math.max(0, foreignDepth + (token.kind === 'open' ? 1 : -1))
-    if (localized && name === 'template' && !token.selfClosing)
+    if (localized && name === 'template' && !token.selfClosing && !('foreign' in token && token.foreign))
       templateDepth = Math.max(0, templateDepth + (token.kind === 'open' ? 1 : -1))
     if (token.kind === 'open' || token.kind === 'raw') {
       if (name === 'title' && (foreignDepth || templateDepth)) continue
@@ -316,10 +344,19 @@ function imageSizeWarnings({ file, html, tags }: Page) {
   return warnings
 }
 
-function inspectBuiltPage({ file, html, tokens, tags }: Page, allowBrokenLinks: boolean, siteUrl?: string) {
+function inspectBuiltPage(
+  { file, html, tokens, tags }: Page,
+  allowBrokenLinks: boolean,
+  siteUrl?: string,
+  localized = false,
+) {
   const errors: string[] = []
   if (!html) return { file, errors: [`missing ${file}`], assets: [], links: [], direct: [] }
-  const blocks = openTags(tags, 'script').filter((token) => attrOf(token, 'type') === 'application/ld+json')
+  const scripts =
+    localized && (tags.has('template') || tags.has('noscript'))
+      ? [...activeTokens(tokens)].filter((token) => token.kind === 'raw' && token.name === 'script')
+      : openTags(tags, 'script')
+  const blocks = scripts.filter((token) => attrOf(token, 'type') === 'application/ld+json')
   if (blocks.length === 0) errors.push(`${file}: no application/ld+json`)
   for (const { body } of blocks) {
     try {
@@ -336,12 +373,12 @@ function inspectBuiltPage({ file, html, tokens, tags }: Page, allowBrokenLinks: 
   return { file, errors, assets: pageAssetRefs(tokens, siteUrl), links, direct }
 }
 
-function pageChecks(page: Page, allowBrokenLinks: boolean, siteUrl?: string, localized = false) {
+function pageChecks(page: Page, allowBrokenLinks: boolean, siteUrl?: string, expectedSite?: SiteSchema) {
   return {
-    ...inspectBuiltPage(page, allowBrokenLinks, siteUrl),
+    ...inspectBuiltPage(page, allowBrokenLinks, siteUrl, !!expectedSite),
     imageWarnings: imageSizeWarnings(page),
     emitted: inspectEmittedPage(page),
-    discovery: readDiscoveryHead(page, localized),
+    discovery: readDiscoveryHead(page, expectedSite),
   }
 }
 
@@ -418,6 +455,7 @@ async function checkBuiltFiles(
   moves: Set<string>,
   site?: BuildSiteConfig,
   linkSources?: Map<string, BuildErrorFrame | null>,
+  errorPost = false,
 ) {
   const siteUrl = site?.url
   if (!(await isFile(join(distDir, '404.html')))) {
@@ -439,13 +477,40 @@ async function checkBuiltFiles(
   // Raw public files receive placeholder checks. The host’s 404 copy must also stay outside translation groups.
   const extraResults = await mapConcurrent(extraHtml, IO_CONCURRENCY, async (file) => {
     const html = await readFile(file, 'utf8').catch(() => null)
-    if (!html) return []
+    if (!html)
+      return site?.[localization] && file === join(distDir, '404.html')
+        ? [file + ': empty or unreadable localized error page']
+        : []
     const errors = placeholderErrors(file, blankComments(html))
-    if (
-      file === join(distDir, '404.html') &&
-      !matchesAlternates([], translationHead(html, !!site?.[localization]).alternates)
-    )
+    if (file !== join(distDir, '404.html')) return errors
+    const head = translationHead(html, !!site?.[localization])
+    if (!matchesAlternates([], head.alternates))
       errors.push(`${file}: route /404/ hreflang links are not allowed on the error page`)
+    const language = site?.[localization]?.forPath('/404/')
+    if (site && language) {
+      const discovery = readDiscoveryHead(
+        readPage(file, html, false, true),
+        siteSchema(site),
+        absoluteUrl(site.url, '/404.html'),
+      )
+      const actual = discovery.language
+      const canonical = absoluteUrl(site.url, '/404/')
+      if (errorPost && actual?.graph.get(canonical + '#article')?.inLanguage !== language.locale)
+        errors.push(file + ': HTML JSON-LD #article requires inLanguage ' + language.locale)
+      if (
+        actual?.lang !== language.locale ||
+        actual.og !== language.ogLocale ||
+        !matchesPage(
+          actual.graph.get(canonical + '#webpage'),
+          language.locale,
+          discovery,
+          errorPost ? actual.modified : undefined,
+        )
+      )
+        errors.push(
+          `${file}: expected HTML lang and connected WebPage inLanguage ${language.locale} and og:locale ${language.ogLocale}`,
+        )
+    }
     return errors
   })
   for (const errors of extraResults) {
@@ -825,7 +890,7 @@ function inspectEmittedPage({ file, html, tags, tokens }: Page) {
     )
   }
 
-  for (const script of documentTokens(tokens)) {
+  for (const script of activeTokens(tokens)) {
     const name = script.name.toLowerCase()
     if (script.kind === 'close' && name === 'head') break
     if (name !== 'script' || (script.kind !== 'raw' && script.kind !== 'open')) continue
@@ -1189,6 +1254,7 @@ function privateAttrUrl({ file, html, tokens }: Page) {
 }
 
 type ContentIdentities = Awaited<ReturnType<typeof contentIdentities>>
+type PostOwner = { draft: boolean; published: boolean | undefined }
 
 // SEO begins the route block. Include the shell suffix so even unmarked
 // draft markup after the last SEO tag invalidates an otherwise exact match.
@@ -1207,7 +1273,7 @@ async function matchesUnlistedIndex(context: BuildContext, page: Page, source: s
   const { html } = page
   for (const path of [routeJsonPathFromSlug(slug), routeMarkdownPathFromSlug(slug), publicMarkdownPathFromSlug(slug)])
     if (await isFile(join(context.distDir, path))) return false
-  const [open, close, ...rest] = [...documentTokens(page.tokens)].filter((token) => token.name.toLowerCase() === 'main')
+  const [open, close, ...rest] = [...activeTokens(page.tokens)].filter((token) => token.name.toLowerCase() === 'main')
   if (open?.kind !== 'open' || close?.kind !== 'close' || rest.length) return false
   const { templates, schemas, scripts, data } = await prepareComponents(context.componentsDir, context.rootDir)
   const instances: ComposeInstance[] = []
@@ -1448,6 +1514,7 @@ function discoveryRoute(value: unknown, file: string, fail: (m: string) => void)
       return {
         slug,
         id,
+        locale: value.locale,
         path,
         canonical,
         title,
@@ -1465,7 +1532,240 @@ function discoveryRoute(value: unknown, file: string, fail: (m: string) => void)
   return undefined
 }
 
-function readDiscoveryHead(page: Page, localized = false) {
+function rssLanguages(xml: string) {
+  // RSS 2.0 elements are unqualified. Check every level of the path, including
+  // ancestors that could change the inherited default namespace or xml:lang.
+  function rssElement(node: Bun.XML.Node) {
+    return (
+      !node.attributes.xmlns &&
+      Object.entries(node.attributes).every(([key, uri]) => !key.startsWith('xmlns:') || validNamespace(key, uri))
+    )
+  }
+  function children(parent: Bun.XML.Node, name: string) {
+    return parent.children
+      .filter((child) => typeof child !== 'string' && 'name' in child)
+      .filter((child) => child.name === name)
+  }
+  function field(parent: Bun.XML.Node, name: string) {
+    const nodes = children(parent, name)
+    if (!nodes.length) return undefined
+    const [node] = nodes
+    if (!rssElement(node) || nodes.length !== 1 || node.children.some((child) => typeof child !== 'string')) return null
+    return node.children.join('')
+  }
+  const root = Bun.XML.parse(xml, { compact: false })
+  const channels = children(root, 'channel')
+  if (root.name !== 'rss' || channels.length !== 1) return
+  const [channel] = channels
+  const items = children(channel, 'item')
+  if (!rssElement(root) || !rssElement(channel) || !items.every(rssElement)) return
+  return {
+    language: field(channel, 'language'),
+    items: items.map((item) => ({
+      url: field(item, 'link'),
+      id: field(item, 'guid'),
+      language: item.attributes['xml:lang'],
+    })),
+  }
+}
+
+function checkFeedLanguages(distDir: string, expected: Map<string, string>, fail: (message: string) => void) {
+  const locales = new Set(expected.values())
+  const shared = locales.size === 1 ? [...locales][0] : undefined
+  for (const file of ['feed.json', 'feed.xml']) {
+    const text = readText(join(distDir, file))
+    if (!expected.size) {
+      if (text !== null) fail(file + ': remove feed without public posts')
+      continue
+    }
+    let feed: unknown
+    try {
+      if (text !== null) feed = file === 'feed.json' ? JSON.parse(text) : rssLanguages(text)
+    } catch {
+      // Report both formats through the same diagnostic.
+    }
+    if (!jsonObject(feed) || !Array.isArray(feed.items)) {
+      fail(file + ': missing or invalid post feed')
+      continue
+    }
+    if (feed.language !== shared)
+      fail(file + (shared ? ': language must be ' + shared : ': omit language for mixed posts'))
+    const missing = new Map(expected)
+    for (const item of feed.items) {
+      if (!jsonObject(item) || typeof item.url !== 'string' || item.id !== item.url) {
+        fail(file + ': each post needs matching canonical URL and ID')
+        continue
+      }
+      const locale = missing.get(item.url)
+      if (!locale) fail(file + ': unexpected or duplicate post ' + item.url)
+      else if (item.language !== locale) fail(file + ': ' + item.url + ' requires language ' + locale)
+      missing.delete(item.url)
+    }
+    for (const url of missing.keys()) fail(file + ': missing public post ' + url)
+  }
+}
+
+// The renderer emits direct Schema.org graph nodes. Authored facts may refer to
+// them, but cannot supply a missing renderer node or contradict its language.
+const schemaContext = 'https://schema.org'
+
+// Derive shared claims from the same configuration as the renderer. Additional
+// authored facts may extend these nodes but cannot replace required fields.
+function siteSchema(site: BuildSiteConfig) {
+  const graph = buildSchemaGraph(site, { canonical: site.url, title: site.name, description: site.description })
+  const website = absoluteUrl(site.url, '/#website')
+  const organization = absoluteUrl(site.url, '/#organization')
+  const nodes = graph['@graph'].filter((node) => node['@id'] === organization || node['@id'] === website)
+  return { nodes, website, organization }
+}
+type SiteSchema = ReturnType<typeof siteSchema>
+
+function containsClaims(actual: unknown, expected: unknown): boolean {
+  if (!jsonObject(expected)) return Bun.deepEquals(actual, expected)
+  return jsonObject(actual) && Object.entries(expected).every(([key, value]) => containsClaims(actual[key], value))
+}
+
+const sameText = (value: string) => value.replace(/\s+/g, ' ').trim()
+
+function matchesPage(
+  node: Record<string, unknown> | undefined,
+  locale: string,
+  route: { title: string; description: string },
+  modified?: string,
+) {
+  return (
+    node?.inLanguage === locale &&
+    typeof node.name === 'string' &&
+    sameText(node.name) === sameText(route.title) &&
+    typeof node.description === 'string' &&
+    sameText(node.description) === sameText(route.description) &&
+    (!modified || node.dateModified === modified)
+  )
+}
+
+function graphLanguages(graph: unknown, base: string, site: SiteSchema, extras: unknown[] = []) {
+  const owners = new Map<string, Record<string, unknown> | undefined>()
+  const claims = new Map<string, string | undefined>()
+  const generated =
+    jsonObject(graph) && graph['@context'] === schemaContext && Array.isArray(graph['@graph']) ? graph['@graph'] : []
+  const connected = site.nodes.every((expected) =>
+    generated.some(
+      (node: unknown) =>
+        jsonObject(node) &&
+        (node['@context'] === undefined || node['@context'] === schemaContext) &&
+        containsClaims(node, expected),
+    ),
+  )
+  for (const node of generated) {
+    if (!jsonObject(node) || typeof node.url !== 'string' || !Object.hasOwn(node, 'inLanguage')) continue
+    const article = node['@type'] === 'BlogPosting'
+    if (!article && node['@type'] !== 'WebPage') continue
+    const id = node.url + (article ? '#article' : '#webpage')
+    if (node['@id'] !== id) continue
+    // A component may add facts for this same ID before or after the renderer.
+    // Count only complete candidates. All language claims are checked below.
+    const complete =
+      typeof node.description === 'string' &&
+      typeof node[article ? 'headline' : 'name'] === 'string' &&
+      (node['@context'] === undefined || node['@context'] === schemaContext) &&
+      (article
+        ? jsonObject(node.mainEntityOfPage) &&
+          node.mainEntityOfPage['@id'] === node.url + '#webpage' &&
+          jsonObject(node.publisher) &&
+          node.publisher['@id'] === site.organization
+        : connected && jsonObject(node.isPartOf) && node.isPartOf['@id'] === site.website)
+    if (complete) owners.set(id, owners.has(id) ? undefined : node)
+  }
+
+  const pending = [graph, ...extras].map((node) => ({ node, base }))
+  while (pending.length) {
+    const current = pending.pop()
+    if (!current) break
+    const { node } = current
+    if (Array.isArray(node)) {
+      for (const child of node) pending.push({ node: child, base: current.base })
+      continue
+    }
+    if (!jsonObject(node)) continue
+    const context = node['@context']
+    const local = jsonObject(context) ? context['@base'] : undefined
+    const effective =
+      typeof local === 'string'
+        ? (URL.parse(local, current.base)?.href ?? current.base)
+        : local === null
+          ? 'about:blank'
+          : current.base
+    for (const [key, child] of Object.entries(node)) {
+      if (key !== '@context' && typeof child === 'object') pending.push({ node: child, base: effective })
+    }
+    if (typeof node['@id'] !== 'string' || !Object.hasOwn(node, 'inLanguage')) continue
+    const id = URL.parse(node['@id'], effective)?.href
+    if (!id || (!id.endsWith('#article') && !id.endsWith('#webpage'))) continue
+    const agrees = !claims.has(id) || claims.get(id) === node.inLanguage
+    claims.set(id, agrees && typeof node.inLanguage === 'string' ? node.inLanguage : undefined)
+  }
+  for (const [id, node] of owners) if (claims.get(id) !== node?.inLanguage) owners.set(id, undefined)
+  return { owners, claims }
+}
+
+function pageLanguages(
+  head: ReturnType<typeof translationHead>,
+  tokens: Iterable<HtmlToken>,
+  documentUrl: string,
+  site: SiteSchema,
+) {
+  const { lang, og, graphIndex } = head.language ?? {}
+  let generated: Record<string, unknown> | null | undefined
+  const extras: unknown[] = []
+  let base: string | undefined
+  for (const token of activeTokens(tokens)) {
+    if (
+      base === undefined &&
+      token.name === 'base' &&
+      token.kind === 'open' &&
+      !('foreign' in token && token.foreign)
+    ) {
+      const href = attrOf(token, 'href')
+      if (href !== undefined) {
+        const url = URL.parse(href, documentUrl)
+        base = url?.protocol === 'data:' || url?.protocol === 'javascript:' ? documentUrl : (url?.href ?? 'about:blank')
+      }
+    }
+    if (
+      token.kind !== 'raw' ||
+      token.name !== 'script' ||
+      !/^[\t\n\f\r ]*application\/ld\+json[\t\n\f\r ]*(?:;|$)/i.test(attrOf(token, 'type') ?? '')
+    )
+      continue
+    const owned = token.index === graphIndex
+    try {
+      const parsed: unknown = JSON.parse(token.body)
+      if (owned) generated = jsonObject(parsed) ? parsed : null
+      else extras.push(parsed)
+    } catch {
+      // Malformed authored examples cannot claim an ID or replace the generated graph.
+      if (owned) generated = null
+    }
+  }
+  const { owners } = graphLanguages(generated, base ?? documentUrl, site, extras)
+  // Do not mistake authored additions to a page for another copy of the renderer block.
+  if (extras.some((extra) => Bun.deepEquals(extra, generated))) owners.clear()
+  // enrichRouteHead copies the first BlogPosting date, never an authored meta tag.
+  const article: unknown = Array.isArray(generated?.['@graph'])
+    ? generated['@graph'].find((node: unknown) => jsonObject(node) && node['@type'] === 'BlogPosting')
+    : undefined
+  const modified =
+    jsonObject(article) &&
+    typeof article['@id'] === 'string' &&
+    owners.get(article['@id']) === article &&
+    typeof article.dateModified === 'string'
+      ? article.dateModified
+      : undefined
+  return { lang, og, graph: owners, modified }
+}
+
+function readDiscoveryHead(page: Page, expectedSite?: SiteSchema, documentUrl?: string) {
+  const localized = !!expectedSite
   const { head } = page
   const active =
     localized && (page.tags.has('template') || page.tags.has('noscript'))
@@ -1503,6 +1803,9 @@ function readDiscoveryHead(page: Page, localized = false) {
   const [title] = openTags(head, 'title')
   return {
     links,
+    language: expectedSite
+      ? pageLanguages(translations, page.tokens, documentUrl ?? links.get('canonical:')?.[0] ?? '', expectedSite)
+      : undefined,
     alternates: translations.alternates,
     unlisted,
     markedSlug: (root && attrOf(root, 'data-snz-route')) ?? '',
@@ -1517,6 +1820,7 @@ async function checkDiscoveryArtifacts(
   site: BuildSiteConfig | undefined,
   fail: (m: string) => void,
   pages: { file: string; discovery: ReturnType<typeof readDiscoveryHead>; readFailure?: PageReadFailure }[],
+  posts: ReadonlyMap<string, PostOwner>,
 ) {
   const { distDir } = context
   for (const rel of ['llms.txt', 'llms-full.txt', 'site.manifest.json', 'site.jsonld']) {
@@ -1548,9 +1852,13 @@ async function checkDiscoveryArtifacts(
       fail(error.toPretty())
     }
   }
+  const expectedSite = languages && siteSchema(site)
+  const siteGraph =
+    expectedSite &&
+    graphLanguages(discoveryJson(distDir, 'site.jsonld', fail), absoluteUrl(site.url, '/site.jsonld'), expectedSite)
+      .owners
   const sitemapEntries = readSitemap(sitemap, !!languages)
   if (!sitemapEntries) fail('dist/sitemap.xml hreflang validation failed: invalid sitemap XML or link structure')
-  const sameText = (value: string) => value.replace(/\s+/g, ' ').trim()
   const sameDate = (a: string | undefined, b: string | undefined) =>
     a === b || (a !== undefined && b !== undefined && Number.isFinite(Date.parse(a)) && Date.parse(a) === Date.parse(b))
   const routesBySlug = Map.groupBy(routes, (route) => route.slug)
@@ -1578,6 +1886,37 @@ async function checkDiscoveryArtifacts(
       const target = await findDistFile(distDir, requestPath(new Request(canonical)))
       if (target?.path !== path + 'index.html') problem('hreflang target does not resolve to its own index.html')
     }
+    const language = languages?.forPath(path)
+    if (language) {
+      if (discovery.language?.lang !== language.locale) problem('HTML lang must be ' + language.locale)
+      if (discovery.language?.og !== language.ogLocale) problem('expected one og:locale of ' + language.ogLocale)
+      const post = posts.has(slug)
+      const pageDate = post ? discovery.language?.modified : undefined
+      for (const suffix of post ? ['#webpage', '#article'] : ['#webpage']) {
+        const id = canonical + suffix
+        const requirement =
+          id +
+          ' requires inLanguage ' +
+          language.locale +
+          (suffix === '#webpage' ? ' and matching route SEO with a WebSite linked to the configured Organization' : '')
+        const htmlNode = discovery.language?.graph.get(id)
+        const siteNode = siteGraph?.get(id)
+        // Only the HTML WebPage carries the article modification date.
+        const page = suffix === '#webpage'
+        if (
+          page ? !matchesPage(htmlNode, language.locale, discovery, pageDate) : htmlNode?.inLanguage !== language.locale
+        )
+          problem('HTML JSON-LD ' + requirement)
+        if (
+          !unlisted &&
+          slug !== '404' &&
+          (page
+            ? !matchesPage(siteNode, language.locale, { title, description })
+            : siteNode?.inLanguage !== language.locale)
+        )
+          problem('site.jsonld ' + requirement)
+      }
+    }
     if (slug !== '404' && unlisted) noindexSlugs.add(slug)
     if (slug === '404' || unlisted) return errors
     publicSlugs.add(slug)
@@ -1596,6 +1935,18 @@ async function checkDiscoveryArtifacts(
     const metadataJson = discoveryJson(distDir, metadataFile, fail)
     const metadata = metadataJson && discoveryRoute(metadataJson, metadataFile, fail)
     if (metadataJson && metadataJson.schemaVersion !== 2) problem(`${metadataFile}: unsupported schemaVersion`)
+    if (language && expectedSite) {
+      const { owners, claims } = graphLanguages(
+        { '@context': schemaContext, '@graph': metadataJson?.extraJsonLd },
+        absoluteUrl(site.url, expectedRepresentations.metadata),
+        expectedSite,
+      )
+      const pageId = canonical + '#webpage'
+      if (claims.has(pageId) && claims.get(pageId) !== language.locale)
+        problem(metadataFile + ': conflicting #webpage inLanguage, expected ' + language.locale)
+      if (posts.has(slug) && owners.get(canonical + '#article')?.inLanguage !== language.locale)
+        problem(metadataFile + ': expected canonical BlogPosting #article with inLanguage ' + language.locale)
+    }
     // The HTML is this page, and the Markdown is read below.
     if (!metadataJson && !(await linkExists(distDir, expectedRepresentations.metadata)))
       problem(`missing route representation ${expectedRepresentations.metadata}`)
@@ -1605,6 +1956,8 @@ async function checkDiscoveryArtifacts(
       ['metadata', metadata],
     ] as const) {
       if (!route) continue
+      if (language && route.locale !== language.locale)
+        problem((label === 'manifest' ? 'site.manifest.json' : metadataFile) + ' locale must be ' + language.locale)
       if (
         route.slug !== slug ||
         route.path !== path ||
@@ -1642,6 +1995,18 @@ async function checkDiscoveryArtifacts(
       ? '\n  hint: The page has a noindex robots meta tag. Use <SEO ... unlisted /> in its head instead, or remove the tag.'
       : ''
     fail(`site.manifest.json: route ${route.path} is not a public built page${hint}`)
+  }
+  if (languages) {
+    const expected = new Map<string, string>()
+    for (const [slug, { draft, published }] of posts) {
+      if (draft || slug === '404') continue
+      const path = publicPathFromSlug(slug)
+      const listed = publicSlugs.has(slug)
+      if (published !== undefined && published !== listed)
+        fail('feed.json and feed.xml: post visibility disagrees with source at ' + path)
+      if (listed && published !== false) expected.set(absoluteUrl(site.url, path), languages.forPath(path).locale)
+    }
+    checkFeedLanguages(distDir, expected, fail)
   }
   const publicCanonicals = new Set([...publicSlugs].map((slug) => absoluteUrl(site.url, publicPathFromSlug(slug))))
   for (const entry of sitemapEntries ?? []) {

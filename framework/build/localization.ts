@@ -191,10 +191,21 @@ function htmlIntegrationPoint(parent: string | undefined, name: string, attrs: s
   return /^(?:text\/html|application\/xhtml\+xml)$/i.test(decodeEntities(readAttr(attrs, 'encoding') ?? ''))
 }
 
+// These HTML tags exit foreign content up to the nearest integration point.
+function exitsForeignContent(name: string, attrs: string, closing: boolean) {
+  if (closing) return name === 'br' || name === 'p'
+  if (name === 'font') return ['color', 'face', 'size'].some((key) => readAttr(attrs, key) !== undefined)
+  return /^(?:b|big|blockquote|body|br|center|code|dd|div|dl|dt|em|embed|h[1-6]|head|hr|i|img|li|listing|menu|meta|nobr|ol|p|pre|ruby|s|small|span|strong|strike|sub|sup|table|tt|u|ul|var)$/.test(
+    name,
+  )
+}
+
 // Published HTML has no components. Attribute values end at their own quote,
 // even when they contain matching component names in separate tags. Retain
 // source offsets for the route head, title and main content comparisons.
-export function* markupTokens(html: string, scripting = false): Generator<HtmlToken> {
+type MarkupToken = HtmlToken & { foreign?: boolean }
+
+export function* markupTokens(html: string, scripting = false): Generator<MarkupToken> {
   // Only namespace boundaries change how we read text. An SVG foreignObject
   // can contain HTML, which can in turn contain another SVG or MathML tree.
   const scopes: string[] = []
@@ -215,7 +226,7 @@ export function* markupTokens(html: string, scripting = false): Generator<HtmlTo
   for (let match = opening.exec(html); match; match = opening.exec(html)) {
     const { index } = match
     const name = match[2]?.toLowerCase()
-    const parent = scopes.at(-1)
+    let parent = scopes.at(-1)
     if (!name) {
       if (parent && html.startsWith('<![CDATA[', index)) {
         const close = html.indexOf(']]>', index + 9)
@@ -232,8 +243,16 @@ export function* markupTokens(html: string, scripting = false): Generator<HtmlTo
     const tag = tagEnd(start)
     if (!tag) return
     const { end, slash } = tag
-    const attrs = html.slice(start, end - 1)
+    // readAttr uses JS whitespace. Protect non-HTML separators only in attributes,
+    // leaving text, script bodies and offsets in the original document unchanged.
+    const attrs = html.slice(start, end - 1).replace(/[^\S\t\n\f\r ]/g, (char) => '&#' + char.charCodeAt(0) + ';')
     opening.lastIndex = end
+    if ((parent === 'svg' || parent === 'math') && exitsForeignContent(name, attrs, !!match[1])) {
+      do {
+        scopes.pop()
+        parent = scopes.at(-1)
+      } while (parent === 'svg' || parent === 'math')
+    }
     const foreign = parent === 'svg' || parent === 'math'
     if (match[1]) {
       // An enclosing SVG can end with a title still open.
@@ -242,7 +261,8 @@ export function* markupTokens(html: string, scripting = false): Generator<HtmlTo
     } else if (!slash && (name === 'svg' || name === 'math' || htmlIntegrationPoint(parent, name, attrs))) {
       scopes.push(name)
     }
-    const token: HtmlToken = {
+    const token: MarkupToken = {
+      foreign,
       kind: match[1] ? 'close' : 'open',
       name,
       attrs,
@@ -272,11 +292,22 @@ export function* markupTokens(html: string, scripting = false): Generator<HtmlTo
   }
 }
 
+// HTML inert boundaries do not apply to foreign elements. In particular,
+// SVG title can contain live HTML, including a base or JSON-LD script.
+export function activeTokens(tokens: Iterable<MarkupToken>) {
+  return documentTokens(
+    Iterator.from(tokens).filter(
+      (token) =>
+        !token.foreign || !/^(?:template|textarea|title|noscript|iframe|xmp|noembed|noframes)$/.test(token.name),
+    ),
+  )
+}
+
 // Without scripting, noscript metadata is live. Keep the usual inert boundaries in the body.
 export function* metadataTokens(tokens: Iterable<HtmlToken>) {
   let head = true
   const visible = Iterator.from(tokens).filter((token) => !head || token.name.toLowerCase() !== 'noscript')
-  for (const token of documentTokens(visible)) {
+  for (const token of activeTokens(visible)) {
     const name = token.name.toLowerCase()
     if (name === 'body' || (token.kind === 'close' && name === 'head')) head = false
     yield token
@@ -316,9 +347,8 @@ export function noindex(content: string) {
 // Browsers attach link and meta tags to the head even after </head>, until the
 // body starts. Text can start the body even before the shell's opening <head>.
 export function translationHead(html: string, localized: boolean) {
-  if (!localized && !html.includes('data-snz-hreflang')) return { alternates: undefined, unlisted: false }
-  // readAttr uses JS whitespace. Protect non-HTML separators until entity decoding.
-  html = html.replace(/^\uFEFF/, '').replace(/[^\S\t\n\f\r ]/g, (char) => '&#' + char.charCodeAt(0) + ';')
+  if (!localized && !html.includes('data-snz-hreflang'))
+    return { alternates: undefined, unlisted: false, language: undefined }
   const withoutScripts = scanHead(html, localized)
   if (!/<noscript(?=[\t\n\f\r />])/i.test(html)) return withoutScripts
 
@@ -330,15 +360,19 @@ export function translationHead(html: string, localized: boolean) {
     withScripts.alternates !== null &&
     matchesAlternates(withScripts.alternates, withoutScripts.alternates)
   return {
+    language: Bun.deepEquals(withScripts.language, withoutScripts.language) ? withScripts.language : undefined,
     alternates: same ? withScripts.alternates : null,
     unlisted: withScripts.unlisted || withoutScripts.unlisted,
   }
 }
 
 function scanHead(html: string, localized: boolean, scripting = false) {
+  let lang: string | undefined
+  let graphIndex: number | undefined
+  const og: string[] = []
   const links: Alternate[] = []
   const tokens = markupTokens(html, scripting)
-  let cursor = 0
+  let cursor = html.startsWith('\uFEFF') ? 1 : 0
   let afterHead = false
   let invalid = false
   let unlisted = false
@@ -363,19 +397,44 @@ function scanHead(html: string, localized: boolean, scripting = false) {
       cursor = end.end
       continue
     }
-    if (localized && name === 'meta' && decodeEntities(readAttr(token.attrs, 'name') ?? '').toLowerCase() === 'robots')
-      unlisted ||= noindex(decodeEntities(readAttr(token.attrs, 'content') ?? ''))
+    if (localized && name === 'html') lang ??= decodeEntities(readAttr(token.attrs, 'lang') ?? '')
+    if (localized && name === 'meta') {
+      if (decodeEntities(readAttr(token.attrs, 'name') ?? '').toLowerCase() === 'robots')
+        unlisted ||= noindex(decodeEntities(readAttr(token.attrs, 'content') ?? ''))
+      if (/(?:^|[\t\n\f\r ])og:locale(?:[\t\n\f\r ]|$)/i.test(decodeEntities(readAttr(token.attrs, 'property') ?? '')))
+        og.push(decodeEntities(readAttr(token.attrs, 'content') ?? ''))
+    }
+    // Require generated schema in the active head. The checker reads claims across the document.
+    if (
+      localized &&
+      name === 'script' &&
+      readAttr(token.attrs, 'data-snz-head') !== undefined &&
+      decodeEntities(readAttr(token.attrs, 'type') ?? '') === 'application/ld+json'
+    )
+      graphIndex ??= token.index
     if (name !== 'link' || (!localized && readAttr(token.attrs, 'data-snz-hreflang') === undefined)) continue
     const link = alternate(token)
     if (link === undefined) continue
     if (link === null) invalid = true
     else links.push(link)
   }
-  return { alternates: invalid ? null : links, unlisted }
+  return {
+    alternates: invalid ? null : links,
+    unlisted,
+    language: { lang, og: og.length === 1 ? og[0] : undefined, graphIndex },
+  }
 }
 
 function elements(node: Bun.XML.Node) {
   return node.children.filter((child) => typeof child !== 'string' && 'name' in child)
+}
+
+// Bun checks XML names but does not expand namespace aliases or enforce reserved bindings.
+export function validNamespace(key: string, uri: string) {
+  if (key !== 'xmlns' && (!/^xmlns:(?![\u0300-\u036f.\d\u00b7\u203f\u2040-])[^:]+$/u.test(key) || !uri.trim()))
+    return false
+  if (key === 'xmlns:xmlns' || uri === 'http://www.w3.org/2000/xmlns/') return false
+  return (key === 'xmlns:xml') === (uri === 'http://www.w3.org/XML/1998/namespace')
 }
 
 // Bun preserves qualified names. Resolve the closest declaration, including a default namespace.
@@ -386,11 +445,7 @@ function sitemapName(node: Bun.XML.Node, ...parents: Bun.XML.Node[]) {
   // Accept only STTC's link fields, xml:lang and namespace declarations.
   for (const [key, uri] of Object.entries(node.attributes)) {
     if (key === 'xml:lang' || (name === 'link' && ['rel', 'hreflang', 'href'].includes(key))) continue
-    // Bun already validates XML NameChar throughout the attribute. A prefix is
-    // an NCName: no colon, and no continuation-only NameChar at its start.
-    if (key !== 'xmlns' && (!/^xmlns:(?![\u0300-\u036f.\d\u00b7\u203f\u2040-])[^:]+$/u.test(key) || !uri.trim())) return
-    if (key === 'xmlns:xmlns' || uri === 'http://www.w3.org/2000/xmlns/') return
-    if ((key === 'xmlns:xml') !== (uri === 'http://www.w3.org/XML/1998/namespace')) return
+    if (!validNamespace(key, uri)) return
   }
   const key = colon < 0 ? 'xmlns' : 'xmlns:' + node.name.slice(0, colon)
   const namespace = [node, ...parents].find((item) => Object.hasOwn(item.attributes, key))?.attributes[key]

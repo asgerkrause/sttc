@@ -671,7 +671,12 @@ export async function contentIdentities(projectRoot: string, warn: (message: str
     for (const filename of await contentFiles(dir, collection.loader)) {
       try {
         const { basename, sourceRel, draft } = readContentFile(dir, collection, filename)
-        routes.push({ slug: routeSlugFor(collection.route, basename), source: sourceRel, draft })
+        routes.push({
+          collection: collection.name,
+          slug: routeSlugFor(collection.route, basename),
+          source: sourceRel,
+          draft,
+        })
       } catch (error) {
         warn(`draft leak check skipped for ${collection.path}/${filename}: ${String(error)}`)
       }
