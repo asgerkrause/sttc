@@ -63,6 +63,10 @@ for (const [file, pattern, replacement] of [
   ['routes/index.json', '"extraJsonLd": [', '"extraJsonLd": [{"@id":"/#webpage","inLanguage":"fr"},'],
   ['site.jsonld', '"@context": "https://schema.org",', ''],
   ['site.jsonld', '"@context": "https://schema.org"', '"@context":"https://other.test"'],
+  ['site.jsonld', '"@type": "WebSite"', '"@type": "Book"'],
+  ['site.jsonld', '"isPartOf":', '"missing":'],
+  [page, '"@id":"https://cafe.test/#website"', '"@id":"https://other.test/#website"'],
+  [page, '"url":"https://cafe.test","publisher"', '"url":"https://other.test","publisher"'],
   ['site.jsonld', '"@type": "WebPage"', '"@context":{"inLanguage":null},"@type": "WebPage"'],
   ['site.jsonld', '"mainEntityOfPage": {', '"mainEntityOfPage": {"inLanguage":"fr",'],
   [page, '"@context":"https://schema.org"', '"@context":null'],
@@ -317,3 +321,61 @@ test('relative article and page claims use the first active base and URL normali
     }
   })
 })
+
+const claim = '{"@context":"https://schema.org","@id":"#webpage","name":"A\u00a0B","inLanguage":"da"}'
+const jsonType = 'type="application/ld+json"'
+const plainType = 'type="text/plain"'
+for (const [label, base, type, conflict] of [
+  ['foreign base', '<base href="https://other.test/">', jsonType, false],
+  ['nonbreaking space before href', '<base \u00a0href="https://other.test/">', jsonType, true],
+  ['nonbreaking space before plain type', '', ' \u00a0' + plainType + ' ' + jsonType, true],
+  ['nonbreaking space before JSON type', '', ' \u00a0' + jsonType + ' ' + plainType, false],
+] as const) {
+  test('active language claim with ' + label, async () => {
+    await withSite({ ...files, ...posts }, async ({ dir, dist, write, build }) => {
+      await build()
+      const original = await dist('index.html')
+      const markup = base + '<script ' + type + '>' + claim + '</script>'
+      await write({ 'dist/index.html': original.replace('</head>', markup + '</head>') })
+      await check(dir, conflict ? 'index.html' : undefined)
+      await write({ 'src/pages/index.html': '<head>' + markup + '</head><h1>Home</h1>' })
+      if (conflict) await expect(build()).rejects.toThrow('#webpage')
+      else {
+        await build()
+        expect(await dist('index.html')).toContain(claim)
+        await check(dir)
+      }
+    })
+  })
+}
+
+for (const file of ['index.html', '404/index.html', '404.html']) {
+  test('an authored WebPage cannot replace the connected graph in ' + file, async () => {
+    const canonical = site.url + (file === 'index.html' ? '/' : '/404/')
+    const graph = {
+      '@context': 'https://schema.org',
+      '@graph': [{ '@type': 'WebPage', '@id': canonical + '#webpage', url: canonical, inLanguage: 'en' }],
+    }
+    const source = '<head><script type="application/ld+json">' + JSON.stringify(graph) + '</script></head><h1>Page</h1>'
+    await withSite(
+      { ...files, ...posts, [file === 'index.html' ? 'src/pages/index.html' : 'src/pages/404.html']: source },
+      async ({ dir, dist, write, build }) => {
+        await build()
+        const original = await dist(file)
+        const renderer = /<script type="application\/ld\+json" data-snz-head>[^]*?<\/script>/
+        for (const changed of [
+          original.replace(renderer, ''),
+          original.replace(renderer, '<template>$&</template>'),
+          original.replace('"@type":"WebSite"', '"@type":"Book"'),
+          original.replace('"isPartOf":', '"missing":'),
+        ]) {
+          expect(changed).not.toBe(original)
+          await write({ ['dist/' + file]: changed })
+          await check(dir, file)
+        }
+        await write({ ['dist/' + file]: original })
+        await check(dir)
+      },
+    )
+  })
+}

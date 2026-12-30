@@ -496,7 +496,7 @@ async function checkBuiltFiles(
         actual.graph.get(canonical + '#webpage') !== language.locale
       )
         errors.push(
-          `${file}: expected HTML lang and WebPage inLanguage ${language.locale} and og:locale ${language.ogLocale}`,
+          `${file}: expected HTML lang and connected WebPage inLanguage ${language.locale} and og:locale ${language.ogLocale}`,
         )
     }
     return errors
@@ -1596,11 +1596,24 @@ function checkFeedLanguages(distDir: string, expected: Map<string, string>, fail
 // The renderer emits direct Schema.org graph nodes. Authored facts may refer to
 // them, but cannot supply a missing renderer node or contradict its language.
 const schemaContext = 'https://schema.org'
-function graphLanguages(graph: unknown, base: string, extras: unknown[] = []) {
+function graphLanguages(graph: unknown, base: string, documentUrl = base, extras: unknown[] = []) {
   const owners = new Map<string, string | undefined>()
   const claims = new Map<string, string | undefined>()
   const generated =
     jsonObject(graph) && graph['@context'] === schemaContext && Array.isArray(graph['@graph']) ? graph['@graph'] : []
+  // A matching authored WebPage alone cannot replace the renderer's connected graph.
+  const origin = URL.parse(documentUrl)?.origin
+  const website = origin && absoluteUrl(origin, '/#website')
+  const connected =
+    website !== undefined &&
+    generated.some(
+      (node: unknown) =>
+        jsonObject(node) &&
+        node['@type'] === 'WebSite' &&
+        node['@id'] === website &&
+        node.url === origin &&
+        (node['@context'] === undefined || node['@context'] === schemaContext),
+    )
   for (const node of generated) {
     if (!jsonObject(node) || typeof node.url !== 'string' || !Object.hasOwn(node, 'inLanguage')) continue
     const article = node['@type'] === 'BlogPosting'
@@ -1610,7 +1623,9 @@ function graphLanguages(graph: unknown, base: string, extras: unknown[] = []) {
     const valid =
       !owners.has(id) &&
       (node['@context'] === undefined || node['@context'] === schemaContext) &&
-      (!article || (jsonObject(node.mainEntityOfPage) && node.mainEntityOfPage['@id'] === node.url + '#webpage'))
+      (article
+        ? jsonObject(node.mainEntityOfPage) && node.mainEntityOfPage['@id'] === node.url + '#webpage'
+        : connected && jsonObject(node.isPartOf) && node.isPartOf['@id'] === website)
     owners.set(id, valid && typeof node.inLanguage === 'string' ? node.inLanguage : undefined)
   }
 
@@ -1646,7 +1661,7 @@ function graphLanguages(graph: unknown, base: string, extras: unknown[] = []) {
 }
 
 function pageLanguages(head: ReturnType<typeof translationHead>, tokens: Iterable<HtmlToken>, documentUrl: string) {
-  const { lang, og, graph } = head.language ?? {}
+  const { lang, og, graphIndex } = head.language ?? {}
   let generated: Record<string, unknown> | null | undefined
   const extras: unknown[] = []
   let base: string | undefined
@@ -1661,10 +1676,10 @@ function pageLanguages(head: ReturnType<typeof translationHead>, tokens: Iterabl
     if (
       token.kind !== 'raw' ||
       token.name !== 'script' ||
-      attrOf(token, 'type')?.split(';', 1)[0].trim().toLowerCase() !== 'application/ld+json'
+      !/^[\t\n\f\r ]*application\/ld\+json[\t\n\f\r ]*(?:;|$)/i.test(attrOf(token, 'type') ?? '')
     )
       continue
-    const owned = graph && generated === undefined && readAttr(token.attrs, 'data-snz-head') !== undefined
+    const owned = token.index === graphIndex
     try {
       const parsed: unknown = JSON.parse(token.body)
       if (owned) generated = jsonObject(parsed) ? parsed : null
@@ -1674,7 +1689,7 @@ function pageLanguages(head: ReturnType<typeof translationHead>, tokens: Iterabl
       if (owned) generated = null
     }
   }
-  const { owners } = graphLanguages(generated, base ?? documentUrl, extras)
+  const { owners } = graphLanguages(generated, base ?? documentUrl, documentUrl, extras)
   // Do not mistake authored additions to a page for another copy of the renderer block.
   if (extras.some((extra) => Bun.deepEquals(extra, generated))) owners.clear()
   return { lang, og, graph: owners }
@@ -1804,10 +1819,13 @@ async function checkDiscoveryArtifacts(
       if (discovery.language?.og !== language.ogLocale) problem('expected one og:locale of ' + language.ogLocale)
       for (const suffix of posts.has(slug) ? ['#webpage', '#article'] : ['#webpage']) {
         const id = canonical + suffix
-        if (discovery.language?.graph.get(id) !== language.locale)
-          problem('HTML JSON-LD ' + id + ' requires inLanguage ' + language.locale)
-        if (!unlisted && slug !== '404' && siteGraph?.get(id) !== language.locale)
-          problem('site.jsonld ' + id + ' requires inLanguage ' + language.locale)
+        const requirement =
+          id +
+          ' requires inLanguage ' +
+          language.locale +
+          (suffix === '#webpage' ? ' and an isPartOf reference to the WebSite node' : '')
+        if (discovery.language?.graph.get(id) !== language.locale) problem('HTML JSON-LD ' + requirement)
+        if (!unlisted && slug !== '404' && siteGraph?.get(id) !== language.locale) problem('site.jsonld ' + requirement)
       }
     }
     if (slug !== '404' && unlisted) noindexSlugs.add(slug)

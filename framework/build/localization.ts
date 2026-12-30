@@ -232,7 +232,9 @@ export function* markupTokens(html: string, scripting = false): Generator<HtmlTo
     const tag = tagEnd(start)
     if (!tag) return
     const { end, slash } = tag
-    const attrs = html.slice(start, end - 1)
+    // readAttr uses JS whitespace. Protect non-HTML separators only in attributes,
+    // leaving text, script bodies and offsets in the original document unchanged.
+    const attrs = html.slice(start, end - 1).replace(/[^\S\t\n\f\r ]/g, (char) => '&#' + char.charCodeAt(0) + ';')
     opening.lastIndex = end
     const foreign = parent === 'svg' || parent === 'math'
     if (match[1]) {
@@ -318,8 +320,6 @@ export function noindex(content: string) {
 export function translationHead(html: string, localized: boolean) {
   if (!localized && !html.includes('data-snz-hreflang'))
     return { alternates: undefined, unlisted: false, language: undefined }
-  // readAttr uses JS whitespace. Protect non-HTML separators until entity decoding.
-  html = html.replace(/^\uFEFF/, '').replace(/[^\S\t\n\f\r ]/g, (char) => '&#' + char.charCodeAt(0) + ';')
   const withoutScripts = scanHead(html, localized)
   if (!/<noscript(?=[\t\n\f\r />])/i.test(html)) return withoutScripts
 
@@ -339,11 +339,11 @@ export function translationHead(html: string, localized: boolean) {
 
 function scanHead(html: string, localized: boolean, scripting = false) {
   let lang: string | undefined
-  let graph = false
+  let graphIndex: number | undefined
   const og: string[] = []
   const links: Alternate[] = []
   const tokens = markupTokens(html, scripting)
-  let cursor = 0
+  let cursor = html.startsWith('\uFEFF') ? 1 : 0
   let afterHead = false
   let invalid = false
   let unlisted = false
@@ -382,7 +382,7 @@ function scanHead(html: string, localized: boolean, scripting = false) {
       readAttr(token.attrs, 'data-snz-head') !== undefined &&
       decodeEntities(readAttr(token.attrs, 'type') ?? '') === 'application/ld+json'
     )
-      graph = true
+      graphIndex ??= token.index
     if (name !== 'link' || (!localized && readAttr(token.attrs, 'data-snz-hreflang') === undefined)) continue
     const link = alternate(token)
     if (link === undefined) continue
@@ -392,7 +392,7 @@ function scanHead(html: string, localized: boolean, scripting = false) {
   return {
     alternates: invalid ? null : links,
     unlisted,
-    language: { lang, og: og.length === 1 ? og[0] : undefined, graph },
+    language: { lang, og: og.length === 1 ? og[0] : undefined, graphIndex },
   }
 }
 
