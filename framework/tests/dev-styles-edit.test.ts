@@ -28,9 +28,14 @@ test('checked CSS saves preserve documents, companions and the next page edit', 
   const expected: string[] = []
   try {
     await site(root, 4, 'sttc')
-    write('src/pages/docs.html', '<section id="docs"><h1>Docs</h1><Notice /></section><style>h1{margin:0}</style>')
+    write(
+      'src/pages/docs.html',
+      '<script type="application/json" data-snz src=".notice.json"></script><section id="docs"><h1>{{label}}</h1><Notice /></section><style>h1{margin:0}</style>',
+    )
     write('src/components/Notice.html', '<aside>Notice</aside><style>aside{padding:1px}</style>')
     write('src/files/raw.html', '<p>Raw</p>')
+    mkdirSync(path('src/data'))
+    write('src/data/.notice.json', '{"label":"Before"}')
     write('src/styles/local.css', 'body{color:green}')
     write('src/styles/test.woff2', 'font')
     write(css, '@import "./styles/local.css";')
@@ -84,6 +89,8 @@ test('checked CSS saves preserve documents, companions and the next page edit', 
       }
       const full = '5 routes'
       const fast = 'styles'
+      write('src/data/.notice.json', '{"label":"After"}')
+      await save(full, () => write(css, 'body{color:salmon}'))
       write('dist/llms-full.txt', 'tampered')
       await save(full, () => write(css, 'body{color:red}'))
       rmSync(path('dist/404.html'))

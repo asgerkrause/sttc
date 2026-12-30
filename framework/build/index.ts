@@ -82,7 +82,7 @@ import { routeSchemaExtras, writeDiscovery, type RouteRecord } from './discovery
 import type { ComposeInstance, PostBody } from './compose'
 import { writeComponentsReadme } from './docs'
 import { identity, outputStamp, publishText, pageMarkup, stageText, type Snapshot } from './incremental'
-import { stageStyles, styleInputs } from './styles-edit'
+import { pageDigest, pageInput, stageStyles, styleInputs } from './styles-edit'
 import { buildYear, discoverSourceRoutes } from './source-files'
 import { RouteGraph } from './route-graph'
 import { publicPathFromSlug } from '../runtime/lib/paths.js'
@@ -866,8 +866,10 @@ async function buildInto(
   for (const owner of staticOwners) routeGraph.register(owner)
 
   const structures = new Map<string, string>()
+  const pageHashes: string[] = []
   const routeScripts = await mapConcurrent(sourceRoutes, IO_CONCURRENCY, async (route, index) => {
     const source = readFileSync(route.sourcePath, 'utf8')
+    if (inputs) pageHashes.push(pageInput(route.sourceRel, source))
     const structure = capture && pageMarkup(source)
     if (structure) structures.set(route.slug, structure)
     const routeRaw = markLines(source, 'links')
@@ -1044,7 +1046,9 @@ async function buildInto(
     }
     capture({
       styles:
-        inputs && projectCss && !noRuntime && inputs === styleInputs(context) ? { ...projectCss, inputs } : undefined,
+        inputs && projectCss && !noRuntime && inputs === styleInputs(context)
+          ? { ...projectCss, inputs: inputs + pageDigest(pageHashes) }
+          : undefined,
       shell: shellWithApp,
       scripts: scriptBlocks,
       images: imageMeta,

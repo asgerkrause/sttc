@@ -13,16 +13,29 @@ import { sourceAppFile, sourceRouterFile, sourceStylesDir, sourceStylesFile } fr
 import { loadSiteConfig } from './site-config'
 import { buildYear } from './source-files'
 
+// Use the exact source already read by the composer. Only stylesheet saves need to
+// reopen the pages. A missing, extra or linked page invalidates the proof.
+export function pageInput(path: string, source: string) {
+  return Bun.CryptoHasher.hash('sha256', JSON.stringify([path, source]), 'hex')
+}
+
+export function pageDigest(pages: string[]) {
+  return Bun.CryptoHasher.hash('sha256', pages.sort().join(''), 'hex')
+}
+
 // Static sites only. Include hidden data and reject links, CMS inputs and image planning.
-export function styleInputs({ rootDir, srcDir }: BuildContext) {
+export function styleInputs({ rootDir, srcDir }: BuildContext, verifyPages = false) {
   try {
     if (['.pages.yml', 'content', 'media'].some((name) => lstatSync(join(rootDir, name), { throwIfNoEntry: false })))
       return
     const hash = new Bun.CryptoHasher('sha256')
+    const pages: string[] = []
     let remaining = 8 * 1024 * 1024
     function visit(path: string, rel: string) {
       const entry = lstatSync(path)
-      hash.update(JSON.stringify(rel))
+      if (rel === '/pages' && !verifyPages) return
+      const page = rel === '/pages' || rel.startsWith('/pages/')
+      if (!page) hash.update(JSON.stringify(rel))
       if (entry.isDirectory()) {
         for (const name of readdirSync(path).sort()) visit(join(path, name), rel + '/' + name)
       } else {
@@ -30,11 +43,12 @@ export function styleInputs({ rootDir, srcDir }: BuildContext) {
         if (rel === '/styles.css' || (rel.startsWith('/styles/') && rel.endsWith('.css'))) return
         remaining -= entry.size
         if (remaining < 0) throw new Error('Large source tree')
-        hash.update(JSON.stringify([entry.size])).update(readFileSync(path))
+        if (page) pages.push(pageInput('src' + rel, readFileSync(path, 'utf8')))
+        else hash.update(JSON.stringify([entry.size])).update(readFileSync(path))
       }
     }
     visit(srcDir, '')
-    return hash.digest('hex')
+    return hash.digest('hex') + (verifyPages ? pageDigest(pages) : '')
   } catch {
     return
   }
@@ -49,7 +63,7 @@ export async function stageStyles(
   const { rootDir, distDir } = context
   const stage = staged.distDir
   const prior = snapshot.styles
-  if (!prior || snapshot.year !== buildYear() || styleInputs(context) !== prior.inputs) return
+  if (!prior || snapshot.year !== buildYear() || styleInputs(context, true) !== prior.inputs) return
   const site = await loadSiteConfig(context.siteFile)
   if (site.runtime === 'none' || outputStamp(distDir)() !== snapshot.output) return
   const cache = join(rootDir, 'node_modules/.cache/sttc')
@@ -104,7 +118,7 @@ export async function stageStyles(
     }
     copyFileSync(source, target)
   }
-  if (outputStamp(distDir)() !== snapshot.output || styleInputs(context) !== prior.inputs) return
+  if (outputStamp(distDir)() !== snapshot.output || styleInputs(context, true) !== prior.inputs) return
   // Recompose on errors so link diagnostics retain their original source frames.
   const report = await runChecks({ context: staged, validatedBuildInputs: true })
   if (report.errors.length) return
