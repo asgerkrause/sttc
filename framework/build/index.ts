@@ -376,7 +376,11 @@ function writeStaticRoutes(
     let html = `${top}\n${body}\n  ${shell.after}`
     if (staticRoutes) staticMarkup(html, staticRoutes.get(record.slug)?.source ?? record.slug)
     if (staticRoutes || record.locale) {
-      html = staticNavigation(html, new URL(publicPathFromSlug(record.slug), site.url))
+      html = staticNavigation(
+        html,
+        new URL(publicPathFromSlug(record.slug), site.url),
+        record.locale ? html : undefined,
+      )
     }
     const path = publicRoutePath(distDir, record.slug)
     mkdirSync(join(path, '..'), { recursive: true })

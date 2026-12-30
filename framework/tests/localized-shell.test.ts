@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { cp, rm } from 'fs/promises'
+import { cp, rename, rm } from 'fs/promises'
 import { join } from 'path'
 import defaults from '../../templates/default/vercel.json'
 import { compare } from '../benchmarks/incremental/site'
@@ -276,44 +276,52 @@ test('dev publishes complete shell edits and rolls back invalid assignments thro
         const reader = events.body.pipeThrough(new TextDecoderStream()).getReader()
         const next = async () => (await reader.read()).value
         expect(await next()).toContain('hello')
-        async function saved(text: string) {
-          expect(await next()).toContain('reload')
-          const response = await fetch(dev.url + '/da/priser/')
-          expect(response.status).toBe(200)
-          expect(await response.text()).toContain(text)
+        // A truncate followed by a write can queue two reloads for a single fixture edit.
+        async function replace(file: string, value: string) {
+          await write({ '.edit': value })
+          await rename(join(dir, '.edit'), join(dir, file))
+        }
+        async function save(file: string, value: string, path: string) {
           await withSite(moves, async (clean) => {
             await cp(join(dir, 'src'), join(clean.dir, 'src'), { recursive: true })
+            await clean.write({ [file]: value })
             await clean.build()
+            const page = path.slice(1) + 'index.html'
+            const expected = await clean.dist(page)
+            expect(expected).not.toBe(await dist(page))
+            await replace(file, value)
+            expect(await next()).toContain('reload')
             compare(join(dir, 'dist'), join(clean.dir, 'dist'))
+            const response = await fetch(dev.url + path)
+            expect(response.status).toBe(200)
+            // Dev inserts its reload client immediately before </body>.
+            expect(await response.text()).toContain(expected.split('</body>')[0])
           })
         }
-        await write({ [configFile]: config([danish, extra]) })
-        await saved('lang="en-US"')
+        await save(configFile, config([danish, extra]), price.path)
+        expect(await dist('da/priser/index.html')).toContain('lang="en-US"')
         expect(await dist('da/extra/index.html')).toContain('lang="da-DK"')
-        await write({ 'src/shell.html': shell.replace('Kontakt', 'Skriv') })
-        await saved('Contact')
+        await save('src/shell.html', shell.replace('Kontakt', 'Skriv'), extra.path)
         expect(await dist('da/extra/index.html')).toContain('Skriv')
-        await write({ [source]: '<h1>Updated</h1>' })
-        await saved('Contact')
+        await save(source, '<h1>Updated</h1>', extra.path)
         expect(await dist('da/extra/index.html')).toContain('Updated')
-        await write({ 'src/styles.css': 'body{margin:1px}' })
-        await saved('Contact')
+        await save('src/styles.css', 'body{margin:1px}', extra.path)
         const before = await dist('da/extra/index.html')
         await rm(join(dir, source))
         expect(await next()).toContain('build-error')
         expect((await fetch(dev.url + '/da/priser/')).status).toBe(500)
         expect(await dist('da/extra/index.html')).toBe(before)
         const redirects = { redirects: 'vercel.json' }
-        await write({ [configFile]: config([price], redirects) })
-        await saved('Skriv')
+        await save(configFile, config([price], redirects), price.path)
+        expect(await dist('da/priser/index.html')).toContain('Skriv')
         const move = await fetch(dev.url + '/old/', { redirect: 'manual' })
         expect(move.status).toBe(308)
         expect(move.headers.get('location')).toBe('/da/priser/')
-        await write({ [configFile]: config([{ ...price, path: '/old/' }], redirects) })
+        await replace(configFile, config([{ ...price, path: '/old/' }], redirects))
         expect(await next()).toContain('build-error')
         expect((await fetch(dev.url + '/old/', { redirect: 'manual' })).status).toBe(500)
-        await write({ [configFile]: config([], redirects) })
-        await saved('lang="en-US"')
+        await save(configFile, config([], redirects), price.path)
+        expect(await dist('da/priser/index.html')).toContain('lang="en-US"')
         await reader.cancel()
       } finally {
         await dev.stop()
@@ -324,6 +332,40 @@ test('dev publishes complete shell edits and rolls back invalid assignments thro
 
 for (const runtime of [undefined, 'none']) {
   const mode = runtime ?? 'default'
+  test(`localized navigation resolves against the first active base and compares to the page (${mode})`, async () => {
+    const example = '<base href="/wrong/">'
+    const ignored = `<base target="_self"><template>${example}</template><!--${example}--><script type="application/json">${JSON.stringify(example)}</script>`
+    const menu = '<nav><a href="./" aria-current="step">Forside</a><a href="priser/">Priser</a></nav>'
+    const home = menu.replace('step', 'page')
+    const current = '<nav><a href="./">Forside</a><a href="priser/" aria-current="page">Priser</a></nav>'
+    await withSite(
+      { ...pages, 'src/site.json': config([danish, price], { runtime }), 'src/components/DanishNav.html': menu },
+      async ({ write, build, dist }) => {
+        for (const [href, expected] of [
+          ['/da/', current],
+          ['&#46;&#46;/', current],
+          ['', home],
+          ['data:text/html,test', home],
+          ['http://[', menu],
+          ['https://other.test/da/', menu],
+        ]) {
+          await write({
+            'src/shell.html': shell.replace('</head>', `${ignored}<base href="${href}"><base href="/da/"></head>`),
+          })
+          await build()
+          expect(await dist('da/priser/index.html')).toContain(expected)
+        }
+        await write({
+          'src/shell.html': shell,
+          'src/pages/da/priser.html': '<head><base href="/da/"></head><h1>Priser</h1>',
+          'src/components/DanishNav.html': current,
+        })
+        await build()
+        expect(await dist('da/priser/index.html')).toContain(current)
+      },
+    )
+  })
+
   for (const localized of [false, true]) {
     test(`/__shell__/ owns only its route components and schema (${mode}, ${localized ? 'localized' : 'legacy'})`, async () => {
       const menu = '<Menu name="Home" />'
@@ -425,7 +467,7 @@ for (const runtime of [undefined, 'none']) {
   for (const file of ['src/shell.html', 'src/pages/da.html']) {
     test(`rejects an active authored og:locale in ${file} only on localized sites (${mode})`, async () => {
       const meta = '<meta content="en_US" property="og&#58;locale">'
-      const inert = `<!-- ${meta} --><template>${meta}</template><script type="application/json">${JSON.stringify(meta)}</script>`
+      const inert = `<!-- ${meta} --><template>${meta}<noscript>${meta}</noscript></template><script type="application/json">${JSON.stringify(meta)}</script>`
       const route = '<head>\n<SEO title="Dansk" />\n</head><h1>Hej</h1>'
       const source =
         file === 'src/shell.html'
@@ -434,12 +476,15 @@ for (const runtime of [undefined, 'none']) {
       await withSite(
         { ...pages, 'src/site.json': config([danish], { runtime }), [file]: source },
         async ({ build, write }) => {
-          await expect(build()).rejects.toMatchObject({
-            file,
-            message: expect.stringContaining('og:locale'),
-            hint: expect.stringMatching(/remove/i),
-            line: file === 'src/shell.html' ? 7 : 3,
-          })
+          for (const tag of [meta, `<noscript>${meta}</noscript>`]) {
+            await write({ [file]: source.replace(meta, tag) })
+            await expect(build()).rejects.toMatchObject({
+              file,
+              message: expect.stringContaining('og:locale'),
+              hint: expect.stringMatching(/remove/i),
+              line: file === 'src/shell.html' ? 7 : 3,
+            })
+          }
           await write({ [file]: source.replace(meta, inert) })
           await build()
           await write({

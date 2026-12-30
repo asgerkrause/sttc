@@ -70,8 +70,7 @@ export function runtimeRequired(file: string, feature: string): never {
   })
 }
 
-/** Match the runtime's syncNavCurrent on the final document, leaving template contents alone. */
-export function staticNavigation(html: string, page: URL) {
+function outsideTemplates(html: string, selector: string, visit: (el: HTMLRewriterTypes.Element) => void) {
   let inTemplate = false
   return new HTMLRewriter()
     .on('template', {
@@ -83,16 +82,31 @@ export function staticNavigation(html: string, page: URL) {
         })
       },
     })
-    .on('nav a[href]', {
+    .on(selector, {
       element(el) {
-        if (inTemplate) return
-        const url = URL.parse(decodeEntities(el.getAttribute('href') ?? ''), page)
-        if (url?.origin !== page.origin) return
-        if (publicPath(url.pathname) === publicPath(page.pathname)) el.setAttribute('aria-current', 'page')
-        else el.removeAttribute('aria-current')
+        if (!inTemplate) visit(el)
       },
     })
     .transform(html)
+}
+
+/** Match syncNavCurrent. A generated body can inherit its base from the surrounding shell. */
+export function staticNavigation(html: string, page: URL, localizedDocument?: string) {
+  let base: URL | undefined
+  if (localizedDocument && /<base\b/i.test(localizedDocument)) {
+    outsideTemplates(localizedDocument, 'base[href]', (el) => {
+      if (base || el.namespaceURI !== 'http://www.w3.org/1999/xhtml') return
+      // Only the first href counts. Chromium gives malformed bases an opaque document base.
+      const url = URL.parse(decodeEntities(el.getAttribute('href') ?? ''), page) ?? new URL('about:blank')
+      base = url.protocol === 'data:' || url.protocol === 'javascript:' ? page : url
+    })
+  }
+  return outsideTemplates(html, 'nav a[href]', (el) => {
+    const url = URL.parse(decodeEntities(el.getAttribute('href') ?? ''), base ?? page)
+    if (url?.origin !== page.origin) return
+    if (publicPath(url.pathname) === publicPath(page.pathname)) el.setAttribute('aria-current', 'page')
+    else el.removeAttribute('aria-current')
+  })
 }
 
 export function staticMarkup(html: string, file: string, shell = false) {
@@ -180,7 +194,9 @@ export function staticMarkup(html: string, file: string, shell = false) {
 }
 
 function rejectLocaleMeta(html: string, file: string, source = html) {
-  for (const { kind, name, attrs, index, end } of documentTokens(htmlTokens(html))) {
+  // Without scripting, noscript's head metadata is live. Keep all other inert boundaries.
+  const tokens = htmlTokens(html).filter((token) => token.name.toLowerCase() !== 'noscript')
+  for (const { kind, name, attrs, index, end } of documentTokens(tokens)) {
     if (kind === 'close' && name.toLowerCase() === 'head') break
     if (kind !== 'open' || name.toLowerCase() !== 'meta') continue
     if (!/(?:^|\s)og:locale(?:\s|$)/i.test(decodeEntities(readAttr(attrs, 'property') ?? ''))) continue

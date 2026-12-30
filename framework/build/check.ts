@@ -1191,7 +1191,7 @@ async function matchesUnlistedIndex(context: BuildContext, page: Page, source: s
   if (!expected || routeHeadTail(html) !== expected) return false
   const rendered =
     site.runtime === 'none' || record.locale
-      ? staticNavigation(body, new URL(publicPathFromSlug(slug), site.url))
+      ? staticNavigation(body, new URL(publicPathFromSlug(slug), site.url), record.locale ? html : undefined)
       : body
   return html.slice(open.end, close.index).trim() === rendered
 }
