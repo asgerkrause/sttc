@@ -752,6 +752,7 @@ test.each([
   [omittedNote, article + lowerImage, noteExample],
   [omittedNote, article + `<img ${imageSource} alt="Poster: {{body | lower}}">`, noteExample],
   [omittedNote, '{{body}}{{body}}{{body | lower}}{{body | slug}}', noteExample],
+  ['&emsp;&#x3000;<i hidden>{{slot}}</i>', '<pre>{{body}}</pre>' + example, noteExample],
   ['&Tab;<i hidden>{{slot}}</i>', '<code>{{body}}</code>' + example, noteExample],
   ['&nbsp;', '{{body}}{{body | lower}}{{body | slug}}', noteExample],
   [omittedNote, article + article + '<dialog>{{body | lower}}</dialog>', ''],
@@ -998,6 +999,13 @@ test.each([
   [`<pre><code>${replacement}</code></pre>`, '```\n' + literal + '\n```'],
   ['<code>&Tab;&amp;#32;&#x20;&#32;</code>', '`\t&#32;  `'],
   ['<code>&#32;&#32;</code>', '`  `'],
+  ['<code>12<br>34</code>', '`12\n34`'],
+  ['<code><span>12<br>34</span></code>', '`12\n34`'],
+  ['<code>12&#13;<span>&#10;34</span></code>', '`12\n34`'],
+  ['<code>12&amp;#13;34</code>', '`12&#13;34`'],
+  ['<pre><code>12&#13;34</code></pre>', '```\n12\n34\n```'],
+  ['<pre>12&#13;<span>&NewLine;34</span></pre>', '```\n12\n34\n```'],
+  ['<code>&emsp;echo&#x3000;</code>', '`\u2003echo\u3000`'],
   ['<code>&#96;<span hidden>OMIT</span>&grave;plan&#96;</code>', '``` ``plan` ```'],
   ['<code>a`b&#32;</code>', '``a`b ``'],
   ['<pre><code>&#96;`<span hidden>OMIT</span>`\n&amp;#96;</code></pre>', '````\n```\n&#96;\n````'],
@@ -1140,6 +1148,12 @@ test.each([
 })
 
 test.each([
+  ['<code><span>{{body}}</span></code>', '<span>\u2003</span>', '\u2003'],
+  ['<pre>{{body}}</pre>', '<span>\u3000</span>', '\u3000'],
+  ['<code>{{body}}</code>', '&emsp;', '\u2003'],
+  ['<code><span>{{body}}</span></code>', '&#x3000;', '\u3000'],
+  ['<pre>{{body}}</pre>', '&#x3000;', '\u3000'],
+  ['<pre><code>{{body}}</code></pre>', '&emsp;', '\u2003'],
   ['<code>{{body}}</code>', '&Tab;', '\t'],
   ['<code><span>{{body}}</span></code>', '&#32;'.repeat(4), '    '],
   ['<code>{{body}}</code>', '&nbsp;', '\u00a0'],
@@ -1165,6 +1179,31 @@ test.each([
       await site.write({ 'src/components/Copy.html': indent + '<span hidden>{{slot}}</span>' })
       await site.build()
       expect(JSON.parse(await site.dist('feed.json'))).toMatchObject({ items: [{ content_text: '' }] })
+    },
+  )
+})
+
+test.each([
+  [article, '<code>{{slot}}</code>', '`', '`'],
+  [article, '<pre><code>{{slot}}</code></pre>', '```\n', '\n```'],
+  ['<code><span>{{body}}</span></code>', '{{slot}}', '', '\n'],
+  ['<pre>{{body}}</pre>', '{{slot}}', '', '\n'],
+])('published code keeps line separators in %s with %s', async (layout, component, start, end) => {
+  await withSite(
+    {
+      ...files,
+      'src/components/Snippet.html': component,
+      'src/templates/post.html': layout,
+    },
+    async (site) => {
+      for (const gap of ['<br>', '&#13;', '&#13;<span>&#10;</span>', '\n', '\r', '\r\n', '&#10;']) {
+        const body = '<Snippet>const low = 12' + gap + 'const high = 34</Snippet>\n\n<Note>OMIT</Note>'
+        await site.write({ 'content/posts/story.md': post(body) })
+        await site.build()
+        expect(JSON.parse(await site.dist('feed.json')).items[0].content_text).toBe(
+          start + 'const low = 12\nconst high = 34' + end,
+        )
+      }
     },
   )
 })

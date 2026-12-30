@@ -137,6 +137,7 @@ function readTag(html: string, { kind, name, attrs, index, end }: HtmlToken) {
 
 type PostCopy = PostBody['copies'][number] & {
   started?: boolean
+  preformatted?: boolean
   output: string
   visible?: boolean
   chunks: (PostBlock | string)[]
@@ -332,9 +333,13 @@ function escapeProse(value: string) {
   return value.replace(/[\\`[\]*_]/g, '\\$&')
 }
 
+function decodeCode(value: string) {
+  return decodeEntities(value).replace(/\r\n?/g, '\n')
+}
+
 /** Read encoded indentation and ticks without letting the final decode interpret literal references. */
 function codeText(value: string, copy?: PostCopy) {
-  const code = decodeEntities(value).replaceAll('&', '&amp;')
+  const code = decodeCode(value).replaceAll('&', '&amp;')
   return copy ? code.replaceAll('<', CODE_ANGLE) : code
 }
 
@@ -346,9 +351,12 @@ function formatted(parent: Element, child: Element, value: string) {
 
 function preText(element: Element, parent?: Element): string {
   if (element.name === 'br') return '\n'
-  const inner = renderAll(element, null)
-  // A template's fence never reaches the feed. Keep the post's indentation before adding block breaks.
-  const body = parent && element.copy && !parent.copy ? keep(codeText(inner)) : inner
+  let body = renderAll(element, null)
+  if (parent && element.copy && !parent.copy) {
+    // Preserve authored newlines separately from the outer block breaks added below.
+    element.copy.preformatted = true
+    body = body.replaceAll('\n', '&#10;')
+  }
   return BREAK_TAGS.has(element.name) ? `\n${body}\n` : body
 }
 
@@ -485,7 +493,7 @@ function render(element: Element, limit: number, inList: boolean): string {
     if (name === 'code') {
       const code = codeText(inner, element.copy)
       if (element.copy && code) element.copy.visible = true
-      if (element.copy && /[\r\n]/.test(code)) return CODE_SPAN + keep(code.replace(/\r\n?/g, '\n')) + CODE_SPAN
+      if (element.copy && code.includes('\n')) return CODE_SPAN + keep(code) + CODE_SPAN
       return keep(codeSpan(code))
     }
     // A block fence cannot open or close inside inline delimiters. Keep its link separately.
@@ -509,8 +517,8 @@ function render(element: Element, limit: number, inList: boolean): string {
     return `\n${'#'.repeat(Number(name.slice(1)))} ${line(inner)}\n`
   }
   const inner = renderAll(element, limit, inList)
+  if (name === 'br' && (limit === FLOW || limit === RANK.get('code'))) return '\n'
   if (limit < FLOW) return BREAK_TAGS.has(name) ? ` ${inner} ` : inner
-  if (name === 'br') return '\n'
   if (name === 'hr') return renderedText(element, '\n---\n')
   if (!(element.closed ? BREAK_TAGS : BLOCK_TAGS).has(name)) return inner
   return `\n${inner}${element.closed ? '\n' : ''}`
@@ -527,7 +535,7 @@ function renderAll(element: Element, limit: number | null, inList = false) {
       const value = limit === null || templateCode ? preText(child, element) : render(child, limit, inList)
       const { copy, original } = child
       if (limit === FLOW && !inList && copy?.convert && original && child.closed && value.trim()) {
-        const before = generated(copy.output)
+        const before = generated(copy)
         if (before) copy.chunks.push(before)
         copy.chunks.push(original)
         copy.output = ''
@@ -545,9 +553,15 @@ function codeSpan(code: string) {
   return ticks + pad + code + pad + ticks
 }
 
+// A template supplies the code delimiters. Decode the whole post together so a
+// CRLF split across elements stays one break and prose trimming never touches indentation.
+function copyText(copy: PostCopy) {
+  return copy.preformatted ? decodeCode(copy.output.replace(/^\n+|\n+$/g, '')) : markdown(copy.output)
+}
+
 /** Escape native tags only in converted prose, leaving code and source blocks intact. */
-function generated(output: string) {
-  return escapeNativeExamples(markdown(output)).replaceAll(CODE_ANGLE, '<')
+function generated(copy: PostCopy) {
+  return escapeNativeExamples(copyText(copy)).replaceAll(CODE_ANGLE, '<')
 }
 
 function markup(html: string) {
@@ -640,14 +654,14 @@ export function feedMarkdown({ original, html, copies }: PostBody, source: strin
     if (!copy.visible) continue
     if (copy.plain && !copy.chunks.length) {
       const printed = escapedMarkdown(
-        markdown(copy.output),
+        copyText(copy),
         original,
         source,
         bodies.some((body) => !body.plain && body.visible),
       )
       if (printed) return printed
     }
-    const tail = generated(copy.output)
+    const tail = generated(copy)
     const content = copy.chunks.length ? joinBlocks(copy.chunks, normalizeSource(source).split('\n'), tail) : tail
     if (content) return copy.convert ? literalExamples(content) : source
   }
