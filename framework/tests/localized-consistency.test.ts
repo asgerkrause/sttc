@@ -49,11 +49,28 @@ async function check(dir: string, file?: string) {
 }
 
 const page = 'journal/tea/entry/index.html'
+const metadata = 'routes/journal/tea/entry.json'
 const conflict = '{"@type":"WebPage","@id":"https://cafe.test/journal/tea/entry/#webpage","inLanguage":"fr"},'
 for (const [file, pattern, replacement] of [
   ['index.html', 'lang="en"', 'lang="fr"'],
   ['404.html', 'lang="en"', 'lang="fr"'],
   ['404.html', /[^]+/, ''],
+  [metadata, '"inLanguage": "da-DK"', '"inLanguage": "fr"'],
+  [metadata, '#article', '#other'],
+  [metadata, '"@type": "BlogPosting"', '"@type": "Book"'],
+  [metadata, '"url": "https://cafe.test/journal/tea/entry/"', '"url": "https://cafe.test/"'],
+  [metadata, /"extraJsonLd": \[[^]*?\]\s*}/, '"extraJsonLd": []}'],
+  [page, /<script type="application\/ld\+json"[^>]*>[^]*?<\/script>/, '$&$&'],
+  [
+    page,
+    '</body>',
+    '<script type="application/ld+json">{"@context":"https://schema.org","@graph":[' +
+      conflict.slice(0, -1) +
+      ']}</script></body>',
+  ],
+  [page, 'property="og:locale" content="da_DK"', 'property="og:locale&#160;other" content="da_DK"'],
+  ['feed.xml', '<item ', '<item xmlns:lang="http://www.w3.org/XML/1998/namespace" lang:lang="de" '],
+  ['feed.xml', '<channel>', '<channel xmlns:lang="http://www.w3.org/XML/1998/namespace">'],
   [page, '"@graph":[', '$&' + conflict],
   ['site.jsonld', '"@graph": [', '$&' + conflict],
   [page, /<script type="application\/ld\+json"[^>]*>[^]*?<\/script>/, '<template>$&</template>'],
@@ -208,4 +225,51 @@ test('RSS language and identity fields require unqualified elements and the rese
       await check(dir)
     },
   )
+})
+
+test('active canonical claims fail fresh builds while unrelated schema, references and inert examples survive', async () => {
+  const reference = { '@id': site.url + '/#webpage' }
+  const claim = { ...reference, '@type': 'WebPage', inLanguage: 'da' }
+  const schema = (value: Record<string, unknown>) =>
+    '<script type="application/ld+json">' + JSON.stringify({ '@context': 'https://schema.org', ...value }) + '</script>'
+  const route = (head: string) => ({ 'src/pages/index.html': '<head>' + head + '</head><h1>Cafe</h1>' })
+  const control = route(
+    schema({ '@type': 'Book', inLanguage: 'ja', about: reference }) + schema({ '@graph': [reference] }),
+  )
+  await withSite({ ...files, ...posts, ...control }, async ({ dir, write, build, dist }) => {
+    await build()
+    const before = await dist('index.html')
+    const inert =
+      '<template><script type="application/ld+json">{}</script>' +
+      schema(claim) +
+      '</template><!--' +
+      schema(claim) +
+      '-->'
+    await write({ 'dist/index.html': before.replace('</head>', inert + '</head>') })
+    await check(dir)
+    for (const node of [claim, { '@graph': [claim] }]) {
+      await write(route(schema(node)))
+      await expect(build(['--allow-broken-links'])).rejects.toThrow('#webpage')
+    }
+    await write(control)
+    await build()
+    await check(dir)
+  })
+})
+
+test('the checked build verifies extraJsonLd without the post loader', async () => {
+  await withSite({ ...files, ...posts }, async ({ dir, build, dist, write }) => {
+    await build()
+    await rm(join(dir, 'src/collections/posts.ts'))
+    const context = createBuildContext({ rootDir: dir })
+    const original = await dist(metadata)
+    for (const allowBrokenLinks of [false, true]) {
+      const scan = () => runChecks({ context, validatedBuildInputs: true, allowBrokenLinks })
+      await write({ ['dist/' + metadata]: original.replace('"inLanguage": "da-DK"', '"inLanguage": "fr"') })
+      expect((await scan()).errors.join()).toContain(metadata)
+      await write({ ['dist/' + metadata]: original })
+      expect((await scan()).errors).toEqual([])
+    }
+    expect(await Bun.file(join(dir, 'calls')).text()).toBe('xxx')
+  })
 })

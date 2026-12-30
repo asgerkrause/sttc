@@ -339,7 +339,7 @@ export function translationHead(html: string, localized: boolean) {
 
 function scanHead(html: string, localized: boolean, scripting = false) {
   let lang: string | undefined
-  let graph: string | undefined
+  let graph = false
   const og: string[] = []
   const links: Alternate[] = []
   const tokens = markupTokens(html, scripting)
@@ -372,17 +372,17 @@ function scanHead(html: string, localized: boolean, scripting = false) {
     if (localized && name === 'meta') {
       if (decodeEntities(readAttr(token.attrs, 'name') ?? '').toLowerCase() === 'robots')
         unlisted ||= noindex(decodeEntities(readAttr(token.attrs, 'content') ?? ''))
-      if (/(?:^|\s)og:locale(?:\s|$)/i.test(decodeEntities(readAttr(token.attrs, 'property') ?? '')))
+      if (/(?:^|[\t\n\f\r ])og:locale(?:[\t\n\f\r ]|$)/i.test(decodeEntities(readAttr(token.attrs, 'property') ?? '')))
         og.push(decodeEntities(readAttr(token.attrs, 'content') ?? ''))
     }
-    // Generated SEO precedes the route's authored head extras. Ignore shell schema.
+    // Require generated schema in the active head. The checker reads claims across the document.
     if (
       localized &&
       name === 'script' &&
       readAttr(token.attrs, 'data-snz-head') !== undefined &&
       decodeEntities(readAttr(token.attrs, 'type') ?? '') === 'application/ld+json'
     )
-      graph ??= token.body
+      graph = true
     if (name !== 'link' || (!localized && readAttr(token.attrs, 'data-snz-hreflang') === undefined)) continue
     const link = alternate(token)
     if (link === undefined) continue
@@ -400,6 +400,14 @@ function elements(node: Bun.XML.Node) {
   return node.children.filter((child) => typeof child !== 'string' && 'name' in child)
 }
 
+// Bun checks XML names but does not expand namespace aliases or enforce reserved bindings.
+export function validNamespace(key: string, uri: string) {
+  if (key !== 'xmlns' && (!/^xmlns:(?![\u0300-\u036f.\d\u00b7\u203f\u2040-])[^:]+$/u.test(key) || !uri.trim()))
+    return false
+  if (key === 'xmlns:xmlns' || uri === 'http://www.w3.org/2000/xmlns/') return false
+  return (key === 'xmlns:xml') === (uri === 'http://www.w3.org/XML/1998/namespace')
+}
+
 // Bun preserves qualified names. Resolve the closest declaration, including a default namespace.
 function sitemapName(node: Bun.XML.Node, ...parents: Bun.XML.Node[]) {
   const colon = node.name.indexOf(':')
@@ -408,11 +416,7 @@ function sitemapName(node: Bun.XML.Node, ...parents: Bun.XML.Node[]) {
   // Accept only STTC's link fields, xml:lang and namespace declarations.
   for (const [key, uri] of Object.entries(node.attributes)) {
     if (key === 'xml:lang' || (name === 'link' && ['rel', 'hreflang', 'href'].includes(key))) continue
-    // Bun already validates XML NameChar throughout the attribute. A prefix is
-    // an NCName: no colon, and no continuation-only NameChar at its start.
-    if (key !== 'xmlns' && (!/^xmlns:(?![\u0300-\u036f.\d\u00b7\u203f\u2040-])[^:]+$/u.test(key) || !uri.trim())) return
-    if (key === 'xmlns:xmlns' || uri === 'http://www.w3.org/2000/xmlns/') return
-    if ((key === 'xmlns:xml') !== (uri === 'http://www.w3.org/XML/1998/namespace')) return
+    if (!validNamespace(key, uri)) return
   }
   const key = colon < 0 ? 'xmlns' : 'xmlns:' + node.name.slice(0, colon)
   const namespace = [node, ...parents].find((item) => Object.hasOwn(item.attributes, key))?.attributes[key]

@@ -33,7 +33,14 @@ import { createBuildContext, type BuildContext, type BuildLogger } from './build
 import { findDistFile, requestPath } from './dist-file'
 import { loadRedirects, publishedTable, readPublishedRedirects } from './redirects'
 import { loadSiteConfig, localization, type BuildSiteConfig } from './site-config'
-import { markupTokens, matchesAlternates, metadataTokens, readSitemap, translationHead } from './localization'
+import {
+  markupTokens,
+  matchesAlternates,
+  metadataTokens,
+  readSitemap,
+  translationHead,
+  validNamespace,
+} from './localization'
 import { IO_CONCURRENCY, mapConcurrent } from './concurrency'
 import { extractInlineScripts } from './extract-js'
 import { decodeEntities } from './html'
@@ -335,10 +342,19 @@ function imageSizeWarnings({ file, html, tags }: Page) {
   return warnings
 }
 
-function inspectBuiltPage({ file, html, tokens, tags }: Page, allowBrokenLinks: boolean, siteUrl?: string) {
+function inspectBuiltPage(
+  { file, html, tokens, tags }: Page,
+  allowBrokenLinks: boolean,
+  siteUrl?: string,
+  localized = false,
+) {
   const errors: string[] = []
   if (!html) return { file, errors: [`missing ${file}`], assets: [], links: [], direct: [] }
-  const blocks = openTags(tags, 'script').filter((token) => attrOf(token, 'type') === 'application/ld+json')
+  const scripts =
+    localized && (tags.has('template') || tags.has('noscript'))
+      ? [...documentTokens(tokens)].filter((token) => token.kind === 'raw' && token.name === 'script')
+      : openTags(tags, 'script')
+  const blocks = scripts.filter((token) => attrOf(token, 'type') === 'application/ld+json')
   if (blocks.length === 0) errors.push(`${file}: no application/ld+json`)
   for (const { body } of blocks) {
     try {
@@ -357,7 +373,7 @@ function inspectBuiltPage({ file, html, tokens, tags }: Page, allowBrokenLinks: 
 
 function pageChecks(page: Page, allowBrokenLinks: boolean, siteUrl?: string, localized = false) {
   return {
-    ...inspectBuiltPage(page, allowBrokenLinks, siteUrl),
+    ...inspectBuiltPage(page, allowBrokenLinks, siteUrl, localized),
     imageWarnings: imageSizeWarnings(page),
     emitted: inspectEmittedPage(page),
     discovery: readDiscoveryHead(page, localized),
@@ -470,7 +486,7 @@ async function checkBuiltFiles(
       errors.push(`${file}: route /404/ hreflang links are not allowed on the error page`)
     const language = site?.[localization]?.forPath('/404/')
     if (site && language) {
-      const actual = pageLanguages(head)
+      const actual = pageLanguages(head, markupTokens(html))
       const canonical = absoluteUrl(site.url, '/404/')
       if (errorPost && actual.graph.get(canonical + '#article') !== language.locale)
         errors.push(file + ': HTML JSON-LD #article requires inLanguage ' + language.locale)
@@ -1508,8 +1524,10 @@ function rssLanguages(xml: string) {
   // RSS 2.0 elements are unqualified. Check every level of the path, including
   // ancestors that could change the inherited default namespace or xml:lang.
   function rssElement(node: Bun.XML.Node) {
-    const binding = node.attributes['xmlns:xml']
-    return !node.attributes.xmlns && (binding === undefined || binding === 'http://www.w3.org/XML/1998/namespace')
+    return (
+      !node.attributes.xmlns &&
+      Object.entries(node.attributes).every(([key, uri]) => !key.startsWith('xmlns:') || validNamespace(key, uri))
+    )
   }
   function children(parent: Bun.XML.Node, name: string) {
     return parent.children
@@ -1575,35 +1593,60 @@ function checkFeedLanguages(distDir: string, expected: Map<string, string>, fail
   }
 }
 
-// Components can publish their own BlogPosting in another language. Only check canonical renderer IDs.
-function graphLanguages(graph: unknown) {
+// Only a direct renderer node can satisfy an expected ID. Other definitions of
+// the same ID conflict, even in a different script. Bare @id references are links.
+function graphLanguages(graph: unknown, extras: unknown[] = []) {
   const values = new Map<string, string | undefined>()
-  if (jsonObject(graph) && Array.isArray(graph['@graph'])) {
-    for (const node of graph['@graph']) {
-      if (!jsonObject(node)) continue
-      const id = node['@id']
-      if (typeof id !== 'string' || (!id.endsWith('#article') && !id.endsWith('#webpage'))) continue
-      const article = id.endsWith('#article')
-      const valid =
-        !values.has(id) &&
-        node['@type'] === (article ? 'BlogPosting' : 'WebPage') &&
-        typeof node.url === 'string' &&
-        id === node.url + (article ? '#article' : '#webpage')
-      values.set(id, valid && typeof node.inLanguage === 'string' ? node.inLanguage : undefined)
+  const owned = new Set<unknown>(jsonObject(graph) && Array.isArray(graph['@graph']) ? graph['@graph'] : [])
+  const pending: unknown[] = [graph, ...extras]
+  while (pending.length) {
+    const node = pending.pop()
+    if (Array.isArray(node)) {
+      for (const child of node) pending.push(child)
+      continue
     }
+    if (!jsonObject(node)) continue
+    for (const [key, child] of Object.entries(node)) {
+      if (key !== '@context' && typeof child === 'object') pending.push(child)
+    }
+    const id = node['@id']
+    if (typeof id !== 'string' || (!id.endsWith('#article') && !id.endsWith('#webpage'))) continue
+    if (Object.keys(node).every((key) => key === '@id' || key === '@context')) continue
+    const article = id.endsWith('#article')
+    const valid =
+      !values.has(id) &&
+      owned.has(node) &&
+      node['@type'] === (article ? 'BlogPosting' : 'WebPage') &&
+      typeof node.url === 'string' &&
+      id === node.url + (article ? '#article' : '#webpage') &&
+      (!article || (jsonObject(node.mainEntityOfPage) && node.mainEntityOfPage['@id'] === node.url + '#webpage'))
+    values.set(id, valid && typeof node.inLanguage === 'string' ? node.inLanguage : undefined)
   }
   return values
 }
 
-function pageLanguages(head: ReturnType<typeof translationHead>) {
+function pageLanguages(head: ReturnType<typeof translationHead>, tokens: Iterable<HtmlToken>) {
   const { lang, og, graph } = head.language ?? {}
-  let parsed: unknown
-  try {
-    if (graph) parsed = JSON.parse(graph)
-  } catch {
-    // Missing and malformed graphs both fail the canonical node check.
+  let generated: Record<string, unknown> | null | undefined
+  const extras: unknown[] = []
+  for (const token of documentTokens(tokens)) {
+    if (
+      token.kind !== 'raw' ||
+      token.name !== 'script' ||
+      attrOf(token, 'type')?.trim().toLowerCase() !== 'application/ld+json'
+    )
+      continue
+    const owned = graph && generated === undefined && readAttr(token.attrs, 'data-snz-head') !== undefined
+    try {
+      const parsed: unknown = JSON.parse(token.body)
+      if (owned) generated = jsonObject(parsed) ? parsed : null
+      else extras.push(parsed)
+    } catch {
+      // Malformed authored examples cannot claim an ID or replace the generated graph.
+      if (owned) generated = null
+    }
   }
-  return { lang, og, graph: graphLanguages(parsed) }
+  return { lang, og, graph: graphLanguages(generated, extras) }
 }
 
 function readDiscoveryHead(page: Page, localized = false) {
@@ -1644,7 +1687,7 @@ function readDiscoveryHead(page: Page, localized = false) {
   const [title] = openTags(head, 'title')
   return {
     links,
-    language: localized ? pageLanguages(translations) : undefined,
+    language: localized ? pageLanguages(translations, page.tokens) : undefined,
     alternates: translations.alternates,
     unlisted,
     markedSlug: (root && attrOf(root, 'data-snz-route')) ?? '',
@@ -1752,6 +1795,11 @@ async function checkDiscoveryArtifacts(
     const metadataJson = discoveryJson(distDir, metadataFile, fail)
     const metadata = metadataJson && discoveryRoute(metadataJson, metadataFile, fail)
     if (metadataJson && metadataJson.schemaVersion !== 2) problem(`${metadataFile}: unsupported schemaVersion`)
+    if (language && posts.has(slug)) {
+      const articles = graphLanguages({ '@graph': metadataJson?.extraJsonLd })
+      if (articles.get(canonical + '#article') !== language.locale)
+        problem(metadataFile + ': expected canonical BlogPosting #article with inLanguage ' + language.locale)
+    }
     // The HTML is this page, and the Markdown is read below.
     if (!metadataJson && !(await linkExists(distDir, expectedRepresentations.metadata)))
       problem(`missing route representation ${expectedRepresentations.metadata}`)
