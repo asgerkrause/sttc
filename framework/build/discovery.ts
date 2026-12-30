@@ -39,11 +39,14 @@ export type RouteRecord = {
   renderedHtml?: string
   /** Body alone when the whole head came from the renderer. Authored head markup needs the full parser. */
   renderedBody?: string
+  /** Part of the edit identity so a shell-free text edit cannot republish an excluded body. */
+  excludeMarkdown?: boolean
   /** Content front-matter modified date, else date, as ISO; authored routes have none. */
   lastModified?: string
 }
 
 export function routeMarkdown(route: RouteRecord) {
+  if (route.excludeMarkdown) return ''
   return htmlToMarkdown(route.renderedBody ?? route.renderedHtml ?? '')
 }
 

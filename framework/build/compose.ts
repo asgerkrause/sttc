@@ -33,6 +33,7 @@ import {
   type TemplateBinding,
   type TemplateContext,
 } from './template-directives'
+import { shellExcludesMarkdown } from './markdown-output'
 import { ensureHeadingIds } from './heading-ids'
 
 const SLOT_NAMED_RE = /\{\{slot:([\w-]+)\}\}/g
@@ -171,6 +172,18 @@ export function staticMarkup(html: string, file: string, shell = false) {
     }
   }
   return out + html.slice(cursor)
+}
+
+// Match splitShell's first empty main, including whitespace and comments in the slot.
+function excludesRouteMarkdown(shell: string) {
+  let open: HtmlToken | undefined
+  for (const token of documentTokens(htmlTokens(shell))) {
+    const main = token.name.toLowerCase() === 'main'
+    if (open && main && token.kind === 'close' && !blankComments(shell.slice(open.end, token.index)).trim())
+      return shellExcludesMarkdown(shell.slice(0, open.end))
+    open = main && token.kind === 'open' ? token : undefined
+  }
+  return false
 }
 
 /** STTC supplies the generator for every page, including pages without a route head. */
@@ -496,6 +509,7 @@ export function createComposer(
     onImage?: (route: string | undefined, token: HtmlToken) => void
   } = {},
 ) {
+  let excludeMarkdown = false
   let siteConfig: BuildSiteConfig | null = null
   // Routes compose at the same time, so each one carries its own slug.
   const currentRoute = new AsyncLocalStorage<RouteComposeInput>()
@@ -1226,7 +1240,7 @@ export function createComposer(
   async function composeRoute(
     raw: string,
     route: RouteComposeInput,
-  ): Promise<{ html: string; unlisted: boolean; renderedBody?: string }> {
+  ): Promise<{ html: string; unlisted: boolean; renderedBody?: string; excludeMarkdown?: boolean }> {
     const { slug, fileHint, headLinks = [], data = {} } = route
     const routedRaw = Object.keys(data).length
       ? renderTemplate(raw, data, {
@@ -1262,6 +1276,7 @@ export function createComposer(
       html: `<head>\n${seoMarkup}${extraHead}\n</head>\n${composedBody}`,
       unlisted,
       renderedBody: extraHead ? undefined : composedBody,
+      excludeMarkdown,
     }
   }
 
@@ -1299,7 +1314,9 @@ export function createComposer(
           '',
         )
     }
-    return withoutGenerator(await composeAuthored(substituted, fileHint))
+    const shell = withoutGenerator(await composeAuthored(substituted, fileHint))
+    excludeMarkdown = excludesRouteMarkdown(shell)
+    return shell
   }
 
   return {
