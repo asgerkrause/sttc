@@ -78,7 +78,7 @@ The build writes these for public routes. A 404 route is also written to `dist/4
 
 `rel="alternate" type="text/markdown"` points at the same-path markdown. `rel="describedby"` points at the route JSON and at `/llms.txt`.
 
-JSON Feed keeps source Markdown with normalized image paths. Posts without components keep that source even if the template hides the body. Escaped markup and code examples count as ordinary Markdown.
+JSON Feed keeps source Markdown with normalized image paths. Posts without components keep that source even if the template or shell hides the body. Escaped markup and code examples count as ordinary Markdown.
 
 For posts with components, the feed leaves `content_text` empty if the shell excludes the route’s `main` or one of its ancestors from discovery. A separate hidden preload does not exclude the route. Otherwise the feed uses the first copy of `{{body}}` that contributes content to the page's Markdown. An empty wrapper around hidden text leaves a later copy eligible. This includes indented `code` and `pre` wrappers when a condition skips a slot or attribute, a loop has no items, or a descendant is hidden. A nested component can filter or conditionally print a skipped input without making the indentation count as content. A standalone whitespace example or an intentionally empty slot still counts as code inside these wrappers. The feed excludes the surrounding template. If no copy contributes content, `content_text` is empty. If a component prints the body as escaped or filtered text, the feed keeps the displayed text. When the template places the body in the `alt` attribute of a visible `<img>` or `<Image>`, the feed keeps only the post's part of that text.
 
@@ -94,7 +94,7 @@ Multiline code that would interrupt a Markdown paragraph or break a heading, lin
 
 A loop's item and index names refer to that loop alone, even if they print the same text as the post. Visible table captions precede their rows in both the feed conversion and route Markdown. Hidden HTML is still public in the page source. Never put secrets there.
 
-Both Markdown copies and `llms-full.txt` omit elements with `hidden` and dialogs without `open`, including their descendants. Use `hidden` for a booking confirmation that appears only after submission. Closed `<details>` answers and `hidden="until-found"` text stay searchable. STTC keeps text marked only with `inert` or `aria-hidden` because readers may still see it. The build does not evaluate CSS or run page scripts.
+Both Markdown copies and `llms-full.txt` omit elements with `hidden` and dialogs without `open`, including their descendants. If the shell excludes the route’s `main` or an ancestor, both Markdown files stay empty and the full index keeps only the route title and URL. The page HTML keeps the route body. Use `hidden` for a booking confirmation that appears only after submission. Closed `<details>` answers and `hidden="until-found"` text stay searchable. STTC keeps text marked only with `inert` or `aria-hidden` because readers may still see it. The build does not evaluate CSS or run page scripts.
 
 If CSS hides a step that must stay in the HTML, add `data-snz-no-markdown` to its wrapper. The attribute excludes the entire subtree from both Markdown copies and `llms-full.txt`. Without it, the following inert step still contributes “Confirmed” to all three files.
 
