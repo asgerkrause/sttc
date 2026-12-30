@@ -421,3 +421,69 @@ for (const kind of ['post', 'draft', 'media']) {
     20000,
   )
 }
+
+for (const kind of ['CSS', 'text']) {
+  test(
+    kind + ' saves discard reads from a temporarily replaced output directory',
+    async () => {
+      const root = mkdtempSync(join(tmpdir(), 'sttc-dist-'))
+      const project = join(root, 'site')
+      const dist = join(project, 'dist')
+      const temporary = join(root, 'temporary')
+      const css = kind === 'CSS'
+      try {
+        const files = await site(project, 4, 'sttc')
+        cpSync(join(repo, 'framework'), join(root, 'framework'), { recursive: true })
+        cpSync(join(repo, 'package.json'), join(root, 'package.json'))
+        const module = join(root, 'framework/build', css ? 'styles-edit.ts' : 'incremental.ts')
+        const read = css
+          ? "writeFileSync(target, replace(readFileSync(source, 'utf8')))"
+          : "const full = read('llms-full.txt').toString()"
+        // Only the reused read sees the replacement. Both scans see the original inode and mtime.
+        const before = "renameSync('dist','../saved'); renameSync('../temporary','dist')"
+        const after = "renameSync('dist','../used'); renameSync('../saved','dist')"
+        const swapped = css
+          ? `if (path === join('rooms','1','index.html')) { ${before}; $&; ${after} } else $&`
+          : `${before}; $&; ${after}`
+        writeFileSync(
+          module,
+          (css ? "import { renameSync } from 'fs'\n" : '') + readFileSync(module, 'utf8').replace(read, swapped),
+        )
+        const server = await startServer(project, root, 'dev', [])
+        try {
+          const events = await fetch(server.url + '/__snz/events', { signal: AbortSignal.timeout(15000) })
+          if (!events.body) throw new Error('Missing stream')
+          const reader = events.body.pipeThrough(new TextDecoderStream()).getReader()
+          expect((await reader.read()).value).toContain('hello')
+          cpSync(dist, temporary, { recursive: true })
+          const stale = join(temporary, css ? 'rooms/1/index.html' : 'llms-full.txt')
+          writeFileSync(stale, readFileSync(stale, 'utf8').replace('Breakfast starts at eight', 'Temporary paragraph'))
+          if (css) writeFileSync(join(project, 'src/styles.css'), 'body{color:salmon}')
+          else
+            writeFileSync(
+              files.page,
+              readFileSync(files.page, 'utf8').replace('Breakfast starts at eight', 'Breakfast starts at nine'),
+            )
+          expect((await reader.read()).value).toContain('reload')
+          await reader.cancel()
+          expect(lstatSync(join(root, 'used')).isDirectory()).toBe(true)
+          const clean = join(root, 'clean')
+          cpSync(join(project, 'src'), join(clean, 'src'), { recursive: true })
+          const build = Bun.spawn([process.execPath, join(repo, 'framework/build/index.ts')], {
+            cwd: clean,
+            env: { ...process.env, SNZ_DEV: '1' },
+            stdout: 'ignore',
+            stderr: 'inherit',
+          })
+          expect(await build.exited).toBe(0)
+          compare(dist, join(clean, 'dist'))
+        } finally {
+          await server.stop()
+        }
+      } finally {
+        rmSync(root, { recursive: true, force: true })
+      }
+    },
+    20000,
+  )
+}

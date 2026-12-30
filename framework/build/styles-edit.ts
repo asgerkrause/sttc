@@ -8,7 +8,7 @@ import { processOgImage, pruneStaleImages, sourceOgImagePath } from './images'
 import type { BuildContext } from './build-context'
 import { bundleProjectCss } from './extract-css'
 import { writeAppJs, writeRouterJs } from './extract-js'
-import { outputStamp, type Snapshot } from './incremental'
+import { outputRootStamp, outputStamp, type Snapshot } from './incremental'
 import { sourceAppFile, sourceRouterFile, sourceStylesDir, sourceStylesFile } from './paths'
 import { loadSiteConfig } from './site-config'
 import { buildYear } from './source-files'
@@ -76,6 +76,7 @@ export async function stageStyles(
   const inputs = styleInputs(context, true)
   if (inputs?.digest !== prior.inputs) return
   const site = await loadSiteConfig(context.siteFile)
+  const rootStamp = outputRootStamp(distDir)
   if (site.runtime === 'none' || outputStamp(distDir)() !== snapshot.output) return
   const cache = join(rootDir, 'node_modules/.cache/sttc')
   const warnings: string[] = []
@@ -134,7 +135,12 @@ export async function stageStyles(
     }
     copyFileSync(source, target)
   }
-  if (outputStamp(distDir)() !== snapshot.output || !Bun.deepEquals(inputs, styleInputs(context, true))) return
+  if (
+    outputStamp(distDir)() !== snapshot.output ||
+    outputRootStamp(distDir) !== rootStamp ||
+    !Bun.deepEquals(inputs, styleInputs(context, true))
+  )
+    return
   // Recompose on errors so link diagnostics retain their original source frames.
   const report = await runChecks({ context: staged, validatedBuildInputs: true })
   if (report.errors.length) return

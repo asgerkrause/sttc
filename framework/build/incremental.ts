@@ -52,6 +52,13 @@ export function identity(markup: string, { renderedHtml: _html, renderedBody: _b
   return digest([markup, record])
 }
 
+// Publication itself changes root ctime. Compare it only within a single read window.
+export function outputRootStamp(dir: string) {
+  const root = lstatSync(dir, { bigint: true })
+  if (!root.isDirectory()) throw new Error('Missing output directory')
+  return [root.dev, root.ino, root.ctimeNs].join(':')
+}
+
 // Detect another publisher, missing files and out-of-band writes without rereading pages.
 export function outputStamp(dir: string) {
   const paths = Array.from(new Bun.Glob('**/*').scanSync({ cwd: dir, onlyFiles: false, dot: true })).sort()
@@ -157,6 +164,7 @@ export async function stageText(
   ])
   if (app.status === 'rejected' || styles.status === 'rejected') return
 
+  const rootStamp = outputRootStamp(distDir)
   const stamp = outputStamp(distDir)
   if (stamp() !== snapshot.output) return
   const reused: string[] = []
@@ -200,7 +208,7 @@ export async function stageText(
   const header = llmsHeading(site, record) + '\n'
   const section = header + read(route).toString()
   // Refresh only reused paths to catch writes between the scan and the reads.
-  if (stamp(reused) !== snapshot.output) return
+  if (stamp(reused) !== snapshot.output || outputRootStamp(distDir) !== rootStamp) return
   const at = full.indexOf(section)
   if (at < 0 || at !== full.lastIndexOf(section)) return
   for (const path of [route, alias]) {

@@ -66,8 +66,9 @@ async function styleAssets(state: string) {
     for (const _path of new Bun.Glob('**/*').scanSync({ cwd: dist, dot: true, onlyFiles: false })) {
       if (++entries > 1024) return
     }
-    const { outputStamp } = await import('./build/incremental')
+    const { outputStamp, outputRootStamp } = await import('./build/incremental')
     const { output } = JSON.parse(state)
+    const rootStamp = outputRootStamp(dist)
     if (outputStamp(dist)() !== output) return
     const assets = join(dist, 'assets')
     const companions = new Map<string, string>()
@@ -87,7 +88,7 @@ async function styleAssets(state: string) {
       for await (const chunk of file.stream()) hash.update(chunk)
       companions.set(name, hash.digest('hex'))
     }
-    if (href && outputStamp(dist)() === output) return { href, companions }
+    if (href && outputStamp(dist)() === output && outputRootStamp(dist) === rootStamp) return { href, companions }
   } catch {
     // Missing or changing output can only force a normal reload.
   }
