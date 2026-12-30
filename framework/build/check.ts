@@ -109,7 +109,7 @@ export async function runChecks(opts: CheckOptions = {}): Promise<CheckReport> {
   )
   const frames = await checkBuiltFiles(context.distDir, files, fail, pages, moves, site, opts.linkSources)
   await checkEmittedFiles(context.distDir, context.srcDir, fail, opts.launch ? warn : () => {}, pages)
-  await checkDiscoveryArtifacts(context, site, fail, pages)
+  await checkDiscoveryArtifacts(context, site, fail, pages, compiled)
   if (opts.launch) {
     await checkLaunchReadiness(context, fail, warn, pages, site)
     await checkDraftLeakage(context, fail, drafts)
@@ -441,11 +441,22 @@ async function checkBuiltFiles(
     const html = await readFile(file, 'utf8').catch(() => null)
     if (!html) return []
     const errors = placeholderErrors(file, blankComments(html))
-    if (
-      file === join(distDir, '404.html') &&
-      !matchesAlternates([], translationHead(html, !!site?.[localization]).alternates)
-    )
+    if (file !== join(distDir, '404.html')) return errors
+    const head = translationHead(html, !!site?.[localization])
+    if (!matchesAlternates([], head.alternates))
       errors.push(`${file}: route /404/ hreflang links are not allowed on the error page`)
+    const language = site?.[localization]?.forPath('/404/')
+    if (site && language) {
+      const actual = pageLanguages(head)
+      if (
+        actual.lang !== language.locale ||
+        actual.og !== language.ogLocale ||
+        actual.graph.get(absoluteUrl(site.url, '/404/') + '#webpage') !== language.locale
+      )
+        errors.push(
+          `${file}: expected HTML lang and WebPage inLanguage ${language.locale} and og:locale ${language.ogLocale}`,
+        )
+    }
     return errors
   })
   for (const errors of extraResults) {
@@ -1448,6 +1459,7 @@ function discoveryRoute(value: unknown, file: string, fail: (m: string) => void)
       return {
         slug,
         id,
+        locale: value.locale,
         path,
         canonical,
         title,
@@ -1463,6 +1475,101 @@ function discoveryRoute(value: unknown, file: string, fail: (m: string) => void)
   }
   fail(`${file}: route ${jsonObject(value) ? String(value.slug) : '(unknown)'} metadata or representations incomplete`)
   return undefined
+}
+
+function rssLanguages(xml: string) {
+  function children(parent: Bun.XML.Node, name: string) {
+    return parent.children
+      .filter((child) => typeof child !== 'string' && 'name' in child)
+      .filter((child) => child.name === name)
+  }
+  function field(parent: Bun.XML.Node, name: string) {
+    const nodes = children(parent, name)
+    if (!nodes.length) return undefined
+    const [node] = nodes
+    if (nodes.length !== 1 || node.children.some((child) => typeof child !== 'string')) return null
+    return node.children.join('')
+  }
+  const root = Bun.XML.parse(xml, { compact: false })
+  const channels = children(root, 'channel')
+  if (root.name !== 'rss' || channels.length !== 1) return
+  const [channel] = channels
+  return {
+    language: field(channel, 'language'),
+    items: children(channel, 'item').map((item) => ({
+      url: field(item, 'link'),
+      id: field(item, 'guid'),
+      language: item.attributes['xml:lang'],
+    })),
+  }
+}
+
+function checkFeedLanguages(distDir: string, expected: Map<string, string>, fail: (message: string) => void) {
+  const locales = new Set(expected.values())
+  const shared = locales.size === 1 ? [...locales][0] : undefined
+  for (const file of ['feed.json', 'feed.xml']) {
+    const text = readText(join(distDir, file))
+    if (!expected.size) {
+      if (text !== null) fail(file + ': remove feed without public posts')
+      continue
+    }
+    let feed: unknown
+    try {
+      if (text !== null) feed = file === 'feed.json' ? JSON.parse(text) : rssLanguages(text)
+    } catch {
+      // Report both formats through the same diagnostic.
+    }
+    if (!jsonObject(feed) || !Array.isArray(feed.items)) {
+      fail(file + ': missing or invalid post feed')
+      continue
+    }
+    if (feed.language !== shared)
+      fail(file + (shared ? ': language must be ' + shared : ': omit language for mixed posts'))
+    const missing = new Map(expected)
+    for (const item of feed.items) {
+      if (!jsonObject(item) || typeof item.url !== 'string' || item.id !== item.url) {
+        fail(file + ': each post needs matching canonical URL and ID')
+        continue
+      }
+      const locale = missing.get(item.url)
+      if (!locale) fail(file + ': unexpected or duplicate post ' + item.url)
+      else if (item.language !== locale) fail(file + ': ' + item.url + ' requires language ' + locale)
+      missing.delete(item.url)
+    }
+    for (const url of missing.keys()) fail(file + ': missing public post ' + url)
+  }
+}
+
+// Components can publish their own BlogPosting in another language. Only check canonical renderer IDs.
+function graphLanguages(graph: unknown) {
+  const values = new Map<string, string | undefined>()
+  if (jsonObject(graph) && Array.isArray(graph['@graph'])) {
+    for (const node of graph['@graph']) {
+      if (!jsonObject(node)) continue
+      const id = node['@id']
+      if (
+        typeof id !== 'string' ||
+        typeof node.url !== 'string' ||
+        (id !== node.url + '#webpage' && id !== node.url + '#article')
+      )
+        continue
+      const type = id.endsWith('#article') ? 'BlogPosting' : 'WebPage'
+      const valid = !values.has(id) && node['@type'] === type
+      values.set(id, valid && typeof node.inLanguage === 'string' ? node.inLanguage : undefined)
+    }
+  }
+  return values
+}
+
+function pageLanguages(head: ReturnType<typeof translationHead>) {
+  const { lang, og, graph } = head.language ?? {}
+  let parsed: unknown
+  try {
+    if (graph) parsed = JSON.parse(graph)
+  } catch {
+    // Missing and malformed graphs both fail the canonical node check.
+  }
+  return { lang, og, graph: graphLanguages(parsed) }
 }
 
 function readDiscoveryHead(page: Page, localized = false) {
@@ -1503,6 +1610,7 @@ function readDiscoveryHead(page: Page, localized = false) {
   const [title] = openTags(head, 'title')
   return {
     links,
+    language: localized ? pageLanguages(translations) : undefined,
     alternates: translations.alternates,
     unlisted,
     markedSlug: (root && attrOf(root, 'data-snz-route')) ?? '',
@@ -1517,6 +1625,7 @@ async function checkDiscoveryArtifacts(
   site: BuildSiteConfig | undefined,
   fail: (m: string) => void,
   pages: { file: string; discovery: ReturnType<typeof readDiscoveryHead>; readFailure?: PageReadFailure }[],
+  compiled?: ContentRoute[],
 ) {
   const { distDir } = context
   for (const rel of ['llms.txt', 'llms-full.txt', 'site.manifest.json', 'site.jsonld']) {
@@ -1546,6 +1655,17 @@ async function checkDiscoveryArtifacts(
     } catch (error) {
       if (!(error instanceof BuildError)) throw error
       fail(error.toPretty())
+    }
+  }
+  const siteGraph = languages && graphLanguages(discoveryJson(distDir, 'site.jsonld', fail))
+  const posts = new Map<string, boolean | undefined>()
+  if (languages) {
+    // Standalone checks already compiled the sources. A checked build must not run loaders again.
+    const sources: (ContentIdentities[number] & { body?: string })[] =
+      compiled ?? (await contentIdentities(context.rootDir, fail))
+    for (const { collection, draft, slug, body } of sources) {
+      if (collection === 'posts' && !draft && slug !== '404')
+        posts.set(slug, body === undefined ? undefined : !isUnlisted(body))
     }
   }
   const sitemapEntries = readSitemap(sitemap, !!languages)
@@ -1578,6 +1698,18 @@ async function checkDiscoveryArtifacts(
       const target = await findDistFile(distDir, requestPath(new Request(canonical)))
       if (target?.path !== path + 'index.html') problem('hreflang target does not resolve to its own index.html')
     }
+    const language = languages?.forPath(path)
+    if (language) {
+      if (discovery.language?.lang !== language.locale) problem('HTML lang must be ' + language.locale)
+      if (discovery.language?.og !== language.ogLocale) problem('expected one og:locale of ' + language.ogLocale)
+      for (const suffix of posts.has(slug) ? ['#webpage', '#article'] : ['#webpage']) {
+        const id = canonical + suffix
+        if (discovery.language?.graph.get(id) !== language.locale)
+          problem('HTML JSON-LD ' + id + ' requires inLanguage ' + language.locale)
+        if (!unlisted && slug !== '404' && siteGraph?.get(id) !== language.locale)
+          problem('site.jsonld ' + id + ' requires inLanguage ' + language.locale)
+      }
+    }
     if (slug !== '404' && unlisted) noindexSlugs.add(slug)
     if (slug === '404' || unlisted) return errors
     publicSlugs.add(slug)
@@ -1605,6 +1737,8 @@ async function checkDiscoveryArtifacts(
       ['metadata', metadata],
     ] as const) {
       if (!route) continue
+      if (language && route.locale !== language.locale)
+        problem((label === 'manifest' ? 'site.manifest.json' : metadataFile) + ' locale must be ' + language.locale)
       if (
         route.slug !== slug ||
         route.path !== path ||
@@ -1642,6 +1776,17 @@ async function checkDiscoveryArtifacts(
       ? '\n  hint: The page has a noindex robots meta tag. Use <SEO ... unlisted /> in its head instead, or remove the tag.'
       : ''
     fail(`site.manifest.json: route ${route.path} is not a public built page${hint}`)
+  }
+  if (languages) {
+    const expected = new Map<string, string>()
+    for (const [slug, published] of posts) {
+      const path = publicPathFromSlug(slug)
+      const listed = publicSlugs.has(slug)
+      if (published !== undefined && published !== listed)
+        fail('feed.json and feed.xml: post visibility disagrees with source at ' + path)
+      if (listed && published !== false) expected.set(absoluteUrl(site.url, path), languages.forPath(path).locale)
+    }
+    checkFeedLanguages(distDir, expected, fail)
   }
   const publicCanonicals = new Set([...publicSlugs].map((slug) => absoluteUrl(site.url, publicPathFromSlug(slug))))
   for (const entry of sitemapEntries ?? []) {

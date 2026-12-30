@@ -1,0 +1,142 @@
+import { expect, test } from 'bun:test'
+import { rm } from 'fs/promises'
+import { join } from 'path'
+import { createBuildContext } from '../build/build-context'
+import { runChecks } from '../build/check'
+import { withSite } from './site'
+
+const site = { name: 'Cafe', url: 'https://cafe.test', description: 'Our menu.', locale: 'en' }
+const tea = { path: '/journal/tea/entry/', locale: 'da-dk' }
+const files = {
+  'src/site.json': JSON.stringify({ ...site, localization: [tea, { path: '/journal/', locale: 'fr' }] }),
+  'src/shell.html':
+    '<html lang="{{locale}}"><head><template><meta property="og:locale" content="ja"></template></head><body><main></main></body></html>',
+  'src/components/Section.html': '<section>{{slot}}</section>',
+  'src/components/Story.html':
+    '<!--\n @attr lang! Original language.\n @schema BlogPosting inLanguage=lang\n-->\n<p>{{lang}}</p>',
+  'src/pages/index.html': '<h1>Cafe</h1><Story lang="ja" />',
+  'content/collections.json': JSON.stringify([
+    { name: 'posts', route: 'journal/{slug}/entry', loader: true },
+    { name: 'notes', path: 'content/notes', route: 'journal/{slug}/note', template: 'post.html' },
+  ]),
+  'src/collections/posts.ts': `import {appendFileSync} from 'fs'
+    export default () => { appendFileSync(import.meta.dir + '/../../calls', 'x'); return {} }`,
+  'src/templates/post.html':
+    '<head>{#if unlisted}<SEO unlisted />{:else}<SEO title="{{title}}" />{/if}</head><h1>{{title}}</h1>{{body}}',
+  'content/notes/tea.md': '---\ntitle: Note\ndescription: Menu\n---\nNote.',
+  'content/posts/private.md': '---\ntitle: Private\ndescription: Menu\ndate: 2026-03-04\nunlisted: true\n---\nPrivate.',
+  'content/posts/draft.md': '---\ntitle: Draft\ndescription: Menu\ndate: 2026-03-03\ndraft: true\n---\nDraft.',
+}
+const posts = {
+  'content/posts/tea.md': '---\ntitle: Tea\ndescription: Menu\ndate: 2026-03-02\n---\nTea.',
+  'content/posts/coffee.md': '---\ntitle: Coffee\ndescription: Menu\ndate: 2026-03-01\n---\nCoffee.',
+}
+
+async function check(dir: string, file?: string) {
+  for (const allowBrokenLinks of [false, true]) {
+    const report = await runChecks({ context: createBuildContext({ rootDir: dir }), allowBrokenLinks })
+    if (file) expect(report.errors.join()).toContain(file)
+    else expect(report.errors).toEqual([])
+    const command = [process.execPath, join(import.meta.dir, '../cli/sttc.ts'), 'check', '--skip-build', '--json']
+    if (allowBrokenLinks) command.push('--allow-broken-links')
+    const child = Bun.spawn(command, { cwd: dir, stdout: 'pipe' })
+    const output = await new Response(child.stdout).text()
+    const result: unknown = JSON.parse(output)
+    expect(await child.exited).toBe(file ? 1 : 0)
+    expect(result).toMatchObject({ version: 1, command: 'check', outcome: file ? 'failure' : 'success' })
+    if (file) expect(output).toContain(file)
+  }
+}
+
+const page = 'journal/tea/entry/index.html'
+for (const [file, pattern, replacement] of [
+  ['index.html', 'lang="en"', 'lang="fr"'],
+  ['404.html', 'lang="en"', 'lang="fr"'],
+  [page, /<script type="application\/ld\+json"[^>]*>[^]*?<\/script>/, '<template>$&</template>'],
+  ['journal/index.html', 'lang="fr"', 'lang="en"'],
+  [page, 'content="da_DK"', 'content="da"'],
+  [page, 'content="da_DK"', 'content="da_DK"><meta property="og:locale" content="fr"'],
+  [page, /"inLanguage":"da-DK"/, '"inLanguage":"en"'],
+  [page, /"inLanguage":"da-DK"(?=[^]*?<\/script>)(?![^]*?"inLanguage")/, '"inLanguage":"en"'],
+  ['site.jsonld', /"inLanguage": "da-DK"/, '"inLanguage": "en"'],
+  ['site.jsonld', '#article', '#other'],
+  ['site.manifest.json', '"locale": "da-DK"', '"locale": "en"'],
+  ['routes/journal/tea/entry.json', '"locale": "da-DK"', '"locale": "en"'],
+  ['feed.xml', '<guid>https://cafe.test/journal/tea/', '<guid>https://cafe.test/journal/coffee/'],
+  ['feed.json', '"id": "https://cafe.test/journal/tea/', '"id": "https://cafe.test/journal/coffee/'],
+  ['feed.xml', 'xml:lang="da-DK"', 'xml:lang="en"'],
+  ['feed.xml', '<channel>', '<channel><language>en</language>'],
+  ['feed.xml', /<item [^]*?<\/item>/, ''],
+  ['feed.xml', /<item [^]*?<\/item>/, '$&$&'],
+  ['feed.xml', /\/tea\//g, '/private/'],
+  ['feed.json', '"language": "da-DK"', '"language": "en"'],
+  ['feed.json', '"items":', '"language":"en","items":'],
+  ['feed.json', /\{\s*"id"[^]*?\},/, ''],
+  ['feed.json', /\{\s*"id"[^]*?\},/, '$&$&'],
+  ['feed.json', /\/tea\//g, '/draft/'],
+  ['feed.json'],
+  ['feed.xml'],
+] as const) {
+  test(
+    'localized publication rejects ' + file + (pattern ? ' ' + pattern + ' -> ' + replacement : ' missing'),
+    async () => {
+      await withSite({ ...files, ...posts }, async ({ dir, dist, write, build }) => {
+        await build()
+        const original = await dist(file)
+        if (pattern && replacement !== undefined) {
+          const changed = original.replace(pattern, replacement)
+          expect(changed).not.toBe(original)
+          await write({ ['dist/' + file]: changed })
+        } else await rm(join(dir, 'dist', file))
+        await check(dir, file)
+        await write({ ['dist/' + file]: original })
+        expect((await runChecks({ context: createBuildContext({ rootDir: dir }) })).errors).toEqual([])
+      })
+    },
+  )
+}
+
+test('published identities reuse loader calls and detect stale visibility and source assignments', async () => {
+  await withSite({ ...files, ...posts }, async ({ dir, build, write }) => {
+    await build()
+    const calls = Bun.file(join(dir, 'calls'))
+    expect(await calls.text()).toBe('xxx')
+    const context = createBuildContext({ rootDir: dir })
+    expect((await runChecks({ context })).errors).toEqual([])
+    expect(await calls.text()).toBe('xxxxxx')
+    await write({ 'src/site.json': JSON.stringify({ ...site, localization: [] }) })
+    await check(dir, page)
+    await write({ 'content/posts/coffee.md': files['content/posts/private.md'] })
+    expect((await runChecks({ context })).errors.join()).toContain('feed.xml')
+    await build()
+    await check(dir)
+  })
+})
+
+test('localized feeds require the shared language and disappear with the last public post', async () => {
+  await withSite(
+    {
+      ...files,
+      'content/posts/tea.md': posts['content/posts/tea.md'],
+      'src/site.json': JSON.stringify({ ...site, localization: [tea] }),
+    },
+    async ({ dir, build, dist, write }) => {
+      await build()
+      for (const file of ['feed.json', 'feed.xml']) {
+        const original = await dist(file)
+        await write({ ['dist/' + file]: original.replace('da-DK', 'en') })
+        await check(dir, file)
+        await write({ ['dist/' + file]: original })
+      }
+      await rm(join(dir, 'content/posts/tea.md'))
+      await write({ 'src/site.json': JSON.stringify({ ...site, localization: [] }) })
+      await build()
+      await check(dir)
+      for (const file of ['feed.json', 'feed.xml']) {
+        await write({ ['dist/' + file]: file.endsWith('xml') ? '<rss><channel/></rss>' : '{"items":[]}' })
+        await check(dir, file)
+        await rm(join(dir, 'dist', file))
+      }
+    },
+  )
+})

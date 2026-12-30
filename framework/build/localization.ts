@@ -316,7 +316,8 @@ export function noindex(content: string) {
 // Browsers attach link and meta tags to the head even after </head>, until the
 // body starts. Text can start the body even before the shell's opening <head>.
 export function translationHead(html: string, localized: boolean) {
-  if (!localized && !html.includes('data-snz-hreflang')) return { alternates: undefined, unlisted: false }
+  if (!localized && !html.includes('data-snz-hreflang'))
+    return { alternates: undefined, unlisted: false, language: undefined }
   // readAttr uses JS whitespace. Protect non-HTML separators until entity decoding.
   html = html.replace(/^\uFEFF/, '').replace(/[^\S\t\n\f\r ]/g, (char) => '&#' + char.charCodeAt(0) + ';')
   const withoutScripts = scanHead(html, localized)
@@ -330,12 +331,16 @@ export function translationHead(html: string, localized: boolean) {
     withScripts.alternates !== null &&
     matchesAlternates(withScripts.alternates, withoutScripts.alternates)
   return {
+    language: Bun.deepEquals(withScripts.language, withoutScripts.language) ? withScripts.language : undefined,
     alternates: same ? withScripts.alternates : null,
     unlisted: withScripts.unlisted || withoutScripts.unlisted,
   }
 }
 
 function scanHead(html: string, localized: boolean, scripting = false) {
+  let lang: string | undefined
+  let graph: string | undefined
+  const og: string[] = []
   const links: Alternate[] = []
   const tokens = markupTokens(html, scripting)
   let cursor = 0
@@ -363,15 +368,32 @@ function scanHead(html: string, localized: boolean, scripting = false) {
       cursor = end.end
       continue
     }
-    if (localized && name === 'meta' && decodeEntities(readAttr(token.attrs, 'name') ?? '').toLowerCase() === 'robots')
-      unlisted ||= noindex(decodeEntities(readAttr(token.attrs, 'content') ?? ''))
+    if (localized && name === 'html') lang ??= decodeEntities(readAttr(token.attrs, 'lang') ?? '')
+    if (localized && name === 'meta') {
+      if (decodeEntities(readAttr(token.attrs, 'name') ?? '').toLowerCase() === 'robots')
+        unlisted ||= noindex(decodeEntities(readAttr(token.attrs, 'content') ?? ''))
+      if (/(?:^|\s)og:locale(?:\s|$)/i.test(decodeEntities(readAttr(token.attrs, 'property') ?? '')))
+        og.push(decodeEntities(readAttr(token.attrs, 'content') ?? ''))
+    }
+    // Generated SEO precedes the route's authored head extras. Ignore shell schema.
+    if (
+      localized &&
+      name === 'script' &&
+      readAttr(token.attrs, 'data-snz-head') !== undefined &&
+      decodeEntities(readAttr(token.attrs, 'type') ?? '') === 'application/ld+json'
+    )
+      graph ??= token.body
     if (name !== 'link' || (!localized && readAttr(token.attrs, 'data-snz-hreflang') === undefined)) continue
     const link = alternate(token)
     if (link === undefined) continue
     if (link === null) invalid = true
     else links.push(link)
   }
-  return { alternates: invalid ? null : links, unlisted }
+  return {
+    alternates: invalid ? null : links,
+    unlisted,
+    language: { lang, og: og.length === 1 ? og[0] : undefined, graph },
+  }
 }
 
 function elements(node: Bun.XML.Node) {
