@@ -32,7 +32,7 @@ import {
 import { createBuildContext, type BuildContext, type BuildLogger } from './build-context'
 import { findDistFile, requestPath } from './dist-file'
 import { loadRedirects, publishedTable, readPublishedRedirects } from './redirects'
-import { loadSiteConfig } from './site-config'
+import { loadSiteConfig, localization, type BuildSiteConfig } from './site-config'
 import { IO_CONCURRENCY, mapConcurrent } from './concurrency'
 import { extractInlineScripts } from './extract-js'
 import { decodeEntities } from './html'
@@ -73,12 +73,12 @@ export async function runChecks(opts: CheckOptions = {}): Promise<CheckReport> {
   const warn = (m: string) => warnings.push(m)
 
   const site = await checkSiteJson(context.srcDir, fail)
-  const compiled = await checkSourceContracts(context, fail, warn, !!opts.validatedBuildInputs, site?.url)
+  const compiled = await checkSourceContracts(context, fail, warn, !!opts.validatedBuildInputs, site)
   const drafts =
     site?.redirects || opts.launch
       ? await draftOnly(
           context,
-          compiled,
+          compiled?.filter((route) => isPublicPost(route, { localized: !!site?.[localization] })),
           opts.generated,
           site?.redirects ? fail : warn,
           opts.launch ? warn : undefined,
@@ -583,7 +583,7 @@ async function checkSourceContracts(
   fail: (m: string) => void,
   warn: (m: string) => void,
   validatedBuildInputs: boolean,
-  siteUrl?: string,
+  site?: BuildSiteConfig,
 ) {
   await checkVercelConfig(context.rootDir, warn)
 
@@ -613,12 +613,15 @@ async function checkSourceContracts(
       routeSlugs.set(route.slug, route.sourceRel)
     }
 
-    contentRoutes = await compileContentFrom({ rootDir: context.rootDir, srcDir: context.srcDir, siteUrl }).catch(
-      (err) => {
-        fail(err instanceof Error ? err.message : String(err))
-        return []
-      },
-    )
+    contentRoutes = await compileContentFrom({
+      rootDir: context.rootDir,
+      srcDir: context.srcDir,
+      siteUrl: site?.url,
+      localized: !!site?.[localization],
+    }).catch((err) => {
+      fail(err instanceof Error ? err.message : String(err))
+      return []
+    })
     for (const route of contentRoutes) {
       const existing = routeSlugs.get(route.slug)
       if (existing) fail(`${route.source}: content route collides with ${existing} at /${route.slug}/`)
@@ -1198,11 +1201,10 @@ async function matchesUnlistedIndex(context: BuildContext, page: Page, source: s
 
 async function generatedOwners(
   context: BuildContext,
-  compiled: ContentRoute[],
+  posts: ContentRoute[],
   drafts: ContentIdentities,
   report: (message: string) => void,
 ) {
-  const posts = compiled.filter(isPublicPost)
   const owners = new Set<string>()
   if (!posts.length) return owners
   const collection = (await loadContentCollections(context.rootDir)).find((c) => c.name === 'posts')
@@ -1238,7 +1240,7 @@ async function generatedOwners(
 
 async function draftOnly(
   context: BuildContext,
-  compiled: ContentRoute[] | undefined,
+  posts: ContentRoute[] | undefined,
   generated: Set<string> | undefined,
   report: (message: string) => void,
   warn?: (message: string) => void,
@@ -1254,7 +1256,7 @@ async function draftOnly(
   if (!drafts.length) return []
   const owned = new Set((await discoverSourceRoutes(context)).map((route) => route.slug))
   const published = new Set(content.filter((route) => !route.draft).map((route) => route.slug))
-  const indexes = generated ?? (await generatedOwners(context, compiled ?? [], drafts, report))
+  const indexes = generated ?? (await generatedOwners(context, posts ?? [], drafts, report))
   return drafts.filter(({ slug, source }) => {
     if (owned.has(slug)) return false
     if (published.has(slug)) {
@@ -1291,7 +1293,7 @@ async function checkLaunchReadiness(
     launch?: ReturnType<typeof inspectLaunchPage>
     discovery: ReturnType<typeof readDiscoveryHead>
   }[],
-  site: SiteConfig | undefined,
+  site: BuildSiteConfig | undefined,
 ) {
   if (await isFile(join(context.distDir, '__build-error.html')))
     fail(
@@ -1343,18 +1345,19 @@ async function checkLaunchReadiness(
     const error = privateOutputUrl(file, readText(file) ?? '')
     if (error) fail(error)
   }
+  const localized = !!site?.[localization]
   const published = await compileContentFrom({
     rootDir: context.rootDir,
     srcDir: context.srcDir,
     includeDrafts: false,
+    localized,
   }).catch(() => [])
-  checkPostAuthors(published, warn)
+  checkPostAuthors(published, localized, warn)
 }
 
-function checkPostAuthors(content: ContentRoute[], warn: (m: string) => void) {
+function checkPostAuthors(content: ContentRoute[], localized: boolean, warn: (m: string) => void) {
   for (const route of content) {
-    if (route.collection !== 'posts' || route.draft) continue
-    if (route.data.author?.trim()) continue
+    if (!isPublicPost(route, { localized }) || route.data.author?.trim()) continue
     warn(
       `${route.source}: public post has no author\n  hint: Set front-matter author and a matching site.author or site.authors entry.`,
     )

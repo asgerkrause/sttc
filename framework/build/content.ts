@@ -496,8 +496,13 @@ function isUnlisted(body: string) {
   return false
 }
 
-export function isPublicPost(route: ContentRoute) {
-  return route.collection === 'posts' && !route.draft && !isUnlisted(route.body)
+export function isPublicPost(
+  route: ContentRoute,
+  { localized, unlisted }: { localized?: boolean; unlisted?: boolean } = {},
+) {
+  // Only legacy sites count a root-level 404 post towards feeds and generated pages.
+  if (localized && route.slug === '404') return false
+  return route.collection === 'posts' && !route.draft && !(unlisted ?? isUnlisted(route.body))
 }
 
 function tagPage(tag: string) {
@@ -676,6 +681,7 @@ export async function compileContentFrom(
     srcDir?: string
     /** Site origin, so absolute URLs to the site's own images count as site images. */
     siteUrl?: string
+    localized?: boolean
     dependencies?: DependencyCapture
     /** Published component posts and their rendered ranges for JSON Feed. */
     feedBodies?: Map<string, PostBody>
@@ -738,7 +744,7 @@ export async function compileContentFrom(
   const pages = new Set([
     ...(await discoverSourceRoutes({ srcDir: sourceRoot })).map((route) => route.slug),
     ...out.map(({ route }) => route.slug),
-    ...out.filter(({ route }) => isPublicPost(route)).flatMap(({ route }) => route.tags.map(tagPage)),
+    ...out.filter(({ route }) => isPublicPost(route, options)).flatMap(({ route }) => route.tags.map(tagPage)),
   ])
   return out.map(({ route, compose }) =>
     route.tags.every((tag) => pages.has(tagPage(tag))) ? route : { ...route, body: compose(pages) },

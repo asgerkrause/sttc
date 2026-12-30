@@ -67,6 +67,7 @@ import {
 import {
   compileContentFrom,
   contentDateModified,
+  isPublicPost,
   isoDate,
   loadContentCollections,
   withSourceLines,
@@ -1036,6 +1037,7 @@ async function buildInto(
     rootDir: context.rootDir,
     srcDir: context.srcDir,
     siteUrl: site.url,
+    localized: !!languages,
     markLinks: true,
     dependencies,
   }).finally(afterLoad)
@@ -1061,15 +1063,14 @@ async function buildInto(
   tick('routes', t)
 
   t = performance.now()
-  const routeRecordsBeforeIndexes = routeGraph.records()
-  const publicRoutes = new Map<string, RouteRecord>()
-  for (const record of routeRecordsBeforeIndexes) {
-    // A root-level posts collection can own the noindex 404. Keep legacy inventories unchanged.
-    if (isPublicRoute(record) && (!languages || record.slug !== '404')) publicRoutes.set(record.slug, record)
-  }
+  const composed = new Map<string, RouteRecord>()
+  for (const record of routeGraph.records()) composed.set(record.slug, record)
 
   // Auto-generate the posts index + /tags/{tag}/ + /tags/ index from public posts only.
-  const posts = contentRoutes.filter((c) => c.collection === 'posts' && !c.draft && publicRoutes.has(c.slug))
+  const posts = contentRoutes.filter((route) => {
+    const record = composed.get(route.slug)
+    return record && isPublicPost(route, { localized: !!languages, unlisted: record.unlisted })
+  })
   const postsRoute = (await loadContentCollections(context.rootDir)).find((c) => c.name === 'posts')!.route
   if (posts.length) for (const name of ['feed.xml', 'feed.json']) routeGraph.reserve(name)
   await autoGenerateIndexes(routeGraph, posts, { srcDir: context.srcDir, route: postsRoute })
@@ -1180,7 +1181,7 @@ async function buildInto(
   await writeRobots(context.distDir, site.url, site.robots?.groups, outputs?.write)
   const feedPosts = posts.map((post) => {
     const body = feedBodies.get(post.slug)
-    const locale = publicRoutes.get(post.slug)?.locale
+    const locale = composed.get(post.slug)?.locale
     if (!body) return locale ? { ...post, locale } : post
     return { ...post, locale, markdown: excluded.has(post.slug) ? '' : feedMarkdown(body, post.markdown) }
   })
