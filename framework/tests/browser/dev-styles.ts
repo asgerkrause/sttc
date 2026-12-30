@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { appendFile, copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { appendFile, copyFile, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Browser, Route } from 'playwright-core'
@@ -142,7 +142,11 @@ export async function checkDevStyles(browser: Browser, repo: string) {
         assert.equal(await color('h1'), 'rgb(0, 128, 0)')
         assert.equal(await page.locator(project).count(), 1)
       }
-      await change(() => writeFile(file, markup.replace('First', 'Second')), true)
+      await change(async () => {
+        const staged = join(root, '.start.next')
+        await writeFile(staged, markup.replace('First', 'Second'))
+        await rename(staged, file)
+      }, true)
       assert.equal(await page.locator('p').textContent(), 'Second')
       await state()
 

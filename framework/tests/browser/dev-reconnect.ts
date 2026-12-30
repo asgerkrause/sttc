@@ -97,8 +97,8 @@ async function checkLiveText(browser: Browser, repo: string) {
     const rooms = await fixture(root, false, 0)
     await rooms.save('Rooms')
     const file = join(root, 'src/pages/docs.html')
-    // Stage outside src so a scan can only see the complete edit.
-    const staged = join(root, 'docs.next')
+    // The leading dot keeps scans and watch events from treating the staged file as a separate edit.
+    const staged = join(root, '.docs.next')
     const save = async (text: string, extra = '', row = 'Reading here') => {
       await writeFile(
         staged,
