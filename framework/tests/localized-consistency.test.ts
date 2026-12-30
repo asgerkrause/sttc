@@ -57,6 +57,17 @@ for (const [file, pattern, replacement] of [
   ['404.html', /[^]+/, ''],
   [metadata, '"inLanguage": "da-DK"', '"inLanguage": "fr"'],
   [metadata, '#article', '#other'],
+  [metadata, '"mainEntityOfPage": {', '"mainEntityOfPage": {"inLanguage":"fr",'],
+  [metadata, '"extraJsonLd": [', '"extraJsonLd": [' + conflict],
+  [metadata, '"@type": "BlogPosting"', '"@context":{"inLanguage":null},"@type": "BlogPosting"'],
+  ['routes/index.json', '"extraJsonLd": [', '"extraJsonLd": [{"@id":"/#webpage","inLanguage":"fr"},'],
+  ['site.jsonld', '"@context": "https://schema.org",', ''],
+  ['site.jsonld', '"@context": "https://schema.org"', '"@context":"https://other.test"'],
+  ['site.jsonld', '"@type": "WebPage"', '"@context":{"inLanguage":null},"@type": "WebPage"'],
+  ['site.jsonld', '"mainEntityOfPage": {', '"mainEntityOfPage": {"inLanguage":"fr",'],
+  [page, '"@context":"https://schema.org"', '"@context":null'],
+  [page, '"@type":"WebPage"', '"@context":{"inLanguage":null},"@type":"WebPage"'],
+  [page, '"@type":"BlogPosting"', '"@context":{"inLanguage":null},"@type":"BlogPosting"'],
   [metadata, '"@type": "BlogPosting"', '"@type": "Book"'],
   [metadata, '"url": "https://cafe.test/journal/tea/entry/"', '"url": "https://cafe.test/"'],
   [metadata, /"extraJsonLd": \[[^]*?\]\s*}/, '"extraJsonLd": []}'],
@@ -228,13 +239,15 @@ test('RSS language and identity fields require unqualified elements and the rese
 })
 
 test('active canonical claims fail fresh builds while unrelated schema, references and inert examples survive', async () => {
-  const reference = { '@id': site.url + '/#webpage' }
+  const reference = { '@id': site.url + '/#webpage', name: 'Home' }
   const claim = { ...reference, '@type': 'WebPage', inLanguage: 'da' }
   const schema = (value: Record<string, unknown>) =>
     '<script type="application/ld+json">' + JSON.stringify({ '@context': 'https://schema.org', ...value }) + '</script>'
   const route = (head: string) => ({ 'src/pages/index.html': '<head>' + head + '</head><h1>Cafe</h1>' })
   const control = route(
-    schema({ '@type': 'Book', inLanguage: 'ja', about: reference }) + schema({ '@graph': [reference] }),
+    schema({ '@type': 'Book', inLanguage: 'ja', about: reference }) +
+      schema({ '@context': { '@base': 'https://other.test/' }, '@id': '#webpage', inLanguage: 'da' }) +
+      schema({ '@graph': [reference, { ...reference, inLanguage: 'en' }] }),
   )
   await withSite({ ...files, ...posts, ...control }, async ({ dir, write, build, dist }) => {
     await build()
@@ -247,7 +260,13 @@ test('active canonical claims fail fresh builds while unrelated schema, referenc
       '-->'
     await write({ 'dist/index.html': before.replace('</head>', inert + '</head>') })
     await check(dir)
-    for (const node of [claim, { '@graph': [claim] }]) {
+    for (const node of [
+      claim,
+      { '@graph': [claim] },
+      { '@id': '#webpage', inLanguage: 'da' },
+      { '@context': { '@base': '/sub/' }, '@id': '../#webpage', inLanguage: 'da' },
+      { '@type': 'Book', mainEntityOfPage: { '@id': '/#webpage', inLanguage: 'da' } },
+    ]) {
       await write(route(schema(node)))
       await expect(build(['--allow-broken-links'])).rejects.toThrow('#webpage')
     }
@@ -271,5 +290,30 @@ test('the checked build verifies extraJsonLd without the post loader', async () 
       expect((await scan()).errors).toEqual([])
     }
     expect(await Bun.file(join(dir, 'calls')).text()).toBe('xxx')
+  })
+})
+
+test('relative article and page claims use the first active base and URL normalization', async () => {
+  await withSite({ ...files, ...posts }, async ({ dir, dist, write, build }) => {
+    await build()
+    const html = await dist(page)
+    for (const [base, id, conflict] of [
+      ['', '#article', true],
+      ['', '/journal/tea/entry/#webpage', true],
+      ['', 'https://CAFE.test:443/journal/tea/entry/#article', true],
+      ['/journal/', 'tea/entry/#article', true],
+      ['/journal/', '#article', false],
+      ['https://other.test/', '/journal/tea/entry/#webpage', false],
+    ] as const) {
+      const schema = JSON.stringify({ '@context': 'https://schema.org', '@id': id, inLanguage: 'fr' })
+      const markup =
+        '<template><base href="/wrong/"></template><base href="' +
+        base +
+        '"><base href="/wrong/"><script type="application/ld+json; charset=utf-8">' +
+        schema +
+        '</script>'
+      await write({ ['dist/' + page]: html.replace('</head>', markup + '</head>') })
+      await check(dir, conflict ? page : undefined)
+    }
   })
 })

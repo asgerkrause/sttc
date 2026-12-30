@@ -486,7 +486,7 @@ async function checkBuiltFiles(
       errors.push(`${file}: route /404/ hreflang links are not allowed on the error page`)
     const language = site?.[localization]?.forPath('/404/')
     if (site && language) {
-      const actual = pageLanguages(head, markupTokens(html))
+      const actual = pageLanguages(head, markupTokens(html), absoluteUrl(site.url, '/404.html'))
       const canonical = absoluteUrl(site.url, '/404/')
       if (errorPost && actual.graph.get(canonical + '#article') !== language.locale)
         errors.push(file + ': HTML JSON-LD #article requires inLanguage ' + language.locale)
@@ -1593,47 +1593,75 @@ function checkFeedLanguages(distDir: string, expected: Map<string, string>, fail
   }
 }
 
-// Only a direct renderer node can satisfy an expected ID. Other definitions of
-// the same ID conflict, even in a different script. Bare @id references are links.
-function graphLanguages(graph: unknown, extras: unknown[] = []) {
-  const values = new Map<string, string | undefined>()
-  const owned = new Set<unknown>(jsonObject(graph) && Array.isArray(graph['@graph']) ? graph['@graph'] : [])
-  const pending: unknown[] = [graph, ...extras]
+// The renderer emits direct Schema.org graph nodes. Authored facts may refer to
+// them, but cannot supply a missing renderer node or contradict its language.
+const schemaContext = 'https://schema.org'
+function graphLanguages(graph: unknown, base: string, extras: unknown[] = []) {
+  const owners = new Map<string, string | undefined>()
+  const claims = new Map<string, string | undefined>()
+  const generated =
+    jsonObject(graph) && graph['@context'] === schemaContext && Array.isArray(graph['@graph']) ? graph['@graph'] : []
+  for (const node of generated) {
+    if (!jsonObject(node) || typeof node.url !== 'string' || !Object.hasOwn(node, 'inLanguage')) continue
+    const article = node['@type'] === 'BlogPosting'
+    if (!article && node['@type'] !== 'WebPage') continue
+    const id = node.url + (article ? '#article' : '#webpage')
+    if (node['@id'] !== id) continue
+    const valid =
+      !owners.has(id) &&
+      (node['@context'] === undefined || node['@context'] === schemaContext) &&
+      (!article || (jsonObject(node.mainEntityOfPage) && node.mainEntityOfPage['@id'] === node.url + '#webpage'))
+    owners.set(id, valid && typeof node.inLanguage === 'string' ? node.inLanguage : undefined)
+  }
+
+  const pending = [graph, ...extras].map((node) => ({ node, base }))
   while (pending.length) {
-    const node = pending.pop()
+    const current = pending.pop()
+    if (!current) break
+    const { node } = current
     if (Array.isArray(node)) {
-      for (const child of node) pending.push(child)
+      for (const child of node) pending.push({ node: child, base: current.base })
       continue
     }
     if (!jsonObject(node)) continue
+    const context = node['@context']
+    const local = jsonObject(context) ? context['@base'] : undefined
+    const effective =
+      typeof local === 'string'
+        ? (URL.parse(local, current.base)?.href ?? current.base)
+        : local === null
+          ? 'about:blank'
+          : current.base
     for (const [key, child] of Object.entries(node)) {
-      if (key !== '@context' && typeof child === 'object') pending.push(child)
+      if (key !== '@context' && typeof child === 'object') pending.push({ node: child, base: effective })
     }
-    const id = node['@id']
-    if (typeof id !== 'string' || (!id.endsWith('#article') && !id.endsWith('#webpage'))) continue
-    if (Object.keys(node).every((key) => key === '@id' || key === '@context')) continue
-    const article = id.endsWith('#article')
-    const valid =
-      !values.has(id) &&
-      owned.has(node) &&
-      node['@type'] === (article ? 'BlogPosting' : 'WebPage') &&
-      typeof node.url === 'string' &&
-      id === node.url + (article ? '#article' : '#webpage') &&
-      (!article || (jsonObject(node.mainEntityOfPage) && node.mainEntityOfPage['@id'] === node.url + '#webpage'))
-    values.set(id, valid && typeof node.inLanguage === 'string' ? node.inLanguage : undefined)
+    if (typeof node['@id'] !== 'string' || !Object.hasOwn(node, 'inLanguage')) continue
+    const id = URL.parse(node['@id'], effective)?.href
+    if (!id || (!id.endsWith('#article') && !id.endsWith('#webpage'))) continue
+    const agrees = !claims.has(id) || claims.get(id) === node.inLanguage
+    claims.set(id, agrees && typeof node.inLanguage === 'string' ? node.inLanguage : undefined)
   }
-  return values
+  for (const [id, locale] of owners) if (claims.get(id) !== locale) owners.set(id, undefined)
+  return { owners, claims }
 }
 
-function pageLanguages(head: ReturnType<typeof translationHead>, tokens: Iterable<HtmlToken>) {
+function pageLanguages(head: ReturnType<typeof translationHead>, tokens: Iterable<HtmlToken>, documentUrl: string) {
   const { lang, og, graph } = head.language ?? {}
   let generated: Record<string, unknown> | null | undefined
   const extras: unknown[] = []
+  let base: string | undefined
   for (const token of documentTokens(tokens)) {
+    if (base === undefined && token.name === 'base' && token.kind === 'open') {
+      const href = attrOf(token, 'href')
+      if (href !== undefined) {
+        const url = URL.parse(href, documentUrl)
+        base = url?.protocol === 'data:' || url?.protocol === 'javascript:' ? documentUrl : (url?.href ?? 'about:blank')
+      }
+    }
     if (
       token.kind !== 'raw' ||
       token.name !== 'script' ||
-      attrOf(token, 'type')?.trim().toLowerCase() !== 'application/ld+json'
+      attrOf(token, 'type')?.split(';', 1)[0].trim().toLowerCase() !== 'application/ld+json'
     )
       continue
     const owned = graph && generated === undefined && readAttr(token.attrs, 'data-snz-head') !== undefined
@@ -1646,7 +1674,10 @@ function pageLanguages(head: ReturnType<typeof translationHead>, tokens: Iterabl
       if (owned) generated = null
     }
   }
-  return { lang, og, graph: graphLanguages(generated, extras) }
+  const { owners } = graphLanguages(generated, base ?? documentUrl, extras)
+  // Do not mistake authored additions to a page for another copy of the renderer block.
+  if (extras.some((extra) => Bun.deepEquals(extra, generated))) owners.clear()
+  return { lang, og, graph: owners }
 }
 
 function readDiscoveryHead(page: Page, localized = false) {
@@ -1687,7 +1718,7 @@ function readDiscoveryHead(page: Page, localized = false) {
   const [title] = openTags(head, 'title')
   return {
     links,
-    language: localized ? pageLanguages(translations, page.tokens) : undefined,
+    language: localized ? pageLanguages(translations, page.tokens, links.get('canonical:')?.[0] ?? '') : undefined,
     alternates: translations.alternates,
     unlisted,
     markedSlug: (root && attrOf(root, 'data-snz-route')) ?? '',
@@ -1734,7 +1765,9 @@ async function checkDiscoveryArtifacts(
       fail(error.toPretty())
     }
   }
-  const siteGraph = languages && graphLanguages(discoveryJson(distDir, 'site.jsonld', fail))
+  const siteGraph =
+    languages &&
+    graphLanguages(discoveryJson(distDir, 'site.jsonld', fail), absoluteUrl(site.url, '/site.jsonld')).owners
   const sitemapEntries = readSitemap(sitemap, !!languages)
   if (!sitemapEntries) fail('dist/sitemap.xml hreflang validation failed: invalid sitemap XML or link structure')
   const sameText = (value: string) => value.replace(/\s+/g, ' ').trim()
@@ -1795,9 +1828,15 @@ async function checkDiscoveryArtifacts(
     const metadataJson = discoveryJson(distDir, metadataFile, fail)
     const metadata = metadataJson && discoveryRoute(metadataJson, metadataFile, fail)
     if (metadataJson && metadataJson.schemaVersion !== 2) problem(`${metadataFile}: unsupported schemaVersion`)
-    if (language && posts.has(slug)) {
-      const articles = graphLanguages({ '@graph': metadataJson?.extraJsonLd })
-      if (articles.get(canonical + '#article') !== language.locale)
+    if (language) {
+      const { owners, claims } = graphLanguages(
+        { '@context': schemaContext, '@graph': metadataJson?.extraJsonLd },
+        absoluteUrl(site.url, expectedRepresentations.metadata),
+      )
+      const pageId = canonical + '#webpage'
+      if (claims.has(pageId) && claims.get(pageId) !== language.locale)
+        problem(metadataFile + ': conflicting #webpage inLanguage, expected ' + language.locale)
+      if (posts.has(slug) && owners.get(canonical + '#article') !== language.locale)
         problem(metadataFile + ': expected canonical BlogPosting #article with inLanguage ' + language.locale)
     }
     // The HTML is this page, and the Markdown is read below.
