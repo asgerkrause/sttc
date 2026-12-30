@@ -102,7 +102,7 @@ import { loadSiteConfig, localization } from './site-config'
 import { documentTokens, htmlTokens, markLines, scriptSource, setAttr, type HtmlToken } from './tags'
 
 /** The largest max and quality each image renders with. A value that no written-out <Image> tag has fails the build. */
-function renderedImageOptions(instancesByRoute: Map<string, ComposeInstance[]>, written: WrittenImage[]) {
+function renderedImageOptions(instancesByRoute: Map<string | undefined, ComposeInstance[]>, written: WrittenImage[]) {
   const rendered = new Map<string, ImageEncodeOptions>()
   for (const { name: component, attrs } of [...instancesByRoute.values()].flat()) {
     if (component !== 'Image') continue
@@ -895,7 +895,8 @@ async function buildInto(
   if (dependencies) for (const [name, { schema }] of schemas) if (schema?.map) dependencies.schema(name, schema.map)
   tick('components', t)
   let imageMeta: Record<string, ImageMeta> = {}
-  const instancesByRoute = new Map<string, ComposeInstance[]>()
+  // Keep the shell's undefined route distinct from valid slugs such as "__shell__".
+  const instancesByRoute = new Map<string | undefined, ComposeInstance[]>()
   const componentUseCounts = new Map<string, number>()
   const scriptComponentNames = new Set(componentScripts.keys())
   const composer = createComposer(
@@ -904,9 +905,9 @@ async function buildInto(
     () => imageMeta,
     (inst) => {
       dependencies?.instance(inst)
-      const route = inst.route ?? '__shell__'
-      if (!instancesByRoute.has(route)) instancesByRoute.set(route, [])
-      instancesByRoute.get(route)!.push(inst)
+      const instances = instancesByRoute.get(inst.route)
+      if (instances) instances.push(inst)
+      else instancesByRoute.set(inst.route, [inst])
       componentUseCounts.set(inst.name, (componentUseCounts.get(inst.name) ?? 0) + 1)
     },
     scriptComponentNames,

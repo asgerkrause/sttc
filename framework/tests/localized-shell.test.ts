@@ -324,6 +324,48 @@ test('dev publishes complete shell edits and rolls back invalid assignments thro
 
 for (const runtime of [undefined, 'none']) {
   const mode = runtime ?? 'default'
+  for (const localized of [false, true]) {
+    test(`/__shell__/ owns only its route components and schema (${mode}, ${localized ? 'localized' : 'legacy'})`, async () => {
+      const menu = '<Menu name="Home" />'
+      const navigation = localized ? `{#if isLocale.da-DK}<Danish name="Butikker" />{:else}${menu}{/if}` : menu
+      const schema = '<!--\n @attr name! Label.\n @schema SiteNavigationElement name=name\n-->\n<nav>{{name}}</nav>'
+      await withSite(
+        {
+          'src/site.json': config(localized ? [danish] : undefined, { runtime }),
+          'src/shell.html': `<html lang="{{locale}}"><head></head><body>${navigation}<main></main></body></html>`,
+          'src/components/Menu.html': schema,
+          'src/components/Danish.html': schema,
+          'src/components/Offer.html': '<!--\n @attr name! Label.\n @schema Service name=name\n-->\n<p>{{name}}</p>',
+          'src/pages/da.html': '<h1>Dansk</h1>',
+          'src/pages/control.html': '<Offer name="Repair" />',
+          'src/pages/__shell__.html': '<Offer name="Design" />',
+        },
+        async ({ build, dist }) => {
+          await build()
+          expect(await dist('da/index.html')).toContain(localized ? '<nav>Butikker</nav>' : '<nav>Home</nav>')
+          const manifest = JSON.parse(await dist('site.manifest.json'))
+          for (const [slug, name] of [
+            ['control', 'Repair'],
+            ['__shell__', 'Design'],
+          ]) {
+            const html = await dist(`${slug}/index.html`)
+            expect(html).toContain('<nav>Home</nav>')
+            const head = html.split('</head>')[0]
+            expect(head).toContain(name)
+            expect(head).not.toContain('Butikker')
+            expect(head).not.toContain('SiteNavigationElement')
+            const schemas = ['WebPage', 'Service']
+            const route = JSON.parse(await dist(`routes/${slug}.json`))
+            expect(route.schemas).toEqual(schemas)
+            expect(route.extraJsonLd).toEqual([{ '@type': 'Service', name }])
+            expect(manifest.routes).toContainEqual(expect.objectContaining({ slug, schemas }))
+          }
+          expect(manifest.components).toEqual([expect.objectContaining({ name: 'Offer', uses: 2 })])
+        },
+      )
+    })
+  }
+
   test(`root language follows the public path with empty and explicit SEO paths (${mode})`, async () => {
     await withSite(
       { ...pages, 'src/site.json': config([{ ...danish, path: '/' }], { runtime }) },
