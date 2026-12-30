@@ -746,6 +746,15 @@ const noteExample = noteSource.toLowerCase()
 
 test.each([
   [omittedNote, article + example, noteExample],
+  ['<code>\n  <span hidden>{{slot}}</span>\n</code>', article + example, noteExample],
+  ['<pre>\n  <span hidden>{{slot}}</span>\n</pre>', article + example, noteExample],
+  ['<pre><code>&emsp;<i hidden>{{slot}}</i></code></pre>', article + example, noteExample],
+  ['<code>\t<span><dialog>{{slot}}</dialog></span></code>', article, ''],
+  ['<pre>  <i data-snz-no-markdown>{{slot}}</i></pre>', article, ''],
+  ['<code>  </code><span hidden>{{slot}}</span>', article + example, '`  `'],
+  ['<pre><code>&#32;&#32;</code></pre><span hidden>{{slot}}</span>', article + example, '```\n  \n```'],
+  ['<code>  {{slot}}<i hidden>OMIT</i></code>', article + example, '`  Annual plan`'],
+  ['<pre>  {{slot}}<i hidden>OMIT</i></pre>', article + example, '```\n  Annual plan\n```'],
   ['<div>{#if active}{{slot}}{/if}</div>', article + example, noteExample],
   ['<aside><dialog>{{slot}}</dialog></aside>', article + example, noteExample],
   ['<div><p data-snz-no-markdown>{{slot}}</p></div>', article + example, noteExample],
@@ -878,6 +887,42 @@ test.each(['ul', 'ol'])('post whitespace cannot turn a wrapper into loose text u
         await site.write({ 'content/posts/story.md': post('<Copy>Loose text</Copy>' + gap + '<Note>Hidden</Note>') })
         await site.build()
         expect(JSON.parse(await site.dist('feed.json')).items[0].content_text).toBe('Loose text')
+      }
+    },
+  )
+})
+
+test.each([
+  ['<table><tr><td>Standard</td>{{body}}</tr></table>', '<td>{{slot}}</td>', 'standalone'],
+  [article, '<table><tr><td>{{slot}}</td></tr></table>', 'single'],
+  [article, '<table><tr><td>Standard</td><td>{{slot}}</td></tr></table>', 'multiple'],
+])('pipes in code survive %s with %s', async (layout, wrapper, kind) => {
+  const story = 'content/posts/story.md'
+  await withSite(
+    {
+      ...files,
+      'src/templates/post.html': layout,
+      'src/components/Snippet.html': wrapper.replace('{{slot}}', '<code>{{slot}}</code><span hidden>OMIT</span>'),
+    },
+    async (site) => {
+      for (const program of ['const mask = 1 | 2', 'echo hello | wc -c']) {
+        await site.write({ [story]: post('<Snippet>' + program + '</Snippet>') })
+        await site.build()
+        const feed: string = JSON.parse(await site.dist('feed.json')).items[0].content_text
+        const span = '`' + program + '`'
+        const table = '| Standard | ' + span.replace('|', '\\|') + ' |\n| --- | --- |'
+        const single = '| ' + span + ' |\n| --- |'
+        expect(feed).toBe(kind === 'standalone' ? span : kind === 'single' ? single : table)
+        expect(await site.dist('insights/story/index.md')).toBe((kind === 'single' ? single : table) + '\n')
+        const code = render(feed).match(/<code>(.*?)<\/code>/)?.[1] ?? ''
+        expect(code).toBe(program)
+        if (program === 'const mask = 1 | 2') {
+          const result = Bun.spawnSync([process.execPath, '-e', code + '\nconsole.log(mask)'])
+          expect(result.exitCode).toBe(0)
+          expect(result.stdout.toString()).toBe('3\n')
+        } else {
+          expect((await Bun.$`${{ raw: code }}`.quiet().text()).trim()).toBe('6')
+        }
       }
     },
   )

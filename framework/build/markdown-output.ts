@@ -4,9 +4,10 @@ import { escapeNativeExamples, normalizeSource, scanBlocks } from './markdown'
 import { slotMark } from './marks'
 import { htmlTokens, readAttr, readAttrs, type HtmlToken } from './tags'
 
-// Keep generated multiline examples identifiable until we know their final Markdown block.
+// Keep code characters intact until we know their final Markdown context.
 const CODE_SPAN = slotMark(0)
 const CODE_ANGLE = slotMark(1)
+const CODE_PIPE = slotMark(2)
 const BLOCK_FENCE = '```\x02'
 
 const BLOCK_TAGS = new Set([
@@ -92,6 +93,7 @@ type Element = {
   copy?: PostCopy
   original?: PostBlock
   postAlt?: string
+  omittedContent?: boolean
 }
 
 /** A new section can end both a row and its section. Never cross into an enclosing table. */
@@ -168,7 +170,13 @@ function parse(html: string, copies?: PostCopy[]) {
   }
   const omit = (index: number) => {
     const copy = nextCopy(index)
-    if (copy && index >= copy.start) copy.convert = true
+    if (!copy || index < copy.start) return
+    copy.convert = true
+    // Only rendered text can establish visibility inside a wrapper with omissions.
+    // Other code wrappers can deliberately demonstrate whitespace alone.
+    for (const parent of open) {
+      if (parent.name === 'code' || parent.name === 'pre') parent.omittedContent = true
+    }
   }
   // An unclosed post tag must never take in the next copy or template markup.
   const attach = (parent: Element, node: Element, index: number, copy?: PostCopy) => {
@@ -298,7 +306,12 @@ function keep(value: string) {
 }
 
 function restore(value: string) {
-  return value.replaceAll('\0', ' ').replaceAll('\x01', '\t').replaceAll('\x02', '\n').replaceAll('\x03', '\u00a0')
+  return value
+    .replaceAll(CODE_PIPE, '|')
+    .replaceAll('\0', ' ')
+    .replaceAll('\x01', '\t')
+    .replaceAll('\x02', '\n')
+    .replaceAll('\x03', '\u00a0')
 }
 
 function text(value: string) {
@@ -368,7 +381,7 @@ function backticks(code: string, minimum: number) {
 
 function pre(element: Element) {
   const body = codeText(preText(element).replace(/^\n+|\n+$/g, ''), element.copy)
-  if (element.copy && body) element.copy.visible = true
+  if (element.copy && body && !element.omittedContent) element.copy.visible = true
   return '\n' + keep(fenced(body)) + '\n'
 }
 
@@ -415,7 +428,7 @@ function tableRows(rows: string[][], partial = false) {
   if (!rows.length) return ''
   const single = rows.length === 1 && rows[0].length === 1
   if (single && rows[0][0].includes(BLOCK_FENCE)) return rows[0][0]
-  if (single && partial) return '\n' + tableCell(rows[0][0]) + '\n'
+  if (single && partial) return '\n' + line(rows[0][0]) + '\n'
   // Extract blocks before escaping the cell's pipes. Number the examples in reading order.
   const examples: string[] = []
   const extract = (block: string) => {
@@ -424,8 +437,12 @@ function tableRows(rows: string[][], partial = false) {
     examples.push('\n' + label + '\n' + block + '\n')
     return label
   }
-  const cell = (value: string) => tableCell(value.split('\n').map(extract).join('\n'))
   const width = Math.max(...rows.map((row) => row.length))
+  const cell = (value: string) => {
+    const inline = value.split('\n').map(extract).join('\n')
+    // Only multi-column tables consume pipe escapes when Markdown is read back.
+    return tableCell(width > 1 ? inline.replaceAll(CODE_PIPE, '|') : inline)
+  }
   const normalized = rows.map((row) => [...row.map(cell), ...Array(width - row.length).fill('')])
   const header = normalized[0]
   return `\n| ${header.join(' | ')} |\n| ${header.map(() => '---').join(' | ')} |\n${normalized
@@ -508,14 +525,14 @@ function render(element: Element, limit: number, inList: boolean): string {
     const inner = renderAll(element, rank)
     if (name === 'code') {
       const code = codeText(inner, element.copy)
-      if (element.copy && code) element.copy.visible = true
+      if (element.copy && code && !element.omittedContent) element.copy.visible = true
       if (code.includes('\n')) {
         // Inline containers cannot reliably hold a multiline span. Emit the
         // block before a heading, link, list or table can flatten its lines.
         if (limit < FLOW) return '\n\n' + keep(fenced(code)) + '\n'
         if (element.copy) return CODE_SPAN + keep(code) + CODE_SPAN
       }
-      return keep(codeSpan(code))
+      return keep(codeSpan(code)).replaceAll('|', CODE_PIPE)
     }
     // A block fence cannot open or close inside inline delimiters. Keep its link separately.
     if (inner.includes(BLOCK_FENCE)) {
