@@ -282,7 +282,7 @@ function markStaticRoute(html: string, slug: string) {
 
 function writeStaticRoutes(
   distDir: string,
-  shellHtml: string,
+  shellHtml: string | ReturnType<typeof splitShell>,
   records: RouteRecord[],
   extrasBySlug: Map<string, JsonLdNode[]>,
   site: SiteConfig,
@@ -294,7 +294,7 @@ function writeStaticRoutes(
   ),
   dependencies?: DependencyCapture,
 ) {
-  const shell = splitShell(shellHtml)
+  const shell = typeof shellHtml === 'string' ? splitShell(shellHtml) : shellHtml
   for (const record of records) {
     const { head, body } = splitRouteHtml(record.renderedHtml ?? '')
     const routeHead = enrichRouteHead(head, site, record, extrasBySlug.get(record.slug) ?? [], titlesBySlug)
@@ -954,7 +954,29 @@ async function buildInto(
     ...componentScriptBlocks(new Map([...componentScripts].filter(([name]) => usedComponents.has(name)))),
   )
 
+  const jsDir = join(context.distDir, 'assets', 'js')
+  const app = await sourceAppFile(context.rootDir)
+  const noRuntime = site.runtime === 'none'
+  if (noRuntime && scriptBlocks.length) runtimeRequired(scriptBlocks[0].file ?? app, scriptBlocks[0].label + ' script')
+  const appJsFile = await writeAppJs(app, jsDir, scriptBlocks)
+  const appPath = join(jsDir, appJsFile)
+  const emptyApp = Bun.file(appPath).size === 0
+  if (noRuntime) {
+    if (!emptyApp) runtimeRequired(app, 'a nonempty app bundle')
+    await rm(appPath)
+  }
+  const routerJsFile = noRuntime ? null : await writeRouterJs(sourceRouterFile(), jsDir)
+  tick('app', t)
+
+  t = performance.now()
+  const shellWithApp =
+    routerJsFile === null
+      ? staticMarkup(composedShell, 'src/shell.html', true)
+      : withHashedScripts(composedShell, appJsFile, routerJsFile, emptyApp)
+  const shell = splitShell(shellWithApp)
+  const excluded = shellExcludesMarkdown(shell.before)
   const routeRecords = routeGraph.records()
+  if (excluded) for (const record of routeRecords) record.excludeMarkdown = true
   dependencies?.posts(posts)
   if (dependencies)
     for (const { slug, internalLinks } of routeRecords) {
@@ -963,7 +985,6 @@ async function buildInto(
     }
   await writeSitemap(context.distDir, site.url, routeRecords.filter(isPublicRoute))
   await writeRobots(context.distDir, site.url, site.robots?.groups)
-  const excluded = feedBodies.size > 0 && shellExcludesMarkdown(splitShell(composedShell).before)
   const feedPosts = posts.map((post) => {
     const body = feedBodies.get(post.slug)
     if (!body) return post
@@ -992,28 +1013,9 @@ async function buildInto(
   tick('discovery', t)
 
   t = performance.now()
-  const jsDir = join(context.distDir, 'assets', 'js')
-  const app = await sourceAppFile(context.rootDir)
-  const noRuntime = site.runtime === 'none'
-  if (noRuntime && scriptBlocks.length) runtimeRequired(scriptBlocks[0].file ?? app, scriptBlocks[0].label + ' script')
-  const appJsFile = await writeAppJs(app, jsDir, scriptBlocks)
-  const appPath = join(jsDir, appJsFile)
-  const emptyApp = Bun.file(appPath).size === 0
-  if (noRuntime) {
-    if (!emptyApp) runtimeRequired(app, 'a nonempty app bundle')
-    await rm(appPath)
-  }
-  const routerJsFile = noRuntime ? null : await writeRouterJs(sourceRouterFile(), jsDir)
-  tick('app', t)
-
-  t = performance.now()
-  const shellWithApp =
-    routerJsFile === null
-      ? staticMarkup(composedShell, 'src/shell.html', true)
-      : withHashedScripts(composedShell, appJsFile, routerJsFile, emptyApp)
   const titles = writeStaticRoutes(
     context.distDir,
-    shellWithApp,
+    shell,
     routeRecords,
     schemaExtrasBySlug,
     site,

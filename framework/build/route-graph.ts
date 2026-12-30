@@ -108,7 +108,7 @@ export class RouteGraph {
     const route =
       existing && existing.kind === owner.kind && existing.source === owner.source ? existing : this.register(owner)
     this.#composed.add(route.slug)
-    const { html, unlisted, renderedBody, excludeMarkdown } = await this.#composer.prepareRoute(body, {
+    const { html, unlisted, renderedBody } = await this.#composer.prepareRoute(body, {
       slug: route.slug,
       fileHint: route.source,
       headLinks: options.headLinks,
@@ -130,7 +130,6 @@ export class RouteGraph {
       unlisted,
       renderedHtml: html,
       renderedBody,
-      excludeMarkdown,
       lastModified: options.lastModified,
     }
 
