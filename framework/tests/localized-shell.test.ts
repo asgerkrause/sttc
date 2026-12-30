@@ -469,6 +469,7 @@ for (const runtime of [undefined, 'none']) {
     const slash = '<meta/property="og:locale" content="en_US">'
     const conditional = '<meta{#if isLocale.da-DK} property="og:locale"{:else} name="author"{/if} content="en_US">'
     const meta = '<meta property="og:locale" content="en_US">'
+    const field = '<meta property="og:<Field />" content="en_US">'
     const example = (tag: string) => `<Example>${tag}</Example>`
     await withSite(
       {
@@ -476,12 +477,15 @@ for (const runtime of [undefined, 'none']) {
         'src/site.json': config([danish], { runtime }),
         'src/components/Example.html': '<template>{{slot}}</template>',
         'src/components/Generated.html': meta,
+        'src/components/Field.html': 'locale',
       },
       async ({ build, write }) => {
         for (const [before, active] of [
           [example(meta), meta],
           [example(meta), slash],
           [example(conditional), conditional],
+          [`<template>${field}</template>`, field],
+          [`<template>${field}</template><!-- &#65; -->`, field],
           [example(meta.replace('en_US', 'da_DK')), meta],
           ['<meta name="generator" property="og:locale" content="Other">', meta],
         ]) {

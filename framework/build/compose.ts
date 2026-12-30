@@ -1339,10 +1339,10 @@ export function createComposer(
       return substituted
     }
     const substituted = substitute(raw)
-    // Only trace potential conflicts. Replay selection and extraction on a separate
-    // copy, then carry each opening "<" through the real slot and generator edits.
+    // Components can supply the property value. Track authored meta openings
+    // through slot and generator edits and check attributes only after composition.
     let ranges: PostRanges | undefined
-    if (locale && /property\s*=/i.test(substituted) && /og:locale|&#|&colon;/i.test(substituted)) {
+    if (locale && /<meta/i.test(raw)) {
       const marked = source.replace(/<meta/gi, (tag: string, at: number) => slotMark(at) + tag)
       const selected =
         source === raw
