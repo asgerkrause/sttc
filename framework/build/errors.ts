@@ -137,5 +137,8 @@ export function jsonResult(
 }
 
 export function printJsonResult(...args: Parameters<typeof jsonResult>) {
-  console.log(jsonResult(...args))
+  const result = jsonResult(...args)
+  if (process.argv[2] === '--sttc-json-ipc' && process.send) {
+    process.send({ sttcResult: result })
+  } else console.log(result)
 }

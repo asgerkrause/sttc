@@ -3,7 +3,7 @@
 import { spawn } from 'bun'
 import { mkdir, readdir } from 'fs/promises'
 import { commands, guide, printCommands } from './commands'
-import { printJsonResult } from '../build/errors'
+import { jsonVersion, printJsonResult } from '../build/errors'
 import { exists } from '../build/paths'
 import { basename, join, resolve, sep } from 'path'
 
@@ -106,6 +106,28 @@ async function hasEnvFiles() {
   }
 }
 
+function completedReport(report: string, command: string, status: number) {
+  try {
+    const value: unknown = JSON.parse(report)
+    return (
+      value !== null &&
+      typeof value === 'object' &&
+      'version' in value &&
+      value.version === jsonVersion &&
+      'command' in value &&
+      value.command === command &&
+      'errors' in value &&
+      Array.isArray(value.errors) &&
+      'warnings' in value &&
+      Array.isArray(value.warnings) &&
+      'outcome' in value &&
+      (value.errors.length ? status === 1 && value.outcome === 'failure' : status === 0 && value.outcome === 'success')
+    )
+  } catch {
+    return false
+  }
+}
+
 if (!cmd) usage()
 if (cmd === 'help' || args.includes('--help') || args.includes('-h')) {
   const topic = cmd === 'help' ? rest[0] : cmd
@@ -155,6 +177,28 @@ if (fix || inspection || cmd === 'types' || cmd === 'audit') {
     },
   })
   process.exit(await proc.exited)
+}
+if ((cmd === 'build' || cmd === 'check' || cmd === 'doctor') && rest.includes('--json')) {
+  // Keep the normal entry and Bun environment reload, but reserve stdout for one completed report.
+  const reports: string[] = []
+  const proc = spawn([process.execPath, join(frameworkRoot, entry), '--sttc-json-ipc', ...rest], {
+    stdin: 'inherit',
+    stdout: 'ignore',
+    stderr: 'inherit',
+    ipc(message: unknown) {
+      if (message && typeof message === 'object' && 'sttcResult' in message && typeof message.sttcResult === 'string')
+        reports.push(message.sttcResult)
+    },
+  })
+  const status = await proc.exited
+  const expected = cmd === 'build' ? 'build' : 'check'
+  const [report] = reports
+  if (reports.length !== 1 || !completedReport(report, expected, status)) {
+    printJsonResult(expected, [{ name: 'Error', message: 'Expected one completed JSON report.' }], [])
+    process.exit(status || 1)
+  }
+  console.log(report)
+  process.exit(status)
 }
 if (cmd === 'build' && !(await hasEnvFiles())) {
   const { runBuildCli } = await import('../build/index')

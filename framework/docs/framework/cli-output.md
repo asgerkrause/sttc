@@ -136,6 +136,10 @@ After a refusal or interruption, [verify project paths](#recover-after-a-refusal
 
 `sttc build --json` and `sttc check --json` write exactly one JSON object and a newline to stdout on successful completion or caught failure. Human output remains the default. No global console methods are replaced.
 
+In JSON mode, build, check and doctor run the existing command in a child process. The CLI ignores child stdout, including console logs and direct writes by collection loaders. It accepts one report over IPC and checks it against the child exit status. A missing report fails the command. This adds a Bun startup to JSON builds without project environment files. Text builds keep their existing startup behavior.
+
+Loaders still run trusted project code. They can write to stderr and change files. Ordinary reports preserve diagnostic values, including local paths and loader error messages in hints. Review reports before sharing them. Even with `--skip-build`, source validation can run loaders.
+
 ```json
 {"version":1,"command":"build","outcome":"success","errors":[],"warnings":[]}
 ```

@@ -3,6 +3,7 @@ import { existsSync } from 'fs'
 import { mkdir, mkdtemp, readdir, rm, writeFile } from 'fs/promises'
 import { tmpdir } from 'os'
 import { join } from 'path'
+import { version } from '../../package.json'
 
 const cli = join(import.meta.dir, '../cli/sttc.ts')
 const dirs: string[] = []
@@ -70,6 +71,112 @@ async function run(dir: string, command: string, flags: string[] = []) {
   expect(stdout.trim().split('\n')).toHaveLength(1)
   return { result: consume(stdout, code), code, stdout, stderr }
 }
+
+test('packed JSON commands isolate loader writes and preserve diagnostics and loader passes', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'sttc-json-'))
+  dirs.push(dir)
+  await Bun.write(join(dir, 'package.json'), '{"private":true}')
+  const pack = Bun.spawnSync(['bun', 'pm', 'pack', '--destination', dir, '--quiet'], {
+    cwd: join(import.meta.dir, '../..'),
+  })
+  expect(pack.exitCode, pack.stderr.toString()).toBe(0)
+  const add = Bun.spawnSync(['bun', 'add', join(dir, 'byak-sttc-' + version + '.tgz')], { cwd: dir })
+  expect(add.exitCode, add.stderr.toString()).toBe(0)
+  const bin = join(dir, 'node_modules/.bin/sttc')
+  const cwd = join(dir, 'site')
+  expect(Bun.spawnSync([bin, 'create', cwd], { cwd: dir }).exitCode).toBe(0)
+  const write = (file: string, text: string) => Bun.write(join(cwd, file), text)
+  await write(
+    'content/collections.json',
+    '[{"name":"cases","path":"content/cases","route":"cases/{slug}","template":"case.html","loader":true}]',
+  )
+  await write('content/cases/one.yaml', 'title: Case')
+  await write(
+    'src/templates/case.html',
+    '<head><SEO title="Case record" description="Details of the selected case record." /></head><h1>{{title}}</h1>{{body}}',
+  )
+  await write(
+    'src/site.json',
+    '{"name":"Launch Site","url":"https://launch.example.org","description":"Launch-ready fixture for JSON output with trusted collection loaders.","image":"/assets/og.webp"}',
+  )
+  const home = 'src/pages/index.html'
+  await write(home, (await Bun.file(join(cwd, home)).text()).replace('title="STTC"', 'title="Launch home"'))
+  const og = join(cwd, 'src/images/og.png')
+  await Bun.write(og, await new Bun.Image(og).resize(1200, 630, { fit: 'fill' }).png().bytes())
+  const loader = (body: string) =>
+    write(
+      'src/collections/cases.ts',
+      `
+    import { appendFileSync, writeSync } from 'fs'
+    export default () => {
+      console.log('loader log')
+      writeSync(1, 'direct write')
+      appendFileSync('calls', 'x')
+      ${body}
+    }`,
+    )
+  async function report(command: string, code: number, calls: number, ...flags: string[]) {
+    await write('calls', '')
+    const proc = Bun.spawnSync([bin, command, '--json', '--profile', '--allow-broken-links', ...flags], {
+      cwd,
+      timeout: 10000,
+      env: { PATH: process.env.PATH },
+    })
+    const stdout = proc.stdout.toString()
+    expect(proc.exitCode, stdout + proc.stderr.toString()).toBe(code)
+    const result = consume(stdout, proc.exitCode)
+    expect(stdout).toMatch(/^[^\n]+\n$/)
+    expect(result.command).toBe(command === 'build' ? 'build' : 'check')
+    expect(await Bun.file(join(cwd, 'calls')).text()).toBe('x'.repeat(calls))
+    if (code || flags.includes('--skip-build')) expect(result.profile).toBeUndefined()
+    else expect(result.profile).toEqual({ timings: expect.any(Object), totalMs: expect.any(Number) })
+    return result
+  }
+  for (const env of [false, true]) {
+    if (env) {
+      await write('.env', 'NODE_ENV=production\n')
+      await write('.env.production', 'STTC_JSON_FIXTURE=loaded\n')
+    }
+    await loader(
+      env ? 'if (process.env.STTC_JSON_FIXTURE !== "loaded") throw Error("missing env"); return {}' : 'return {}',
+    )
+    for (const command of ['build', 'check', 'doctor']) {
+      await report(command, 0, 1)
+      const launch = await report(command, 0, 2, '--launch')
+      expect(launch.warnings).toContainEqual(
+        expect.objectContaining({ message: expect.stringContaining('weak meta description') }),
+      )
+      if (command !== 'build') {
+        await report(command, 0, 1, '--skip-build')
+        await report(command, 0, 2, '--skip-build', '--launch')
+      }
+    }
+    await loader('throw Error("loader diagnosis")')
+    for (const command of ['build', 'check', 'doctor']) {
+      if (command !== 'build') await report(command, 1, 1, '--skip-build')
+      await report(command, 1, 1)
+      const failure = await report(command, 1, 1, '--launch')
+      expect(failure.errors).toMatchObject([
+        { code: 'BUILD_ERROR', file: 'content/cases/one.yaml', line: 1, hint: 'Error: loader diagnosis' },
+      ])
+    }
+  }
+  await loader('return {}')
+  const text = Bun.spawnSync([bin, 'build'], { cwd })
+  expect(text.exitCode).toBe(0)
+  expect(text.stdout.toString()).toContain('loader log')
+  expect(text.stdout.toString()).toContain('direct write')
+  for (const body of [
+    'process.exit(0)',
+    'process.send?.({sttcResult:"{}"}); process.exit(0)',
+    'process.send?.({sttcResult:"{}"}); return {}',
+    'process.exitCode = 1; return {}',
+  ]) {
+    await loader(body)
+    const result = await report('check', 1, 1, '--skip-build')
+    expect(result.errors).toMatchObject([{ code: 'UNEXPECTED_ERROR' }])
+  }
+}, 30000)
 
 test('types isolates loader output and keeps structured warnings through a later error', async () => {
   const dir = await fixture()
@@ -315,7 +422,7 @@ test('skip-build catches unexpected checker errors without leaking a stack', asy
   expect(result.stdout).not.toContain('"stack"')
 })
 
-test('build runs in the CLI process and releases the project lock after failure and retry', async () => {
+test('build needs no second PATH lookup and releases the project lock after failure and retry', async () => {
   const dir = await fixture()
   const lock = join(dir, '.snz/build.lock')
   const build = (...flags: string[]) => {
