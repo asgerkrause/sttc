@@ -1,4 +1,4 @@
-import { lstatSync } from 'fs'
+import { lstatSync, readdirSync } from 'fs'
 import { BuildError, diagnostic, jsonResult } from './errors'
 import { auditPublication } from './discovery-audit'
 import { build, buildForDiscovery } from './index'
@@ -7,6 +7,26 @@ import { loadSiteConfig } from './site-config'
 
 if (process.argv.includes('--discovery')) await discoveryAudit()
 else await performanceAudit()
+
+// Discovery also rejects hard links. Check each directory before descending.
+function checkDiscoveryPaths() {
+  function visit(path: string) {
+    const stat = lstatSync(path, { throwIfNoEntry: false })
+    if (!stat) return
+    if (stat.isDirectory()) {
+      for (const name of readdirSync(path)) visit(path + '/' + name)
+    } else if (!stat.isFile() || stat.nlink !== 1) throw new Error('Unsafe discovery input')
+  }
+  for (const path of ['node_modules', 'node_modules/.cache']) {
+    const stat = lstatSync(path, { throwIfNoEntry: false })
+    if (stat && !stat.isDirectory()) throw new Error('Unsafe cache directory')
+  }
+  for (const path of ['src', 'content', 'dist', '.snz', 'node_modules/.cache/sttc']) visit(path)
+  for (const path of ['vercel.json', '.pages.yml']) {
+    const stat = lstatSync(path, { throwIfNoEntry: false })
+    if (stat && (!stat.isFile() || stat.nlink !== 1)) throw new Error('Unsafe project configuration')
+  }
+}
 
 async function discoveryAudit() {
   delete process.env.SNZ_DEV
@@ -19,11 +39,7 @@ async function discoveryAudit() {
   }
   let phase = 'preflight'
   try {
-    checkBuildPaths()
-    for (const path of ['vercel.json', '.pages.yml']) {
-      const stat = lstatSync(path, { throwIfNoEntry: false })
-      if (stat && (!stat.isFile() || stat.nlink !== 1)) throw new Error('Unsafe project configuration')
-    }
+    checkDiscoveryPaths()
     phase = 'build'
     const { errors, discovery } = await buildForDiscovery({ logger }, (publication) => {
       phase = 'comparison'

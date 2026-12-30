@@ -29,6 +29,7 @@ function read(dist: string, file: string) {
       path = join(path, part)
       const stat = lstatSync(path, { throwIfNoEntry: false })
       if (!stat) return
+      if (stat.isFile() && stat.nlink !== 1) return null
       if (stat.isFile()) return index === parts.length - 1 ? readFileSync(path, 'utf8') : undefined
       if (!stat.isDirectory()) return null
     }

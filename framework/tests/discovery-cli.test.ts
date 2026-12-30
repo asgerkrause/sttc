@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { mkdtemp, readdir, rm, symlink } from 'fs/promises'
+import { link, mkdtemp, readdir, rm, symlink } from 'fs/promises'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { version } from '../../package.json'
@@ -116,6 +116,32 @@ test('installed discovery isolates loaders, checks fresh production HTML and rec
         })
         expect(audit(0, '--json')).toContain('WARNING')
         expect(audit(0)).toContain('Build warning')
+        const previous = await site.dist('index.html')
+        await site.write({
+          'src/pages/index.html': '<h1>Changed</h1>',
+          'src/components/Section.html': '<section>{{slot}}</section>',
+          'src/templates/post.html': '<article>{{body}}</article>',
+          'node_modules/.cache/sttc/test-file': 'cache',
+          'content/posts/news.md': '---\ntitle: News\ndescription: Report\ndate: 2026-03-01\n---\nSECRET',
+        })
+        for (const file of [
+          'content/posts/news.md',
+          'src/site.json',
+          'dist/index.html',
+          '.snz/components-catalog.md',
+          'node_modules/.cache/sttc/test-file',
+        ]) {
+          const alias = join(install, 'alias')
+          await link(join(site.dir, file), alias)
+          const refusal = audit(1, '--json')
+          expect(refusal).toContain('preflight failed')
+          expect(refusal).not.toContain('"discovery":')
+          expect(await site.dist('index.html')).toBe(previous)
+          expect(await Bun.file(join(site.dir, 'dist/feed.json')).exists()).toBe(false)
+          await rm(alias)
+        }
+        expect(audit(0, '--json')).toContain('"posts":1')
+        expect(await site.dist('feed.json')).toContain('SECRET')
         await site.write({ 'src/site.json': '{SECRET' })
         expect(audit(1, '--json')).not.toContain('"discovery":')
         expect(audit(1)).toContain('build failed')

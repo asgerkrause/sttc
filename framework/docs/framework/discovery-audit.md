@@ -2,6 +2,8 @@
 
 Run `sttc audit --discovery` in a trusted project. Add `--json` for the [version 1 report](./cli-output.md#discovery-audit). Choose exactly one audit mode. Discovery ignores `performance.json` and clears `SNZ_DEV` in its worker.
 
+Discovery refuses symlinks and multiply linked files under `src/`, `content/`, `dist/`, `.snz/` and `node_modules/.cache/sttc/` before building. A refusal leaves the previous publication unchanged. After publication the audit reads only regular files with one link.
+
 Stop other writers first. STTC checks project paths, runs a fresh checked production build and publishes `dist/` **before** comparing files under the build lock. A finding exits 1 and leaves that publication in place. The build can update `.snz/` and the image cache. Collection loaders run as trusted code with their usual side effects, including any image planning passes. The comparison never reruns them. Suppressing worker output does not sandbox loaders or Bun preloads.
 
 Fix the source and rerun the same command. Editing `dist/` cannot repair the next build. If the build fails, discard previous evidence. After a path refusal or interruption, [inspect paths before rebuilding](./cli-output.md#recover-after-a-refusal-or-interruption). For detailed build diagnostics, run `sttc check` locally once paths are safe. Its output can contain private values. Run typechecking, launch checks and browser tests separately.

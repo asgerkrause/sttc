@@ -161,3 +161,26 @@ test('image planning retains normalized post images in the final feed', async ()
     },
   )
 })
+
+test('discovery rejects multiply linked publications even when the bytes match', async () => {
+  await withSite({}, async (site) => {
+    const compare = await checked(site.dir)
+    const alias = join(site.dir, 'alias')
+    for (const file of [
+      'index.html',
+      'index.md',
+      'routes/index.md',
+      'routes/index.json',
+      'llms.txt',
+      'llms-full.txt',
+      'site.manifest.json',
+      'site.jsonld',
+      'sitemap.xml',
+    ]) {
+      await link(join(site.dir, 'dist', file), alias)
+      expect(compare().map((finding) => finding.file)).toContain('dist/' + file)
+      await rm(alias)
+    }
+    expect(compare()).toEqual([])
+  })
+})
