@@ -327,8 +327,13 @@ export function auditDiscovery(dist: string, slugs: string[], site: BuildSiteCon
   const entries = Map.groupBy(manifest, (entry) => entry.slug)
   const xml = load('sitemap.xml') ?? ''
   const languages = site[localization]
-  const translations = languages && new Map(readSitemap(xml, true).map((entry) => [entry.canonical, entry.alternates]))
-  const sitemap = [...xml.matchAll(/<loc\b[^>]*>([\s\S]*?)<\/loc>/g)].map((m) => decodeEntities(m[1].trim()))
+  const sitemapEntries = languages || xml.includes('hreflang') ? readSitemap(xml, true) : undefined
+  if (sitemapEntries === null)
+    report('/', 'sitemap.xml', 'Invalid sitemap XML or hreflang structure', 'Rebuild sitemap.xml from public routes.')
+  const translations = sitemapEntries && new Map(sitemapEntries.map((entry) => [entry.canonical, entry.alternates]))
+  const sitemap =
+    sitemapEntries?.map((entry) => entry.canonical) ??
+    [...xml.matchAll(/<loc\b[^>]*>([\s\S]*?)<\/loc>/g)].map((m) => decodeEntities(m[1].trim()))
   // Even a site with no listed routes publishes a urlset.
   if (!sitemap.length && !/^\s*(?:<\?xml[^>]*>\s*)?<urlset\b[^>]*>\s*<\/urlset>\s*$/.test(xml))
     report(
@@ -361,14 +366,18 @@ export function auditDiscovery(dist: string, slugs: string[], site: BuildSiteCon
     facts.description = original(facts.description, record?.description)
     const canonical = absoluteUrl(site.url, route)
     const listed = slug !== '404' && !facts.unlisted
-    if (languages) {
-      const expected = listed ? languages.forPath(route).alternates : []
+    if (languages || translations || html?.includes('hreflang')) {
+      const expected = listed && languages ? languages.forPath(route).alternates : []
       const hint =
         'Rebuild from the translation groups in src/site.json. Include each member once, including this page.'
-      if (!matchesAlternates(expected, headAlternates(htmlTokens(html ?? ''))))
+      if (!matchesAlternates(expected, headAlternates(htmlTokens(html ?? ''), !languages)))
         report(route, file, 'Inconsistent hreflang links', hint)
       if (!matchesAlternates(expected, translations?.get(canonical)))
         report(route, 'sitemap.xml', 'Inconsistent hreflang links', hint)
+      // For a verified directory index, findDistFile first tries its .html sibling.
+      // Keep the synchronous audit on the same no-symlink reader as the page itself.
+      if (expected.length && slug !== 'index' && read(dist, slug + '.html') !== undefined)
+        report(route, file, 'Shadowed hreflang target', 'Remove the .html file shadowing this directory route.')
     }
     const count = listed ? 1 : 0
     for (const [name, actual] of Object.entries({

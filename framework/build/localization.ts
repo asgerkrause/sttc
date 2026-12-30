@@ -3,7 +3,7 @@ import { BuildError, lineOf } from './errors'
 import { decodeEntities } from './html'
 import { isJsonObject, type Json } from './json'
 import { absoluteUrl, isPublicRoute, type PublicRoutePolicy, type SiteConfig } from './seo'
-import { blankComments, documentTokens, htmlTokens, readAttr, type HtmlToken } from './tags'
+import { documentTokens, readAttr, type HtmlToken } from './tags'
 
 export type Alternate = { readonly locale: string; readonly canonical: string }
 export type Language = { locale: string; ogLocale: string; alternates: readonly Alternate[] }
@@ -115,6 +115,9 @@ export function parseLocalization(raw: string, site: Pick<SiteConfig, 'url' | 'l
   }
 
   return {
+    hasPath(path: string) {
+      return assignments.has(path)
+    },
     forPath(path: string): Readonly<Language> {
       return assignments.get(path)?.language ?? fallback
     },
@@ -157,45 +160,89 @@ function alternate(token: HtmlToken) {
   return { locale: decodeEntities(locale), canonical: decodeEntities(readAttr(token.attrs, 'href') ?? '') }
 }
 
-export function headAlternates(tokens: Iterable<HtmlToken>) {
+export function headAlternates(tokens: Iterable<HtmlToken>, generatedOnly = false) {
   const links: Alternate[] = []
   let head = false
+  let generated = false
   for (const token of documentTokens(tokens)) {
     const name = token.name.toLowerCase()
     if (name === 'body' || (name === 'head' && token.kind === 'close')) break
     if (token.kind !== 'open') continue
     if (name === 'head') head = true
     if (!head || name !== 'link') continue
+    // The renderer inserts translations immediately after its canonical. Authored route
+    // extras also carry data-snz-head, but follow the representation links and JSON-LD.
+    if (generatedOnly && readAttr(token.attrs, 'rel') === 'canonical') {
+      generated = readAttr(token.attrs, 'data-snz-head') !== undefined
+      continue
+    }
     const link = alternate(token)
-    if (link) links.push(link)
+    if (!link) generated = false
+    else if (!generatedOnly || generated) links.push(link)
   }
   return links
 }
 
-function sitemapAlternates(entry: string, namespace: string | undefined) {
-  const links: Alternate[] = []
-  for (const token of htmlTokens(entry)) {
-    if (token.name !== 'xhtml:link' || token.kind !== 'open') continue
-    const link = alternate(token)
-    if (!link || (readAttr(token.attrs, 'xmlns:xhtml') ?? namespace) !== 'http://www.w3.org/1999/xhtml') return null
-    if (/&(?!(?:amp|lt|gt|quot|apos|#\d+|#x[\da-fA-F]+);)/.test(token.attrs)) return null
-    links.push(link)
+function elements(node: Bun.XML.Node) {
+  return node.children.filter((child) => typeof child !== 'string' && 'name' in child)
+}
+
+// Bun preserves qualified names. Resolve the closest declaration, including a default namespace.
+function sitemapName(node: Bun.XML.Node, ...parents: Bun.XML.Node[]) {
+  const colon = node.name.indexOf(':')
+  const key = colon < 0 ? 'xmlns' : 'xmlns:' + node.name.slice(0, colon)
+  const name = node.name.slice(colon + 1)
+  const namespace = [node, ...parents].find((item) => Object.hasOwn(item.attributes, key))?.attributes[key]
+  if (namespace === 'http://www.w3.org/1999/xhtml' && name === 'link') return 'alternate'
+  if (namespace === 'http://www.sitemaps.org/schemas/sitemap/0.9' && ['urlset', 'url', 'loc', 'lastmod'].includes(name))
+    return name
+}
+
+type SitemapEntry = { canonical: string; lastModified?: string; alternates?: Alternate[] }
+
+export function readSitemap(xml: string, localized: boolean): SitemapEntry[] | null {
+  if (!localized && !xml.includes('hreflang'))
+    return [...xml.matchAll(/<url\b[^>]*>([\s\S]*?)<\/url>/g)].map(([, entry]) => ({
+      canonical: decodeEntities(entry.match(/<loc\b[^>]*>([\s\S]*?)<\/loc>/)?.[1]?.trim() ?? ''),
+      lastModified: entry.match(/<lastmod\b[^>]*>([\s\S]*?)<\/lastmod>/)?.[1]?.trim(),
+      alternates: undefined,
+    }))
+  let root: Bun.XML.Node
+  try {
+    root = Bun.XML.parse(xml, { compact: false })
+  } catch {
+    return null
   }
-  return links
+  if (sitemapName(root) !== 'urlset') return null
+  const entries = []
+  for (const url of elements(root)) {
+    if (sitemapName(url, root) !== 'url') return null
+    let canonical: string | undefined
+    let lastModified: string | undefined
+    const alternates: Alternate[] = []
+    for (const child of elements(url)) {
+      if (elements(child).length) return null
+      const name = sitemapName(child, url, root)
+      const text = child.children
+        .filter((part) => typeof part === 'string')
+        .join('')
+        .trim()
+      if (name === 'loc' && canonical === undefined) canonical = text
+      else if (name === 'lastmod' && lastModified === undefined) lastModified = text
+      else if (name === 'alternate' && !text) {
+        const { rel, hreflang, href } = child.attributes
+        if (rel !== 'alternate' || !hreflang || !href) return null
+        alternates.push({ locale: hreflang, canonical: href })
+      } else return null
+    }
+    if (!canonical) return null
+    entries.push({ canonical, lastModified, alternates })
+  }
+  return entries
 }
 
-export function readSitemap(xml: string, localized: boolean) {
-  const source = localized ? blankComments(xml) : xml
-  const namespace = localized ? readAttr(source.match(/<urlset\b([^>]*)>/)?.[1] ?? '', 'xmlns:xhtml') : undefined
-  return [...source.matchAll(/<url\b([^>]*)>([\s\S]*?)<\/url>/g)].map(([, attrs, entry]) => ({
-    canonical: decodeEntities(entry.match(/<loc\b[^>]*>([\s\S]*?)<\/loc>/)?.[1]?.trim() ?? ''),
-    lastModified: entry.match(/<lastmod\b[^>]*>([\s\S]*?)<\/lastmod>/)?.[1]?.trim(),
-    alternates: localized ? sitemapAlternates(entry, readAttr(attrs, 'xmlns:xhtml') ?? namespace) : undefined,
-  }))
-}
-
-export function matchesAlternates(expected: readonly Alternate[], actual: readonly Alternate[] | null = []) {
-  if (!actual || actual.length !== expected.length) return false
+export function matchesAlternates(expected: readonly Alternate[], actual: readonly Alternate[] = []) {
+  if (actual.length !== expected.length) return false
   if (!expected.length) return true
   const targets = new Map(actual.map(({ locale, canonical }) => [locale, canonical]))
   return expected.every(({ locale, canonical }) => targets.get(locale) === canonical)

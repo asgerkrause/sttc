@@ -5,6 +5,7 @@ import { createBuildContext } from '../build/build-context'
 import { runChecks } from '../build/check'
 import { auditPublication } from '../build/discovery-audit'
 import { buildForDiscovery, buildWithDependencies } from '../build/index'
+import { loadSiteConfig } from '../build/site-config'
 import { withSite } from './site'
 
 const url = 'https://cafe.test'
@@ -182,3 +183,96 @@ test('skip-build compares active HTML and sitemap links to source even when all 
     await check(dir, 'No public page owns /da/')
   })
 }, 30000)
+
+const english = '<xhtml:link rel="alternate" hreflang="en" href="https://cafe.test/" />'
+const alias = english.replace('xhtml:link', 'h:link xmlns:h="http://www.w3.org/1999/xhtml"')
+for (const [name, replacement] of Object.entries({
+  equivalent: alias,
+  duplicate: english + alias,
+  foreign: english + alias.replace('cafe.test', 'foreign.test'),
+  uppercase: english.replace('hreflang', 'HREFLANG'),
+  nested: '<xhtml:div>' + english + '</xhtml:div>',
+  cdata: '<![CDATA[' + english + ']]>',
+  unclosed: english.replace('/>', '>'),
+})) {
+  test('sitemap XML namespace and structure: ' + name, async () => {
+    await withSite(files, async ({ dir, write, dist }) => {
+      const publication = await buildForDiscovery({ rootDir: dir, logger }, (output) => output)
+      const xml = await dist('sitemap.xml')
+      expect(xml).toContain(english)
+      await write({ 'dist/sitemap.xml': xml.replace(english, replacement) })
+      const findings = auditPublication(publication)
+      const valid = name === 'equivalent'
+      await check(dir, valid ? undefined : 'sitemap.xml hreflang')
+      if (valid) expect(findings).toEqual([])
+      else expect(findings.map(({ file }) => file)).toContain('dist/sitemap.xml')
+    })
+  })
+}
+
+for (const [file, path, source] of [
+  ['src/pages/da.html', '/da/', '<head><SEO unlisted /></head><h1>Forside</h1>'],
+  [
+    'src/pages/da.html',
+    '/da/',
+    '<script type="application/json" data-snz>{"hide":true}</script><head>{#if hide}<SEO unlisted />{/if}</head><h1>Forside</h1>',
+  ],
+  [
+    'src/templates/posts-index.html',
+    '/insights/',
+    '<head>{#if posts}<SEO unlisted />{/if}</head><h1>News</h1>{{items}}',
+  ],
+  ['src/templates/tags.html', '/tags/coffee/', '<head>{#if tag}<SEO unlisted />{/if}</head><h1>Tag</h1>{{items}}'],
+]) {
+  const variant = source.startsWith('<script') ? ' with route data' : ''
+  test('skip-build catches a newly unlisted translation in ' + file + variant, async () => {
+    await withSite(
+      {
+        ...files,
+        'src/site.json': config([...rows, { path: '/tags/coffee/', locale: 'fr', group: 'news' }]),
+        'content/posts/kaffe.md': files['content/posts/kaffe.md'].replace('title:', 'tags: [Coffee]\ntitle:'),
+      },
+      async ({ dir, build, write }) => {
+        await build()
+        await write({ [file]: source })
+        await check(dir, 'Cannot localize ' + path)
+        await expect(build()).rejects.toMatchObject({ file: 'src/site.json', message: 'Cannot localize ' + path })
+      },
+    )
+  })
+}
+
+test('published translations must resolve to their own directory index', async () => {
+  await withSite(files, async ({ dir, write }) => {
+    const publication = await buildForDiscovery({ rootDir: dir, logger }, (output) => output)
+    await write({ 'dist/da.html': '<h1>Shadow</h1>' })
+    await check(dir, '/da/ hreflang')
+    expect(auditPublication(publication)).toContainEqual(
+      expect.objectContaining({ route: '/da/', message: expect.stringContaining('hreflang') }),
+    )
+  })
+})
+
+test('opting out rejects stale generated links and preserves legacy authored alternates', async () => {
+  await withSite(files, async ({ dir, write, dist }) => {
+    const publication = await buildForDiscovery({ rootDir: dir, logger }, (output) => output)
+    await write({ 'src/site.json': config(undefined) })
+    await check(dir, 'sitemap.xml hreflang')
+    const disabled = { ...publication, site: await loadSiteConfig(join(dir, 'src/site.json')) }
+    expect(auditPublication(disabled)).toContainEqual(
+      expect.objectContaining({ file: 'dist/sitemap.xml', message: expect.stringContaining('hreflang') }),
+    )
+    await write({ 'dist/sitemap.xml': (await dist('sitemap.xml')).replaceAll(/<xhtml:link [^>]+>/g, '') })
+    await check(dir, '/da/ hreflang')
+    expect(auditPublication(disabled)).toContainEqual(
+      expect.objectContaining({ file: 'dist/da/index.html', message: expect.stringContaining('hreflang') }),
+    )
+    const link = '<link rel="alternate" hreflang="fr" href="https://fr.cafe.test/">'
+    await write({
+      'src/pages/da.html': '<head>' + link + '</head><h1>Forside</h1>',
+      'src/shell.html': files['src/shell.html'].replace(feed, feed + link),
+    })
+    expect(await buildForDiscovery({ rootDir: dir, logger }, auditPublication)).toEqual([])
+    await check(dir)
+  })
+})

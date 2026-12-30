@@ -1,8 +1,9 @@
 import { AsyncLocalStorage } from 'async_hooks'
 import { buildErrorAt, BuildError, lineOf, type BuildErrorFrame } from './errors'
 import { resolveImageAttrs, type ImageMeta } from './images'
-import { rejectStyleInRoute } from './extract-css'
-import { extractShellHeadScripts, HEAD_WRAPPER_RE } from './extract-js'
+import { extractRouteStyleBlocks, rejectStyleInRoute } from './extract-css'
+import { extractRouteTopScripts, extractShellHeadScripts, HEAD_WRAPPER_RE } from './extract-js'
+import { extractTemplateData } from './template-data'
 import { absoluteUrl, buildSchemaGraph } from './seo'
 import { loadSiteConfig as readSiteConfig, localization } from './site-config'
 import type { Language } from './localization'
@@ -541,9 +542,21 @@ function seoFlag(value: string | undefined) {
   if (value === '1' || value === 'true') return true
 }
 
+export async function extractAuthoredRoute(source: string, options: Parameters<typeof extractTemplateData>[1]) {
+  const { html, data } = await extractTemplateData(markLines(source, 'links'), options)
+  const { body, scripts } = extractRouteTopScripts(html, options.file)
+  const { html: markup, css } = extractRouteStyleBlocks(body)
+  return { body: markup, css, scripts, data }
+}
+
+function routeTemplate(raw: string, data?: TemplateContext, file?: string) {
+  if (!data || !Object.keys(data).length) return raw
+  return renderTemplate(raw, data, { allowEach: true, placeholders: true, preserveUnknownPlaceholders: true, file })
+}
+
 /** Tag links need visibility before composition. Leave malformed directives to the route diagnostics. */
-export function isUnlisted(raw: string) {
-  const match = raw.trimStart().match(HEAD_WRAPPER_RE)
+export function isUnlisted(raw: string, data?: TemplateContext, file?: string) {
+  const match = routeTemplate(raw, data, file).trimStart().match(HEAD_WRAPPER_RE)
   return !!match && seoFlag(readRouteSeo(match[1]).seoAttrs.unlisted) === true
 }
 
@@ -1280,15 +1293,8 @@ export function createComposer(
     raw: string,
     route: RouteComposeInput,
   ): Promise<{ html: string; unlisted: boolean; renderedBody?: string; locale?: string }> {
-    const { slug, fileHint, headLinks = [], data = {} } = route
-    const routedRaw = Object.keys(data).length
-      ? renderTemplate(raw, data, {
-          allowEach: true,
-          placeholders: true,
-          preserveUnknownPlaceholders: true,
-          file: fileHint,
-        })
-      : raw
+    const { slug, fileHint, headLinks = [], data } = route
+    const routedRaw = routeTemplate(raw, data, fileHint)
     rejectStyleInRoute(routedRaw, fileHint)
 
     const { seoAttrs, extraHead: seoHead, body, ranges } = stripHeadWrapper(routedRaw, fileHint, route.post)

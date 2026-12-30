@@ -11,7 +11,7 @@ import { BuildError, lineOf, diagnostic, printJsonResult, type BuildErrorFrame }
 import { prepareComponents } from './components'
 import { RouteGraph } from './route-graph'
 import { routeSchemaExtras } from './discovery'
-import { createComposer, isUnlisted, staticNavigation, type ComposeInstance } from './compose'
+import { createComposer, extractAuthoredRoute, isUnlisted, staticNavigation, type ComposeInstance } from './compose'
 import { indexGroups, renderIndexOverride } from './generated-routes'
 import {
   contentIdentities,
@@ -661,19 +661,30 @@ async function checkSourceContracts(
   })
   // An old dist can still contain a deleted translation or a post since moved to draft.
   // Reuse the content already compiled for this check, including the inputs to generated indexes.
-  if (site?.[localization] && contentRoutes) {
-    const owners = [...routeSlugs.keys()].map((slug) => ({ slug, unlisted: false }))
-    for (const route of contentRoutes)
-      if (!route.draft) owners.push({ slug: route.slug, unlisted: isUnlisted(route.body) })
-    const posts = contentRoutes.filter((route) => isPublicPost(route, { localized: true }))
-    if (posts.length) {
-      const { indexSlug, byTag } = indexGroups(posts, customCollections.find((c) => c.name === 'posts')?.route)
-      if (indexSlug) owners.push({ slug: indexSlug, unlisted: false })
-      if (byTag.size) owners.push({ slug: 'tags', unlisted: false })
-      for (const tag of byTag.keys()) owners.push({ slug: 'tags/' + tag, unlisted: false })
-    }
+  const languages = site?.[localization]
+  if (site && languages && contentRoutes) {
     try {
-      site[localization].validate(owners)
+      const assigned = (slug: string) => languages.hasPath(publicPathFromSlug(slug))
+      const owners = await mapConcurrent([...routeSlugs], IO_CONCURRENCY, async ([slug, file]) => {
+        if (!assigned(slug)) return { slug, unlisted: false }
+        const source = await readFile(join(context.rootDir, file), 'utf8')
+        const { body, data } = await extractAuthoredRoute(source, { file, projectRoot: context.rootDir })
+        return { slug, unlisted: isUnlisted(body, { site, ...data }, file) }
+      })
+      for (const route of contentRoutes)
+        if (!route.draft) owners.push({ slug: route.slug, unlisted: isUnlisted(route.body) })
+      const posts = contentRoutes.filter((route) => isPublicPost(route, { localized: true }))
+      if (posts.length) {
+        const { indexSlug, byTag } = indexGroups(posts, customCollections.find((c) => c.name === 'posts')?.route)
+        const index = async (slug: string, items: ContentRoute[], tag?: string) => {
+          const source = assigned(slug) && (await renderIndexOverride(context.srcDir, slug, items, tag))
+          owners.push({ slug, unlisted: !!source && isUnlisted(source) })
+        }
+        if (indexSlug) await index(indexSlug, posts)
+        if (byTag.size) owners.push({ slug: 'tags', unlisted: false })
+        for (const [tag, group] of byTag) await index('tags/' + tag, group.posts, group.label)
+      }
+      languages.validate(owners)
     } catch (error) {
       if (!(error instanceof BuildError)) throw error
       fail(error.toPretty())
@@ -1481,7 +1492,7 @@ function readDiscoveryHead(page: Page, localized = false, active?: Set<HtmlToken
   const [title] = openTags(head, 'title')
   return {
     links,
-    alternates: localized ? headAlternates(page.tokens) : undefined,
+    alternates: localized || page.html.includes('hreflang') ? headAlternates(page.tokens, !localized) : undefined,
     unlisted,
     markedSlug: (root && attrOf(root, 'data-snz-route')) ?? '',
     modified,
@@ -1527,11 +1538,12 @@ async function checkDiscoveryArtifacts(
     }
   }
   const sitemapEntries = readSitemap(sitemap, !!languages)
+  if (!sitemapEntries) fail('dist/sitemap.xml hreflang validation failed: invalid sitemap XML or link structure')
   const sameText = (value: string) => value.replace(/\s+/g, ' ').trim()
   const sameDate = (a: string | undefined, b: string | undefined) =>
     a === b || (a !== undefined && b !== undefined && Number.isFinite(Date.parse(a)) && Date.parse(a) === Date.parse(b))
   const routesBySlug = Map.groupBy(routes, (route) => route.slug)
-  const entriesByCanonical = Map.groupBy(sitemapEntries, (entry) => entry.canonical)
+  const entriesByCanonical = Map.groupBy(sitemapEntries ?? [], (entry) => entry.canonical)
   const pageErrors = await mapConcurrent(pages, IO_CONCURRENCY, async ({ file, discovery, readFailure }) => {
     if (readFailure) throw readFailure.cause
     const errors: string[] = []
@@ -1544,11 +1556,14 @@ async function checkDiscoveryArtifacts(
     if (markedSlug !== slug) problem('HTML route identity disagrees with output path')
     if (links.get('canonical:')?.length !== 1 || links.get('canonical:')?.[0] !== canonical)
       problem(`canonical must be ${canonical}`)
-    if (languages) {
-      const expected = unlisted || slug === '404' ? [] : languages.forPath(path).alternates
-      if (!matchesAlternates(expected, discovery.alternates)) problem('hreflang links disagree with src/site.json')
-      if (!matchesAlternates(expected, entriesByCanonical.get(canonical)?.[0]?.alternates))
-        problem('sitemap.xml hreflang links disagree with src/site.json')
+    const listed = entriesByCanonical.get(canonical) ?? []
+    const expected = !languages || unlisted || slug === '404' ? [] : languages.forPath(path).alternates
+    if (!matchesAlternates(expected, discovery.alternates)) problem('hreflang links disagree with src/site.json')
+    if (!matchesAlternates(expected, listed[0]?.alternates))
+      problem('sitemap.xml hreflang links disagree with src/site.json')
+    if (expected.length) {
+      const target = await findDistFile(distDir, requestPath(new Request(canonical)))
+      if (target?.path !== path + 'index.html') problem('hreflang target does not resolve to its own index.html')
     }
     if (slug !== '404' && unlisted) noindexSlugs.add(slug)
     if (slug === '404' || unlisted) return errors
@@ -1592,7 +1607,6 @@ async function checkDiscoveryArtifacts(
           problem(`${label} ${key} representation targets another route`)
       }
     }
-    const listed = entriesByCanonical.get(canonical) ?? []
     if (listed.length !== 1) problem('must appear exactly once in sitemap.xml')
     const lastModified = entries[0]?.lastModified
     if (metadata && !sameDate(lastModified, metadata.lastModified))
@@ -1617,7 +1631,7 @@ async function checkDiscoveryArtifacts(
     fail(`site.manifest.json: route ${route.path} is not a public built page${hint}`)
   }
   const publicCanonicals = new Set([...publicSlugs].map((slug) => absoluteUrl(site.url, publicPathFromSlug(slug))))
-  for (const entry of sitemapEntries) {
+  for (const entry of sitemapEntries ?? []) {
     if (!publicCanonicals.has(entry.canonical)) fail(`sitemap.xml: route ${entry.canonical} is not a public built page`)
   }
 }
