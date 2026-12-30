@@ -413,3 +413,88 @@ test('ownership adds no loader passes and excludes unlisted posts', async () => 
     },
   )
 })
+
+for (const [template, slug] of [
+  ['tags', 'tags/fun'],
+  ['posts-index', 'insights'],
+]) {
+  test(`unlisted ${template} owns its output but never a stale unlisted draft`, async () => {
+    const source = '<head><SEO title="Index" unlisted /></head><Section><h1>Index</h1>{{items}}</Section>'
+    const collection = template === 'tags' ? topics : indexes
+    const name = template === 'tags' ? 'fun' : 'insights'
+    await withSite(
+      {
+        ...articles,
+        'src/images/og.png': await launchImage(),
+        'content/collections.json': JSON.stringify([{ ...collection, template: 'draft.html' }]),
+        [`src/templates/${template}.html`]: source,
+        'src/templates/draft.html':
+          '<head><SEO title="{{title}}" unlisted /></head><Section><h1>Index</h1>{{body}}</Section>',
+        [`${collection.path}/${name}.md`]: draft.replace('Secret', 'Index'),
+        'content/posts/story.md': post
+          .replace('Fun, Deep Work', 'Other')
+          .replace('title: Story', 'title: Story\ndraft: true'),
+        'src/pages/docs.html': '<head><SEO title="Docs" /></head><h1>Docs</h1>',
+        'vercel.json': config(english),
+      },
+      async ({ dir, write, build, dist }) => {
+        const context = createBuildContext({ rootDir: dir })
+        const child = Bun.spawn([process.execPath, join(repo, 'framework/cli/sttc.ts'), 'build'], {
+          cwd: dir,
+          env: { ...Bun.env, SNZ_DEV: '1' },
+          stdout: 'ignore',
+        })
+        expect(await child.exited).toBe(0)
+        const stale = await dist(slug + '/index.html')
+        expect(stale).toContain('Private draft')
+        expect(stale).toContain('noindex')
+        await write({ 'content/posts/story.md': post.replace('Fun, Deep Work', 'Fun') })
+        expect((await runChecks({ context, launch: true })).errors.join()).toContain(
+          'draft content emitted to dist/' + slug + '/',
+        )
+        expect((await runChecks({ context })).errors.join()).toContain('cannot verify unlisted generated page')
+        for (const launch of [false, true]) {
+          await build(launch ? ['--launch'] : [])
+          expect(await dist(slug + '/index.html')).not.toContain('Private draft')
+          await expect(dist('routes/' + slug + '.json')).rejects.toThrow()
+          expect((await runChecks({ context, launch })).errors).toEqual([])
+        }
+        await write({ ['dist/routes/' + slug + '.json']: JSON.stringify({ schemas: ['CollectionPage'] }) })
+        expect((await runChecks({ context, launch: true })).errors.join()).toContain('draft content emitted')
+        await rm(join(dir, 'dist/routes/' + slug + '.json'))
+        await write({ 'vercel.json': config({ ...english, destination: '/' + slug + '/' }) })
+        await expect(build()).rejects.toThrow(/nonpublic destination/)
+        expect((await runChecks({ context })).errors.join()).toContain('nonpublic destination')
+      },
+    )
+  })
+}
+
+test('unlisted generated owners retain responsive image markup without a build cache', async () => {
+  const image = await launchImage()
+  await withSite(
+    {
+      ...articles,
+      'src/images/og.png': image,
+      'src/images/guide.png': image,
+      'src/components/Image.html': await Bun.file(join(repo, 'templates/default/src/components/Image.html')).text(),
+      'src/templates/posts-index.html':
+        '<head><SEO title="Index" unlisted /></head><h1>Stories</h1><Image src="guide" alt="Guide" preview="true" />{{items}}',
+      'content/indexes/insights.md': draft,
+      'vercel.json': config({ ...english, destination: '/' }),
+    },
+    async ({ dir, build, dist, write }) => {
+      const context = createBuildContext({ rootDir: dir })
+      await build(['--launch'])
+      const html = await dist('insights/index.html')
+      expect(html).toContain('srcset=')
+      await rm(join(dir, 'node_modules/.cache'), { recursive: true, force: true })
+      expect((await runChecks({ context, launch: true })).errors).toEqual([])
+      expect(await Bun.file(join(dir, 'node_modules/.cache/sttc/images/guide.json')).exists()).toBe(false)
+      await write({ 'dist/insights/index.html': html.replace('alt="Guide"', 'alt="Private draft"') })
+      expect((await runChecks({ context, launch: true })).errors.join()).toContain(
+        'draft content emitted to dist/insights/',
+      )
+    },
+  )
+})

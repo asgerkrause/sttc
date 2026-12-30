@@ -8,7 +8,9 @@ import { basename, join, normalize, sep } from 'path'
 import { packageRoot, root } from './paths'
 import { discoverSourceRoutes } from './source-files'
 import { BuildError, lineOf, diagnostic, printJsonResult, type BuildErrorFrame } from './errors'
-import { indexGroups } from './generated-routes'
+import { prepareComponents } from './components'
+import { createComposer, staticNavigation } from './compose'
+import { indexGroups, renderIndexOverride } from './generated-routes'
 import {
   contentIdentities,
   compileContentFrom,
@@ -23,13 +25,14 @@ import {
   parsePagesCmsMediaInputs,
   parsePagesCmsMediaOutputs,
   sourceOgImagePath,
+  publishedImageMeta,
 } from './images'
 import { createBuildContext, type BuildContext, type BuildLogger } from './build-context'
 import { findDistFile, requestPath } from './dist-file'
 import { loadRedirects, publishedTable, readPublishedRedirects } from './redirects'
 import { loadSiteConfig } from './site-config'
 import { IO_CONCURRENCY, mapConcurrent } from './concurrency'
-import { extractInlineScripts } from './extract-js'
+import { extractInlineScripts, HEAD_WRAPPER_RE } from './extract-js'
 import { decodeEntities } from './html'
 import { absoluteUrl, authorsFor, type SiteConfig } from './seo'
 import {
@@ -1129,17 +1132,78 @@ function privateAttrUrl({ file, html, tokens }: Page) {
 
 type ContentIdentities = Awaited<ReturnType<typeof contentIdentities>>
 
-// A standalone scan already compiled the sources. Reuse those loader results, and
-// distinguish a newly generated owner from an old dev page at the same path.
-async function generatedOwners(context: BuildContext, compiled: ContentRoute[]) {
+// Unlisted indexes have no discovery JSON. Recompose only disputed overrides
+// from the already loaded posts: an old dev draft can also carry noindex.
+async function matchesUnlistedIndex(
+  context: BuildContext,
+  page: Page,
+  source: string,
+  actual: ReturnType<typeof readDiscoveryHead>,
+) {
+  const { file, html } = page
+  const slug = actual.markedSlug
+  for (const path of [routeJsonPathFromSlug(slug), routeMarkdownPathFromSlug(slug), publicMarkdownPathFromSlug(slug)])
+    if (await isFile(join(context.distDir, path))) return false
+  const [open, close, ...rest] = [...documentTokens(page.tokens)].filter((token) => token.name.toLowerCase() === 'main')
+  if (open?.kind !== 'open' || close?.kind !== 'close' || rest.length) return false
+  const { templates, schemas, scripts, data } = await prepareComponents(context.componentsDir, context.rootDir)
+  const names = new Set<string>()
+  for (const img of openTags(page.tags, 'img')) {
+    if (img.index < open.end || img.index >= close.index) continue
+    const name = attrOf(img, 'src')?.match(/^\/assets\/images\/([A-Za-z0-9._-]+)\.webp$/)?.[1]
+    if (name) names.add(name)
+  }
+  const images = await publishedImageMeta(context.rootDir, context.distDir, names)
+  const composer = createComposer(templates, schemas, () => images, undefined, new Set(scripts.keys()), data, {
+    siteFile: context.siteFile,
+  })
+  const expected = await composer.prepareRoute(source, { slug, fileHint: 'generated:' + slug })
+  if (!expected.unlisted) return false
+  const head = readDiscoveryHead(readPage(file, expected.html, true))
+  if (actual.title !== head.title || actual.description !== head.description) return false
+  const site = await loadSiteConfig(context.siteFile)
+  const body = expected.html.replace(HEAD_WRAPPER_RE, '').trim()
+  const rendered = site.runtime === 'none' ? staticNavigation(body, new URL(publicPathFromSlug(slug), site.url)) : body
+  return html.slice(open.end, close.index).trim() === rendered
+}
+
+async function generatedOwners(
+  context: BuildContext,
+  compiled: ContentRoute[],
+  drafts: ContentIdentities,
+  report: (message: string) => void,
+) {
   const posts = compiled.filter(isPublicPost)
   const owners = new Set<string>()
   if (!posts.length) return owners
   const collection = (await loadContentCollections(context.rootDir)).find((c) => c.name === 'posts')
   const { indexSlug, byTag } = indexGroups(posts, collection?.route)
-  if (indexSlug) owners.add(indexSlug)
-  if (byTag.size) owners.add('tags')
-  for (const tag of byTag.keys()) owners.add('tags/' + tag)
+  for (const slug of new Set(drafts.map((route) => route.slug))) {
+    const group = slug.startsWith('tags/') ? byTag.get(slug.slice(5)) : undefined
+    if (slug !== indexSlug && !group && !(slug === 'tags' && byTag.size)) continue
+    const file = join(context.distDir, publicPathFromSlug(slug), 'index.html')
+    const html = readText(file)
+    if (!html) continue
+    const page = readPage(file, html, true)
+    const actual = readDiscoveryHead(page)
+    if (actual.markedSlug !== slug) continue
+    if (!actual.unlisted) {
+      const metadata = discoveryJson(context.distDir, routeJsonPathFromSlug(slug).slice(1), report)
+      if (Array.isArray(metadata?.schemas) && metadata.schemas[0] === 'CollectionPage') owners.add(slug)
+      continue
+    }
+    if (!group && slug !== indexSlug) continue
+    try {
+      const source = await renderIndexOverride(context.srcDir, slug, group?.posts ?? posts, group?.label)
+      if (source && (await matchesUnlistedIndex(context, page, source, actual))) {
+        owners.add(slug)
+        continue
+      }
+    } catch {
+      // An incomplete render cannot rule out a stale dev draft.
+    }
+    report(`dist/${slug}/index.html: cannot verify unlisted generated page. Rebuild without SNZ_DEV.`)
+  }
   return owners
 }
 
@@ -1161,17 +1225,14 @@ async function draftOnly(
   if (!drafts.length) return []
   const owned = new Set((await discoverSourceRoutes(context)).map((route) => route.slug))
   const published = new Set(content.filter((route) => !route.draft).map((route) => route.slug))
-  const indexes = generated ?? (await generatedOwners(context, compiled ?? []))
+  const indexes = generated ?? (await generatedOwners(context, compiled ?? [], drafts, report))
   return drafts.filter(({ slug, source }) => {
     if (owned.has(slug)) return false
     if (published.has(slug)) {
       warn?.(`draft leak check skipped for ${source}: published content owns /${slug}/`)
       return false
     }
-    if (!indexes.has(slug)) return true
-    if (generated) return false
-    const metadata = discoveryJson(context.distDir, routeJsonPathFromSlug(slug).slice(1), report)
-    return !Array.isArray(metadata?.schemas) || metadata.schemas[0] !== 'CollectionPage'
+    return !indexes.has(slug)
   })
 }
 

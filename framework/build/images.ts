@@ -428,6 +428,51 @@ async function previewUrl(source: Buffer) {
   throw new BuildError('Image preview is missing the WebP frame')
 }
 
+function variantEdges(canonicalEdge: number) {
+  return [
+    ...new Set(
+      [...RESPONSIVE_BREAKPOINTS.filter((edge) => edge < canonicalEdge), canonicalEdge]
+        .filter((edge) => edge > 0)
+        .sort((a, b) => a - b),
+    ),
+  ]
+}
+
+async function opaquePreview(bytes: Buffer) {
+  // VP8X also carries color profiles. Only its alpha flag rules out a background.
+  // V1 previews could include the source ICC profile. Cache only the new format, or null for alpha.
+  const transparent = bytes.toString('ascii', 12, 16) === 'VP8X' && (bytes[20] & 0x10) !== 0
+  return transparent ? null : previewUrl(bytes)
+}
+
+// Reconstruct only the images in a disputed generated page. Never consult or seed the build cache.
+export async function publishedImageMeta(root: string, dist: string, names: Set<string>) {
+  const meta: Record<string, ImageMeta> = {}
+  if (!names.size) return meta
+  const masters = await masterNames(await imageSourceRoots(root))
+  const dir = join(dist, 'assets/images')
+  if (!cacheDirectory(dir, dist)) return meta
+  const read = async (file: string) => {
+    const path = join(dir, file)
+    if (!lstatSync(path).isFile()) throw new BuildError('Expected a published image file')
+    return readFile(path)
+  }
+  for (const name of names) {
+    if (!masters.has(name) || name === 'og') continue
+    const bytes = await read(imageNameFromSrc(name) + '.webp')
+    const { width, height } = await new Bun.Image(bytes).metadata()
+    if (!width || !height) continue
+    const variants: ImageVariant[] = []
+    for (const edge of variantEdges(Math.max(width, height))) {
+      const file = variantFile(name, edge, masters)
+      const variant = await new Bun.Image(await read(file)).metadata()
+      if (variant.width) variants.push({ file, width: variant.width })
+    }
+    meta[name] = { width, height, variants, preview: (await opaquePreview(bytes)) ?? undefined }
+  }
+  return meta
+}
+
 /** One webp per master — Bun.Image resize + webp at build */
 export async function processImages(
   srcDir: string,
@@ -459,13 +504,7 @@ export async function processImages(
     warnHugeMaster(file, width, height, logger)
 
     const canonicalEdge = Math.min(max, Math.max(width, height))
-    const responsiveSizes = [
-      ...new Set(
-        [...RESPONSIVE_BREAKPOINTS.filter((edge) => edge < canonicalEdge), canonicalEdge]
-          .filter((edge) => edge > 0)
-          .sort((a, b) => a - b),
-      ),
-    ]
+    const responsiveSizes = variantEdges(canonicalEdge)
 
     const files = [`${name}.webp`, ...responsiveSizes.map((edge) => variantFile(name, edge, masters))]
     const sidecar = sidecarPath(cacheDir, name)
@@ -514,10 +553,7 @@ export async function processImages(
       !/^data:image\/webp;base64,[A-Za-z0-9+/]+=*$/.test(sidecarData.previewV2 ?? '')
     if (needsPreview) {
       const bytes = await readFile(out)
-      // VP8X also carries color profiles. Only its alpha flag rules out a background.
-      // V1 previews could include the source ICC profile. Cache only the new format, or null for alpha.
-      const transparent = bytes.toString('ascii', 12, 16) === 'VP8X' && (bytes[20] & 0x10) !== 0
-      sidecarData.previewV2 = transparent ? null : await previewUrl(bytes)
+      sidecarData.previewV2 = await opaquePreview(bytes)
     }
     if (!fresh || needsPreview) writeSidecar(sidecar, distDir, sidecarData)
 
