@@ -143,8 +143,21 @@ function codePointText(code: number) {
   return String.fromCodePoint(code)
 }
 
-/** Single-pass HTML character reference decoding: `&#38;amp;` becomes the literal text `&amp;`. */
-export function decodeEntities(value: string) {
+function continuesName(next: string | undefined) {
+  return next !== undefined && /[A-Za-z0-9=]/.test(next)
+}
+
+/** Cutting off the end of `&copycat` or `&copy=` must not turn a literal `&copy` into ©. */
+export function sliceHtmlText(value: string, start: number, end: number) {
+  const part = value.slice(start, end)
+  if (!continuesName(value[end])) return part
+  const amp = part.lastIndexOf('&')
+  if (amp < 0 || !LEGACY_ENTITIES.has(part.slice(amp + 1))) return part
+  return part.slice(0, amp) + '&amp;' + part.slice(amp + 1)
+}
+
+/** Single-pass decoding. Report only consumed references, in source order with exclusive end offsets. */
+export function decodeEntities(value: string, onReference?: (start: number, end: number, decoded: string) => void) {
   if (!value.includes('&')) return value
   return value.replace(
     ENTITY_RE,
@@ -156,17 +169,16 @@ export function decodeEntities(value: string) {
       semi: string,
       offset: number,
     ) => {
-      if (hex !== undefined) return codePointText(Number.parseInt(hex, 16))
-      if (dec !== undefined) return codePointText(Number(dec))
-      if (semi) return NAMED_ENTITIES.get(name!) ?? full
-      for (let end = Math.min(name!.length, 6); end > 0; end--) {
-        const legacy = LEGACY_ENTITIES.get(name!.slice(0, end))
-        if (legacy === undefined) continue
-        const next = value[offset + 1 + end]
-        if (next === '=' || (next !== undefined && /[A-Za-z0-9]/.test(next))) return full
-        return legacy + name!.slice(end)
-      }
-      return full
+      const end = offset + full.length
+      let decoded: string | undefined
+      if (hex !== undefined) decoded = codePointText(Number.parseInt(hex, 16))
+      else if (dec !== undefined) decoded = codePointText(Number(dec))
+      else if (name && semi) decoded = NAMED_ENTITIES.get(name)
+      // ENTITY_RE consumes every following alphanumeric, so a shorter legacy prefix cannot be valid.
+      else if (name && !continuesName(value[end])) decoded = LEGACY_ENTITIES.get(name)
+      if (decoded === undefined) return full
+      onReference?.(offset, end, decoded)
+      return decoded
     },
   )
 }

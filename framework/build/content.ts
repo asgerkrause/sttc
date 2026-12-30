@@ -6,14 +6,16 @@ import { readFileSync } from 'fs'
 import { readdir, readFile } from 'fs/promises'
 import { join } from 'path'
 import { BuildError, lineOf } from './errors'
+import { renderPostTemplate, type PostBlock, type PostBody } from './compose'
 import type { DependencyCapture } from './dependencies'
 import { fmString, fmStringArray, normalizeSource, render as renderMarkdown, slugify } from './markdown'
 import { htmlTokens, isComponentOpen, readAttr } from './tags'
+import { dropLines } from './marks'
 import { exists, root } from './paths'
 import { discoverSourceRoutes } from './source-files'
 import { escapeHtml } from './html'
 import { collectionIndex, collectionLoader, fieldLine, readRecord } from './collections/loader'
-import { html as safeHtml, renderTemplate, type TemplateContext, type TemplateValue } from './template-directives'
+import { html as safeHtml, type TemplateContext, type TemplateValue } from './template-directives'
 
 type ContentFieldConfig = {
   name: string
@@ -211,6 +213,10 @@ function renderBody(
   const marked = replaceMediaRefs(body, siteUrl, (ref) => {
     return ref.path + mediaMark(refs.push(ref) - 1)
   })
+  const blocks: (PostBlock & { offset: number })[] = []
+  const original: PostBody['original'] = []
+  const withoutMediaMarks = (value: string) => (refs.length ? value.replace(/[\ufdd0-\ufdda]/g, '') : value)
+  let offset = 0
   const resolve = (text: string, pick: (ref: MediaRef) => string) => {
     let out = ''
     let cursor = 0
@@ -229,6 +235,15 @@ function renderBody(
       file,
       markLinks,
       line,
+      onBlock: /<[A-Z]/.test(marked)
+        ? (content, lines, ordinary) => {
+            const part = withoutMediaMarks(content)
+            const block = { ...lines, html: dropLines(part), offset, ordinary }
+            original.push(block)
+            if (ordinary) blocks.push(block)
+            offset += part.length + 1
+          }
+        : undefined,
       code: (text) =>
         resolve(text, (ref) => {
           ref.inCode = true
@@ -248,7 +263,9 @@ function renderBody(
   if (unsupported)
     throw unsupportedMedia(unsupported, file, anchored ? line : line + lineOf(body, unsupported.index) - 1)
   return {
-    html: refs.length ? html.replace(/[\ufdd0-\ufdda]/g, '') : html,
+    html: withoutMediaMarks(html),
+    blocks,
+    original,
     markdown: resolve(marked, (ref) => (ref.inCode ? ref.written : ref.path)),
   }
 }
@@ -494,8 +511,23 @@ type ContentInput = {
   load: () => Record<string, unknown>
 }
 
+/** The template can render again for tag links. Keep its offsets with the
+ * input that produced them, even if a discarded draft has the same slug. */
+function postBody({ html, blocks, original }: ReturnType<typeof renderBody>): PostBody | undefined {
+  if (!/<[A-Z]/.test(html)) return
+  for (const token of htmlTokens(html)) {
+    if (isComponentOpen(token)) return { original, html: '', blocks, copies: [] }
+  }
+}
+
 /** `compose` renders the template; with `pages`, only tags whose page is listed there become links. */
-function compileFile(input: ContentInput, siteUrl?: string, markLinks?: boolean, dependencies?: DependencyCapture) {
+function compileFile(
+  input: ContentInput,
+  siteUrl?: string,
+  markLinks?: boolean,
+  dependencies?: DependencyCapture,
+  trackPosts = false,
+) {
   const { collection, template, sourceRel, raw, body, basename, draft } = input
   const data = input.load()
   const slug = routeSlugFor(collection.route, basename)
@@ -514,7 +546,8 @@ function compileFile(input: ContentInput, siteUrl?: string, markLinks?: boolean,
   const literal = !md && /^\s*(?:"body"|'body'|body)\s*:\s*\|/.test(raw.split('\n')[keyLine - 1])
   const anchoredBody = !md && !literal
   const markdownLine = literal ? keyLine + 1 : keyLine
-  const { html, markdown } = renderBody(body, markdownLine, sourceRel, anchoredBody, siteUrl, markLinks)
+  const content = renderBody(body, markdownLine, sourceRel, anchoredBody, siteUrl, markLinks)
+  const { html, markdown } = content
   dependencies?.content(sourceRel, collection, html)
   const frontMatterTags = fmStringArray(data, 'tags')
   const tags = normalizeContentTags(frontMatterTags.length ? frontMatterTags : parseTags(fmString(data, 'tags')))
@@ -525,6 +558,7 @@ function compileFile(input: ContentInput, siteUrl?: string, markLinks?: boolean,
     typedData[k] = normalized
     flat[k] = typeof normalized === 'string' ? normalized : normalized == null ? '' : JSON.stringify(normalized)
   }
+  const post = trackPosts && collection.name === 'posts' && !draft ? postBody(content) : undefined
   const vars: TemplateContext = {
     ...typedData,
     title: fmString(data, 'title'),
@@ -532,17 +566,18 @@ function compileFile(input: ContentInput, siteUrl?: string, markLinks?: boolean,
     slug,
     basename,
     collection: collection.name,
-    body: safeHtml(html),
+    body: safeHtml(dropLines(html), html),
   }
   const compose = (pages?: Set<string>) => {
     const links = tags.map((tag) => {
       const label = escapeHtml(tag)
       return !pages || pages.has(tagPage(tag)) ? `<a href="/${tagPage(tag)}/">${label}</a>` : label
     })
-    const composed = renderTemplate(
+    const composed = renderPostTemplate(
       template,
       { ...vars, tagsHtml: safeHtml(links.join(' ')) },
       { allowEach: true, placeholders: true, preserveUnknownPlaceholders: true, file: sourceRel },
+      post,
     )
     if (!draft || !process.env.SNZ_DEV) return composed
     return composed.replace(
@@ -564,7 +599,7 @@ function compileFile(input: ContentInput, siteUrl?: string, markLinks?: boolean,
     tags,
     draft,
   }
-  return { route, compose }
+  return { route, compose, post }
 }
 
 /** The line of the source file for a line of `route.body`, or undefined when its tags may come from the template. */
@@ -638,6 +673,8 @@ export async function compileContentFrom(
     /** Site origin, so absolute URLs to the site's own images count as site images. */
     siteUrl?: string
     dependencies?: DependencyCapture
+    /** Published component posts and their rendered ranges for JSON Feed. */
+    feedBodies?: Map<string, PostBody>
     includeDrafts?: boolean
     markLinks?: boolean
   } = {},
@@ -678,7 +715,7 @@ export async function compileContentFrom(
     }
   }
   for (const input of inputs) {
-    const file = compileFile(input, options.siteUrl, options.markLinks, options.dependencies)
+    const file = compileFile(input, options.siteUrl, options.markLinks, options.dependencies, !!options.feedBodies)
     const { route } = file
     if (route.draft && !includeDrafts) continue
     const existing = seenSlugs.get(route.slug)
@@ -689,6 +726,7 @@ export async function compileContentFrom(
       })
     }
     seenSlugs.set(route.slug, route.source)
+    if (file.post) options.feedBodies?.set(route.slug, file.post)
     out.push(file)
   }
 

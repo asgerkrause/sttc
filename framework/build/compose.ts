@@ -25,7 +25,14 @@ import {
 } from './tags'
 import { dropLines, LINE_MARK_END_RE, readLine, signLines, SLOT_MARK_RE, slotMark } from './marks'
 import { decodeEntities, escapeHtml } from './html'
-import { html as safeHtml, renderPlaceholders, renderTemplate, type TemplateContext } from './template-directives'
+import {
+  html as safeHtml,
+  renderPlaceholders,
+  renderTemplate,
+  SafeHtml,
+  type TemplateBinding,
+  type TemplateContext,
+} from './template-directives'
 import { ensureHeadingIds } from './heading-ids'
 
 const SLOT_NAMED_RE = /\{\{slot:([\w-]+)\}\}/g
@@ -40,8 +47,9 @@ const STYLE_TOKEN_RE =
 // A placeholder with no value, as a component file can write it.
 const UNSET = '\\{\\{[\\w.-]+(?::[\\w.-]+)?(?:\\s*\\|\\s*[\\w$]+)?\\}\\}'
 const UNSET_RE = new RegExp(UNSET)
+const COMPONENT_VALUE_RE = /([\w-]+)="([^"]*)"/g
 const CLEANUP_RE = /\{\{|class="|style="/
-const UNSET_ATTR_RE = new RegExp(`\\s[\\w:-]+="${UNSET}"`, 'g')
+const UNSET_ATTR_RE = new RegExp(`(\\s)([\\w:-]+)(=)("${UNSET}")`, 'g')
 const UNSET_VALUE_RE = new RegExp(`^(["']?)${UNSET}\\1$`)
 const CLASS_TOKEN_RE = new RegExp(`(?:${UNSET}|\\S)+`, 'g')
 const TAG_ATTR_RE = new RegExp(`([\\s/]+)([^\\s"'<>/=]+)(?:(\\s*=\\s*)("[^"]*"|'[^']*'|(?:${UNSET}|[^\\s"'>])+))?`, 'g')
@@ -206,6 +214,232 @@ export type RouteComposeInput = {
   fileHint: string
   headLinks?: string[]
   data?: TemplateContext
+  post?: PostBody
+}
+
+export type PostBlock = { start: number; end: number; html: string }
+
+type PostRange = { start: number; end: number; plain: boolean }
+type PostPoint = { at: number; kind: 'gap' | 'discarded' | 'block'; block?: PostBlock; owner?: PostRange }
+// The same diagnostic marks as LINE_MARK_END_RE, anywhere in a fragment.
+const LINE_MARKS = new RegExp(LINE_MARK_END_RE.source.slice(0, -1), 'g')
+
+/** Offsets into the string being composed. Nothing here is inserted into parser input. */
+class PostRanges {
+  copies: PostRange[] = []
+  points: PostPoint[] = []
+
+  /** Raw slots are filled after filtered bindings. Readers that advance a
+   * cursor through the output need page order, independent of insertion order. */
+  renderedCopies() {
+    return this.copies.length < 2 ? this.copies : this.copies.sort((a, b) => a.start - b.start)
+  }
+
+  append(other: PostRanges, offset: number) {
+    for (const { start, end, plain } of other.copies)
+      this.copies.push({ start: start + offset, end: end + offset, plain })
+    for (const point of other.points) this.points.push({ ...point, at: point.at + offset })
+  }
+
+  /** A call inside a post inherits the surrounding copy. Only a copy inside an
+   * input follows that input into another template. Each use gets new offsets. */
+  slice(start: number, end: number, offset = 0) {
+    const part = new PostRanges()
+    for (const copy of this.copies) {
+      if (copy.start >= start && copy.end <= end)
+        part.copies.push({ start: offset + copy.start - start, end: offset + copy.end - start, plain: copy.plain })
+    }
+    for (const point of this.points) {
+      if (!point.owner && point.at >= start && point.at <= end)
+        part.points.push({ ...point, at: offset + point.at - start })
+    }
+    return part
+  }
+
+  /** Apply the same splice as the renderer. Preserve a containing copy across
+   * the expansion of a component, including one that fills the entire copy. */
+  replace(start: number, end: number, size: number, inserted?: PostRanges) {
+    if (start === end && !size && !inserted) return
+    const delta = size - (end - start)
+    for (const copy of this.copies) {
+      if (copy.end <= start) continue
+      if (copy.start >= end) copy.start += delta
+      else if (copy.start > start || copy.end < end) {
+        copy.end = copy.start
+        continue
+      }
+      copy.end += delta
+    }
+    this.copies = this.copies.filter((copy) => copy.start < copy.end)
+    this.points = this.points.filter((point) => {
+      if (point.at <= start) return true
+      if (point.at < end) return false
+      point.at += delta
+      return true
+    })
+    if (inserted) this.append(inserted, start)
+  }
+
+  /** Move the expanded result into place. A skipped input belongs to the
+   * enclosing post, never to an adjacent copy at the same output position. */
+  expand(start: number, end: number, size: number, result: PostRanges) {
+    const owner = this.copies.find((copy) => copy.start <= start && copy.end >= end)
+    this.replace(start, end, size)
+    for (const copy of result.copies) {
+      copy.start += start
+      copy.end += start
+      this.copies.push(copy)
+    }
+    for (const point of result.points) {
+      point.owner ??= owner
+      point.at += start
+      this.points.push(point)
+    }
+  }
+
+  trim(start: number, end: number) {
+    for (const copy of this.copies) {
+      copy.start = Math.max(0, copy.start - start)
+      copy.end = Math.min(end, copy.end) - start
+    }
+    this.copies = this.copies.filter((copy) => copy.start < copy.end)
+    for (const point of this.points) point.at = Math.max(0, Math.min(end, point.at) - start)
+  }
+
+  /** Source-line diagnostics are the only markup added outside template rendering. */
+  lines(html: string, adding: boolean) {
+    let removed = 0
+    for (const mark of html.matchAll(LINE_MARKS)) {
+      const start = mark.index - removed
+      if (adding) this.replace(start, start, mark[0].length)
+      else {
+        this.replace(start, start + mark[0].length, 0)
+        removed += mark[0].length
+      }
+    }
+  }
+}
+
+export type PostBody = {
+  original: (PostBlock & { ordinary: boolean })[]
+  html: string
+  input?: PostRanges
+  blocks: (PostBlock & { offset: number })[]
+  copies: (PostRange & {
+    convert: boolean
+    omissions?: number[]
+    originals?: Map<number, PostBlock>
+  })[]
+}
+
+/** A character shared by the template and the post belongs to neither. Project
+ * cuts through decoded attribute values, but keep HTML offsets for Markdown. */
+function references(html: string, copies: PostRange[], attribute: boolean) {
+  if (!html.includes('&') || !copies.length) return
+  let index = 0
+  let edge: 'start' | 'end' = 'start'
+  let removed = 0
+  const moveBefore = (end: number, start = end, replacementEnd = end) => {
+    while (copies[index]?.[edge] < end) {
+      const copy = copies[index]
+      if (copy[edge] > start) {
+        copy[edge] = edge === 'start' ? replacementEnd : start
+        if ('convert' in copy) copy.convert = true
+      }
+      copy[edge] -= removed
+      if (edge === 'end') index++
+      edge = edge === 'start' ? 'end' : 'start'
+    }
+  }
+  decodeEntities(html, (start, end, value) => {
+    moveBefore(end, start, attribute ? start + value.length : end)
+    if (attribute) removed += end - start - value.length
+  })
+  moveBefore(Infinity)
+}
+
+function finishPost(post: PostBody, ranges: PostRanges, html: string) {
+  ranges.lines(html, false)
+  post.html = dropLines(html)
+  post.copies = []
+  ranges.points.sort((a, b) => a.at - b.at)
+  for (const copy of ranges.renderedCopies()) {
+    const omissions: number[] = []
+    const originals = new Map<number, PostBlock>()
+    let convert = copy.plain
+    let index = 0
+    for (const { at, kind, block, owner } of ranges.points) {
+      if (at < copy.start || at > copy.end) continue
+      if (block) {
+        if (at < copy.end && block === post.blocks[index++] && post.html.startsWith(block.html, at))
+          originals.set(at, block)
+      } else {
+        if (owner !== copy) continue
+        omissions.push(at)
+        if (kind === 'discarded') convert = true
+      }
+    }
+    post.copies.push({ ...copy, convert, omissions, originals: index === post.blocks.length ? originals : undefined })
+  }
+  references(post.html, post.copies, false)
+  post.copies = post.copies.filter((copy) => copy.start < copy.end)
+}
+
+/** A filtered slot or an escaped attribute prints plain text. Measure each
+ * piece after escaping and casing, keeping the renderer's whole-string result. */
+function printedRanges(
+  value: string,
+  input: PostRanges,
+  text: string,
+  print: (part: string) => string,
+  filter?: string,
+) {
+  const output = new PostRanges()
+  if (!input.copies.length) return output
+  if (input.copies.length === 1 && input.copies[0].start === 0 && input.copies[0].end === value.length) {
+    if (text) output.copies.push({ start: 0, end: text.length, plain: true })
+    return output
+  }
+  let cursor = 0
+  let from = 0
+  const measure = (end: number) => {
+    const width = print(value.slice(cursor, end)).length
+    if (filter === 'slug' && width && text[from] === '-') from++
+    cursor = end
+    return width
+  }
+  for (const copy of input.renderedCopies()) {
+    const prefix = measure(copy.start)
+    from += prefix
+    const width = measure(copy.end)
+    if (width) output.copies.push({ start: from, end: from + width, plain: true })
+    from += width
+  }
+  const tail = measure(value.length)
+  return from + tail === text.length ? output : new PostRanges()
+}
+
+/** Observe the content template's actual interpolations. The same template can
+ * run again after unlisted tag pages are removed, replacing the first offsets. */
+export function renderPostTemplate(
+  template: string,
+  context: TemplateContext,
+  options: Parameters<typeof renderTemplate>[2],
+  post: PostBody | undefined,
+) {
+  if (!post) return renderTemplate(template, context, options)
+  const input = new PostRanges()
+  post.input = input
+  const body: TemplateBinding = {
+    observe(at, text, _print, filter) {
+      const end = at + (filter ? text : text.trimEnd()).length
+      if (end > at) input.copies.push({ start: at, end, plain: !!filter })
+      if (!filter) {
+        for (const block of post.blocks) input.points.push({ at: at + block.offset, kind: 'block', block })
+      }
+    },
+  }
+  return renderTemplate(template, context, { ...options, bindings: new Map([['body', body]]) })
 }
 
 /** Where a component tag was written. */
@@ -264,7 +498,7 @@ export function createComposer(
 ) {
   let siteConfig: BuildSiteConfig | null = null
   // Routes compose at the same time, so each one carries its own slug.
-  const currentRoute = new AsyncLocalStorage<string>()
+  const currentRoute = new AsyncLocalStorage<RouteComposeInput>()
   const sources: Omit<Origin, 'line'>[] = []
 
   async function loadSiteConfig() {
@@ -283,94 +517,145 @@ export function createComposer(
 
   const UNRESOLVED_PLACEHOLDER_RE = /\{\{[\w.-]+(?::[\w.-]+)?\}\}/
 
-  function cleanClassAttr(value: string) {
-    return (value.match(CLASS_TOKEN_RE) ?? []).filter((token) => !UNSET_RE.test(token)).join(' ')
+  type Kept = { start: number; end: number; at: number }
+
+  /** Cleanup only reads ordinary attributes. Record the retained slices so that
+   * dropping half a post never transfers its ownership to a template separator. */
+  function attributeParts(value: string, kept?: Kept[]) {
+    let out = ''
+    let separator = ''
+    return {
+      add(start: number, end: number, next: string) {
+        const part = value.slice(start, end).trim()
+        if (!part || UNSET_RE.test(part)) return
+        out += separator
+        if (kept) {
+          const from = value.indexOf(part, start)
+          kept.push({ start: from, end: from + part.length, at: out.length })
+        }
+        out += part
+        separator = next
+      },
+      result: () => out,
+    }
+  }
+
+  function cleanClassAttr(value: string, kept?: Kept[]) {
+    if (!kept) return (value.match(CLASS_TOKEN_RE) ?? []).filter((token) => !UNSET_RE.test(token)).join(' ')
+    const parts = attributeParts(value, kept)
+    for (const token of value.matchAll(CLASS_TOKEN_RE)) parts.add(token.index, token.index + token[0].length, ' ')
+    return parts.result()
   }
 
   /** Drops declarations with an unresolved placeholder. A `;` in a string, brackets, or an entity does not end one. */
-  function cleanStyleAttr(value: string) {
+  function cleanStyleAttr(value: string, kept?: Kept[]) {
+    const parts = attributeParts(value, kept)
     // Decoded at the same length, so a position in `css` is a position in `value`.
     const css = value.replace(/&#?\w+;/g, (entity) => {
       const text = decodeEntities(entity)
       // `&bogus;` and `&ampx;` keep a `;` of their own.
       return text.length > 2 ? entity : text.padEnd(entity.length, '\0')
     })
-    let out = ''
-    let separator = ''
     let start = 0
     let depth = 0
-    const add = (end: number, next: string) => {
-      const decl = value.slice(start, end).trim()
-      if (!decl || UNSET_RE.test(decl)) return
-      out += out ? `${separator} ${decl}` : decl
-      separator = next
-    }
     for (const { 0: token, index } of css.matchAll(STYLE_TOKEN_RE)) {
       if (/^[([{]$/.test(token)) depth++
       else if (/^[)\]}]$/.test(token)) depth = Math.max(0, depth - 1)
       else if (token.startsWith(';') && depth === 0) {
         const end = index + token.length
-        add(index, value.slice(index, end))
+        parts.add(start, index, value.slice(index, end) + ' ')
         start = end
       }
     }
-    add(value.length, '')
-    return out
+    parts.add(start, value.length, '')
+    return parts.result()
   }
 
-  /**
-   * Cleans one tag of a rendered template: attributes, classes, and styles with no value go. The plain spelling is
-   * found anywhere in a comment and in a tag with a component in an attribute, whose quotes do not pair up. In any
-   * other tag that would take text inside a value for an attribute.
-   */
-  function pruneOptionalPlaceholders(tag: string, nested: boolean) {
-    // The text of a data script is not markup of this template.
-    if (!nested && /^<script[\s/>]/i.test(tag)) {
-      return tag.replace(TAG_START_RE, (attrs) => attrs.replace(TAG_ATTR_RE, pruneAttr))
+  /** Project a changed class or style onto its surviving tokens or declarations.
+   * Do not give template separators to copies that were removed entirely. */
+  function retainedRanges(input: PostRanges, kept: Kept[], start: number) {
+    const projected = new PostRanges()
+    for (const copy of input.copies) {
+      let from
+      let to = 0
+      for (const part of kept) {
+        if (part.end <= copy.start || part.start >= copy.end) continue
+        from ??= part.at + Math.max(0, copy.start - part.start)
+        to = part.at + Math.min(copy.end, part.end) - part.start
+      }
+      if (from !== undefined) projected.copies.push({ start: start + from, end: start + to, plain: copy.plain })
     }
-    const start = nested ? '' : (tag.match(TAG_START_RE)?.[0] ?? '')
-    const rest = tag
-      .slice(start.length)
-      .replace(/\sclass="([^"]*)"/g, (_, value: string) => {
-        const cleaned = cleanClassAttr(value)
-        return cleaned ? ` class="${cleaned}"` : ''
-      })
-      .replace(/\sstyle="([^"]*)"/g, (_, value: string) => {
-        const cleaned = cleanStyleAttr(value)
-        return cleaned ? ` style="${cleaned}"` : ''
-      })
-      .replace(UNSET_ATTR_RE, '')
-    return (start + rest).replace(TAG_START_RE, (attrs) => attrs.replace(TAG_ATTR_RE, pruneAttr))
+    if (input.points.length) projected.points.push({ at: start, kind: 'gap' })
+    return projected
   }
 
-  /** The same for one attribute in any spelling, such as `style = '...'`. */
-  function pruneAttr(attr: string, lead: string, name: string, equals: string, value = '') {
-    // The plain spelling keeps the space before it, and its class or style is always tidied.
-    const plain = equals === '=' && value.startsWith('"') && /\s$/.test(lead)
-    const space = plain ? lead.slice(0, -1) : ''
-    if (!UNSET_RE.test(value) && !(plain && /^(?:class|style)$/.test(name))) return attr
-    if (UNSET_VALUE_RE.test(value)) return space
-    const clean = { class: cleanClassAttr, style: cleanStyleAttr }[name.toLowerCase()]
-    if (!clean) return attr
-    const quote = value.match(/^["']/)?.[0]
-    const cleaned = clean(quote ? value.slice(1, -1) : value)
-    // Cleaning can put a space between declarations, which would end an unquoted value.
-    const mark = quote ?? '"'
-    return cleaned ? `${space} ${name}${equals}${mark}${cleaned}${mark}` : space
+  /** Apply each cleanup at its actual position. A raw slot can contain a
+   * component with its own quotes, so its enclosing value cannot be reparsed. */
+  function pruneAttrs(text: string, pattern: RegExp, ranges: PostRanges | undefined, offset: number) {
+    return text.replace(pattern, (attr, lead: string, name: string, equals: string, value = '', index: number) => {
+      const plain = equals === '=' && value.startsWith('"') && /\s$/.test(lead)
+      if (!UNSET_RE.test(value) && !(plain && /^(?:class|style)$/.test(name))) return attr
+      const space = plain ? lead.slice(0, -1) : ''
+      const change = (replacement: string, projected?: PostRanges) => {
+        if (ranges && replacement !== attr) {
+          ranges.replace(offset + index, offset + index + attr.length, replacement.length, projected)
+          offset += replacement.length - attr.length
+        }
+        return replacement
+      }
+      if (UNSET_VALUE_RE.test(value)) return change(space)
+      const clean = { class: cleanClassAttr, style: cleanStyleAttr }[name.toLowerCase()]
+      if (!clean) return attr
+      const quote = value.match(/^["']/)?.[0]
+      const raw = quote ? value.slice(1, -1) : value
+      const kept: Kept[] | undefined = ranges ? [] : undefined
+      const cleaned = clean(raw, kept)
+      if (!cleaned) return change(space)
+      // A space between declarations would end an unquoted value.
+      const mark = quote ?? '"'
+      const prefix = `${space} ${name}${equals}${mark}`
+      const replacement = prefix + cleaned + mark
+      if (!ranges || !kept || replacement === attr) return replacement
+      const start = offset + index + attr.length - value.length + (quote ? 1 : 0)
+      const input = ranges.slice(start, start + raw.length)
+      return change(replacement, retainedRanges(input, kept, prefix.length))
+    })
+  }
+
+  /** The plain spelling is found anywhere in comments and tags containing
+   * nested components. Elsewhere only clean attributes, never text inside a value. */
+  function pruneOptionalPlaceholders(tag: string, nested: boolean, ranges?: PostRanges, offset = 0) {
+    // The text of a data script is not markup of this template.
+    if (nested || !/^<script[\s/>]/i.test(tag)) {
+      const start = nested ? '' : (tag.match(TAG_START_RE)?.[0] ?? '')
+      const at = offset + start.length
+      let rest = pruneAttrs(tag.slice(start.length), /(\s)(class)(=)("[^"]*")/g, ranges, at)
+      rest = pruneAttrs(rest, /(\s)(style)(=)("[^"]*")/g, ranges, at)
+      tag = start + pruneAttrs(rest, UNSET_ATTR_RE, ranges, at)
+    }
+    return tag.replace(TAG_START_RE, (attrs) => pruneAttrs(attrs, TAG_ATTR_RE, ranges, offset))
   }
 
   /**
    * A content template may leave an optional field unset. Inside a component's children that drops the
    * attribute, as it does in a component template.
    */
-  function pruneUnsetFields(html: string, file: string) {
+  function pruneUnsetFields(html: string, file: string, ranges?: PostRanges) {
     if (!UNRESOLVED_PLACEHOLDER_RE.test(html)) return html
     let out = ''
     let cursor = 0
     for (const m of components(html, file, (index) => originAt(html, index, file))) {
       out += html.slice(cursor, m.childrenIndex)
-      out += mapTokens(m.children, (tag, nested) =>
-        UNRESOLVED_PLACEHOLDER_RE.test(tag) ? pruneOptionalPlaceholders(tag, nested) : tag,
+      let offset = out.length
+      const advance = (text: string) => {
+        offset += text.length
+        return text
+      }
+      out += mapTokens(
+        m.children,
+        (tag, nested) =>
+          advance(UNRESOLVED_PLACEHOLDER_RE.test(tag) ? pruneOptionalPlaceholders(tag, nested, ranges, offset) : tag),
+        advance,
       )
       cursor = m.childrenIndex + m.children.length
     }
@@ -431,8 +716,8 @@ export function createComposer(
     }
   }
 
-  async function enrichComponentAttrs(name: string, attrs: Record<string, string>): Promise<TemplateContext> {
-    if (name === 'Image') {
+  async function enrichComponentAttrs(call: ComponentMatch, attrs: Record<string, string>): Promise<TemplateContext> {
+    if (call.name === 'Image') {
       const resolved = resolveImageAttrs(getImageMeta(), attrs)
       return { ...resolved, imgMain: safeHtml(resolved.imgMain) }
     }
@@ -486,72 +771,194 @@ export function createComposer(
     return new Set([...template.matchAll(SLOT_NAMED_RE)].map((m) => m[1]))
   }
 
-  /**
-   * Splits children into the template's own named slots and the rest. A nested component keeps the
-   * slots written inside it.
-   */
-  function readSlots(children: string, template: string) {
+  /** Split only the template's own named slots. A nested component keeps its children. */
+  function readSlots(children: string, template: string, input?: PostRanges) {
     const ownSlots = templateSlotNames(template)
     const named = new Map<string, string>()
-    if (!ownSlots.size) return { rest: children.trim(), named }
+    const ranges = new Map<string, PostRanges>()
+    let replaced = false
     let rest = ''
     let pos = 0
-    const tokens = htmlTokens(children)
-    for (let next = tokens.next(); !next.done; next = tokens.next()) {
-      const token = next.value
-      if (token.kind !== 'open' || token.selfClosing) continue
-      if (/^[A-Z]/.test(token.name)) closingToken(tokens, token.name)
-      const slot = token.name === 'slot' ? token.attrs.match(SLOT_NAME_ATTR_RE)?.[1] : undefined
-      if (slot === undefined || !ownSlots.has(slot)) continue
-      const close = closingToken(tokens, 'slot')
-      if (!close) break
-      named.set(slot, children.slice(token.end, close.index))
-      rest += children.slice(pos, token.index)
-      pos = close.end
+    if (ownSlots.size) {
+      const tokens = htmlTokens(children)
+      for (let next = tokens.next(); !next.done; next = tokens.next()) {
+        const token = next.value
+        if (token.kind !== 'open' || token.selfClosing) continue
+        if (/^[A-Z]/.test(token.name)) closingToken(tokens, token.name)
+        const slot = token.name === 'slot' ? token.attrs.match(SLOT_NAME_ATTR_RE)?.[1] : undefined
+        if (slot === undefined || !ownSlots.has(slot)) continue
+        const close = closingToken(tokens, 'slot')
+        if (!close) break
+        replaced ||= named.has(slot)
+        named.set(slot, children.slice(token.end, close.index))
+        rest += children.slice(pos, token.index)
+        if (input) {
+          const shift = token.index - rest.length
+          ranges.set('slot:' + slot, input.slice(token.end - shift, close.index - shift))
+          input.replace(rest.length, close.end - shift, 0)
+        }
+        pos = close.end
+      }
     }
-    return { rest: (rest + children.slice(pos)).trim(), named }
+    rest += children.slice(pos)
+    if (input) {
+      const start = rest.length - rest.trimStart().length
+      const end = start + rest.trim().length
+      input.trim(start, end)
+      ranges.set('slot', input)
+    }
+    return { rest: rest.trim(), named, replaced, ranges }
   }
 
-  /**
-   * One pass: blocks and attrs render together, and interpolated values are never rescanned. A slot
-   * stays a mark until the template's own tags are cleaned, so its text stays as written.
-   */
+  function attributeRanges(
+    call: ComponentMatch,
+    input: PostRanges,
+    values: Map<string, PostRanges>,
+    context: TemplateContext,
+  ) {
+    const opening = call.full.slice(0, call.childrenIndex - call.index)
+    for (const match of opening.matchAll(COMPONENT_VALUE_RE)) {
+      const [, name, raw] = match
+      if (name === 'slot' || (call.name === 'Image' && name === 'imgMain')) continue
+      const end = match.index + match[0].length - 1
+      const value = input.slice(end - raw.length, end)
+      value.lines(raw, false)
+      references(dropLines(raw), value.renderedCopies(), true)
+      value.copies = value.copies.filter((copy) => copy.start < copy.end)
+      values.set(name, value)
+    }
+    const alt = values.get('alt')
+    if (call.name === 'Image' && alt && context.imgMain instanceof SafeHtml && typeof context.alt === 'string') {
+      const image = new PostRanges()
+      const printed = printedRanges(context.alt, alt, escapeHtml(context.alt), escapeHtml)
+      image.append(printed, context.imgMain.value.indexOf(' alt="') + 6)
+      if (alt.points.length) image.points.push({ at: 0, kind: 'gap' })
+      values.set('imgMain', image)
+    }
+  }
+
+  function componentBindings(
+    template: string,
+    context: TemplateContext,
+    values: Map<string, PostRanges>,
+    output: PostRanges,
+    rest: string,
+    named: Map<string, string>,
+  ) {
+    const bindings = new Map<string, TemplateBinding>()
+    const conditional = template.includes('{#if') || template.includes('{#each')
+    for (const [key, input] of values) {
+      const value = context[key]
+      const raw = value instanceof SafeHtml
+      const text = raw ? value.value : String(value ?? '')
+      const omitted = input.points.some((point) => point.kind !== 'block')
+      if (!input.copies.length && !omitted && !(conditional && text.trim())) continue
+      bindings.set(key, {
+        omitted,
+        observe(at, printed, print, filter) {
+          // Unfiltered slots are filled later, after tokenizing the template.
+          if (raw && !filter) {
+            if (key === 'imgMain') output.append(input, at)
+          } else if (input.copies.length) {
+            const plain = input.slice(0, Infinity)
+            if (raw && key !== 'imgMain') plain.lines(key === 'slot' ? rest : (named.get(key.slice(5)) ?? ''), false)
+            output.append(printedRanges(text, plain, printed, print, filter), at)
+          }
+        },
+      })
+    }
+    return bindings
+  }
+
+  /** One pass. Slot tokens belong to the existing renderer. Feed ownership is
+   * copied alongside the slot only when the renderer actually inserts it. */
   function renderTemplateOnce(
-    name: string,
+    call: ComponentMatch,
     template: string,
     attrs: TemplateContext,
-    children: string,
     chain: string[],
+    input?: PostRanges,
   ) {
+    const { name, children } = call
     const file = componentFileHint(name)
-    const { rest, named } = readSlots(children, template)
-    const slots: string[] = []
-    const slotValue = (text: string) => safeHtml(dropLines(text), slotMark(slots.push(text) - 1))
+    const start = call.childrenIndex - call.index
+    const { rest, named, replaced, ranges } = readSlots(
+      children,
+      template,
+      input?.slice(start, start + children.length),
+    )
+    const slots: { text: string; input?: PostRanges }[] = []
+    const slotValue = (key: string, text: string) => {
+      return safeHtml(dropLines(text), slotMark(slots.push({ text, input: ranges.get(key) }) - 1))
+    }
     const componentData = dataByComponent.get(name)
-    const context: TemplateContext = { ...componentData, ...attrs, slot: slotValue(rest) }
-    for (const slot of templateSlotNames(template)) context[`slot:${slot}`] = slotValue(named.get(slot) ?? '')
+    const context: TemplateContext = { ...componentData, ...attrs, slot: slotValue('slot', rest) }
+    for (const slot of templateSlotNames(template))
+      context['slot:' + slot] = slotValue('slot:' + slot, named.get(slot) ?? '')
+    if (input) attributeRanges(call, input, ranges, context)
+    const output = input && new PostRanges()
+    const bindings = output && componentBindings(template, context, ranges, output, rest, named)
     const rendered = renderTemplate(signLines(template, sources.push({ file, chain }) - 1), context, {
       site: schemas.get(name)?.attrs?.site ? undefined : siteConfig,
       allowEach: !!componentData,
       placeholders: true,
       preserveUnknownPlaceholders: true,
       file,
+      bindings,
     })
-    const fill = (text: string) => text.replace(SLOT_MARK_RE, (_, index) => slots[Number(index)] ?? '')
+    if (bindings && output) {
+      // Image's generated tag and its alt print the same input.
+      const alt = bindings.get('alt')
+      const image = bindings.get('imgMain')
+      if (name === 'Image' && alt && image && (alt.printed || image.printed)) alt.printed = image.printed = true
+      for (const binding of bindings.values()) {
+        if (!binding.skipped) continue
+        for (const at of binding.skipped) output.points.push({ at, kind: 'gap' })
+        if (!binding.printed) output.points.push({ at: rendered.length, kind: 'discarded' })
+      }
+      if (children) {
+        const text = mapTokens(rendered, () => '')
+        if (replaced || slots.some(({ text: slot }, index) => slot.trim() && !text.includes(slotMark(index))))
+          output.points.push({ at: rendered.length, kind: 'discarded' })
+      }
+    }
+    let position = 0
+    const fill = (text: string) => {
+      let shift = 0
+      const filled = text.replace(SLOT_MARK_RE, (token, index, at: number) => {
+        const entry = slots[Number(index)]
+        const slot = entry?.text ?? ''
+        if (output) {
+          const offset = position + at + shift
+          output.replace(offset, offset + token.length, slot.length, entry?.input)
+          shift += slot.length - token.length
+        }
+        return slot
+      })
+      position += filled.length
+      return filled
+    }
     // A broken component name can split a slot mark during tokenization. Keep its original diagnostic.
     if (!CLEANUP_RE.test(rendered) && !/<[A-Z]/.test(rendered)) {
-      // A slot can complete an attribute name or an unset placeholder.
-      const filled = fill(rendered)
-      if (!CLEANUP_RE.test(filled)) return filled
+      const filled = rendered.replace(SLOT_MARK_RE, (_, index) => slots[Number(index)]?.text ?? '')
+      if (!CLEANUP_RE.test(filled)) return { html: output ? fill(rendered) : filled, ranges: output }
     }
-    return mapTokens(rendered, (tag, nested) => pruneOptionalPlaceholders(fill(tag), nested), fill)
+    const fillTag = (tag: string, nested: boolean) => {
+      const at = position
+      const filled = fill(tag)
+      const clean = pruneOptionalPlaceholders(filled, nested, output, at)
+      position = at + clean.length
+      return clean
+    }
+    const html = mapTokens(rendered, fillTag, fill)
+    return { html, ranges: output }
   }
 
   function componentFileHint(name: string) {
     return `src/components/${name}.html`
   }
 
-  async function expandOne(m: ComponentMatch, { chain: origin, ...at }: Origin): Promise<string> {
+  async function expandOne(m: ComponentMatch, { chain: origin, ...at }: Origin, input?: PostRanges) {
     const chain = [...origin, m.name]
     // A cycle can pass through components that are not in it, so wait for a name that comes back.
     if ((chain.length > MAX_DEPTH || m.full.length > MAX_CALL_LENGTH) && origin.includes(m.name)) {
@@ -566,7 +973,7 @@ export function createComposer(
     let attrs: TemplateContext
     try {
       validateAttrs(m.name, rawAttrs, at)
-      attrs = await enrichComponentAttrs(m.name, rawAttrs)
+      attrs = await enrichComponentAttrs(m, rawAttrs)
     } catch (err) {
       if (err instanceof BuildError && err.line) throw err
       throw new BuildError(err instanceof Error ? err.message : String(err), {
@@ -575,12 +982,13 @@ export function createComposer(
         hint: err instanceof BuildError ? err.hint : 'Check the component attributes and referenced source files.',
       })
     }
-    if (onInstance) onInstance({ name: m.name, attrs: rawAttrs, route: currentRoute.getStore() })
+    if (onInstance) onInstance({ name: m.name, attrs: rawAttrs, route: currentRoute.getStore()?.slug })
 
     const template = loadComponent(m.name, at)
     try {
-      const fragment = renderTemplateOnce(m.name, template, attrs, m.children, chain)
-      return augmentRoot(m.name, await compose(fragment, componentFileHint(m.name), chain), rawAttrs, at)
+      const { html, ranges } = renderTemplateOnce(m, template, attrs, chain, input)
+      const composed = await compose(html, componentFileHint(m.name), chain, ranges)
+      return { html: augmentRoot(m.name, composed, rawAttrs, at, ranges), ranges }
     } catch (err) {
       if (!(err instanceof BuildError)) throw err
       err.file ??= componentFileHint(m.name)
@@ -592,7 +1000,13 @@ export function createComposer(
   }
 
   /** Puts class-backed attrs, the lifecycle marker, and `track` on the first element of the composed output. */
-  function augmentRoot(name: string, html: string, rawAttrs: Record<string, string>, at: BuildErrorFrame) {
+  function augmentRoot(
+    name: string,
+    html: string,
+    rawAttrs: Record<string, string>,
+    at: BuildErrorFrame,
+    ranges?: PostRanges,
+  ) {
     const schema = schemas.get(name)
     const asClassAttrs = schema?.attrs
       ? Object.entries(schema.attrs)
@@ -621,27 +1035,35 @@ export function createComposer(
       if (token.kind === 'comment') continue
       if (token.kind !== 'open' && token.kind !== 'raw') return html
 
+      const start = token.index + 1 + token.name.length
+      const edit =
+        ranges && ((from: number, to: number, size: number) => ranges.replace(start + from, start + to, size))
       let { attrs } = token
       if (extraClasses.length) {
-        attrs = setAttr(attrs, 'class', [readAttr(attrs, 'class'), ...extraClasses].filter(Boolean).join(' '))
+        attrs = setAttr(attrs, 'class', [readAttr(attrs, 'class'), ...extraClasses].filter(Boolean).join(' '), edit)
       }
       // A root that is another component keeps that component's name first.
       const mounted = (readAttr(attrs, 'data-snz-component') ?? '').split(/\s+/).filter(Boolean)
       if (hasComponentScript && !mounted.includes(name)) {
-        attrs = setAttr(attrs, 'data-snz-component', [...mounted, name].join(' '))
+        attrs = setAttr(attrs, 'data-snz-component', [...mounted, name].join(' '), edit)
       }
       if (track && readAttr(attrs, 'data-snz-track') === undefined) {
-        attrs = setAttr(attrs, 'data-snz-track', escapeAttr(track))
+        attrs = setAttr(attrs, 'data-snz-track', escapeAttr(track), edit)
       }
-      const start = token.index + 1 + token.name.length
       return html.slice(0, start) + attrs + html.slice(start + token.attrs.length)
     }
     return html
   }
 
-  async function composeAuthored(html: string, file: string) {
-    const signed = signLines(markLines(html), sources.push({ file, chain: [] }) - 1)
-    const composed = await compose(pruneUnsetFields(signed, file), file, [])
+  async function composeAuthored(html: string, file: string, ranges?: PostRanges) {
+    const source = sources.push({ file, chain: [] }) - 1
+    const route = currentRoute.getStore()
+    const post = route?.post
+    const signed = signLines(markLines(html), source)
+    ranges?.lines(html, false)
+    ranges?.lines(signed, true)
+    const composed = await compose(pruneUnsetFields(signed, file, ranges), file, [], ranges)
+    if (post && ranges) finishPost(post, ranges, composed)
     // A slot can move a link into a comment or text. Match only tags the checker sees after expansion.
     const links = options.linkSources
     if (
@@ -650,7 +1072,7 @@ export function createComposer(
         (composed.includes('assets/images/') || composed.includes('&') || /<(?:img|script)\s/i.test(composed)))
     ) {
       for (const token of htmlTokens(composed)) {
-        options.onImage?.(currentRoute.getStore(), token)
+        options.onImage?.(route?.slug, token)
         if (token.kind !== 'open' || !links || !/^(?:a|area)$/i.test(token.name)) continue
         const mark = readLine(composed, token.index)
         if (!mark) continue
@@ -659,7 +1081,7 @@ export function createComposer(
         }
       }
     }
-    return dropLines(composed)
+    return post && ranges ? post.html : dropLines(composed)
   }
 
   /** Where the component at `index` was written: its mark says, or else it was made by this fragment. */
@@ -669,14 +1091,21 @@ export function createComposer(
     return source ? { ...source, line: mark.line } : { file, chain, line: lineOf(html, index) }
   }
 
-  async function compose(html: string, file: string, chain: string[]): Promise<string> {
+  async function compose(html: string, file: string, chain: string[], ranges?: PostRanges): Promise<string> {
     const at = (index: number) => originAt(html, index, file, chain)
     let out = ''
     let cursor = 0
     // expandOne resolves the components inside each fragment, so only the source is scanned here.
     for (const m of components(html, file, at)) {
       // Strip the call's mark so an expanded root link cannot inherit the call's line.
-      out += html.slice(cursor, m.index).replace(LINE_MARK_END_RE, '') + (await expandOne(m, at(m.index)))
+      const before = html.slice(cursor, m.index)
+      const prefix = before.replace(LINE_MARK_END_RE, '')
+      ranges?.replace(out.length + prefix.length, out.length + before.length, 0)
+      out += prefix
+      const end = out.length + m.full.length
+      const expanded = await expandOne(m, at(m.index), ranges?.slice(out.length, end))
+      if (ranges && expanded.ranges) ranges.expand(out.length, end, expanded.html.length, expanded.ranges)
+      out += expanded.html
       cursor = m.index + m.full.length
     }
     return out + html.slice(cursor)
@@ -686,19 +1115,25 @@ export function createComposer(
    * Strips the leading head wrapper. The body keeps one newline per stripped line, so error lines in
    * the body still match the route source.
    */
-  function stripHeadWrapper(raw: string, fileHint: string) {
+  function stripHeadWrapper(raw: string, fileHint: string, post?: PostBody) {
     const html = raw.trimStart()
     const newlines = (text: string) => '\n'.repeat(text.split('\n').length - 1)
     const lead = raw.slice(0, raw.length - html.length)
     const match = html.match(HEAD_WRAPPER_RE)
-    if (!match) return { seoAttrs: {} as Record<string, string>, extraHead: '', body: newlines(lead) + html.trimEnd() }
-    const live = blankComments(match[1])
+    const removed = lead + (match?.[0] ?? '')
+    const padding = newlines(removed)
+    const body = padding + raw.slice(removed.length).trimEnd()
+    const ranges = post?.input?.slice(removed.length, Infinity, padding.length)
+    ranges?.trim(0, body.length)
+    if (!match) return { seoAttrs: {}, extraHead: '', body, ranges }
+    const head = dropLines(match[1])
+    const live = blankComments(head)
     const seoMatch = live.match(SEO_RE)
     if (!seoMatch && /<SEO\b/i.test(live)) {
       throw new BuildError('<SEO> must be self-closing', { file: fileHint, hint: 'Use <SEO ... /> inside <head>.' })
     }
     let end = 0
-    for (const token of htmlTokens(match[1])) {
+    for (const token of htmlTokens(head)) {
       // A component name inside an attribute is text here.
       if (token.index < end) continue
       end = token.end
@@ -713,9 +1148,8 @@ export function createComposer(
     }
     const seoAttrs = seoMatch ? decodeAttrs(parseAttrs(seoMatch[1] ?? '')) : {}
     const seoAt = seoMatch?.index ?? 0
-    const extraHead = (match[1].slice(0, seoAt) + match[1].slice(seoAt + (seoMatch?.[0].length ?? 0))).trim()
-    const body = newlines(lead + match[0]) + html.slice(match[0].length).trimEnd()
-    return { seoAttrs, extraHead: withoutGenerator(dropLines(extraHead)), body }
+    const extraHead = (head.slice(0, seoAt) + head.slice(seoAt + (seoMatch?.[0].length ?? 0))).trim()
+    return { seoAttrs, extraHead: withoutGenerator(extraHead), body, ranges }
   }
 
   function validateSeoAttrs(attrs: Record<string, string>, fileHint: string) {
@@ -786,7 +1220,7 @@ export function createComposer(
   }
 
   function prepareRoute(raw: string, route: RouteComposeInput) {
-    return currentRoute.run(route.slug, () => composeRoute(raw, route))
+    return currentRoute.run(route, () => composeRoute(raw, route))
   }
 
   async function composeRoute(
@@ -804,7 +1238,7 @@ export function createComposer(
       : raw
     rejectStyleInRoute(routedRaw, fileHint)
 
-    const { seoAttrs, extraHead: seoHead, body } = stripHeadWrapper(routedRaw, fileHint)
+    const { seoAttrs, extraHead: seoHead, body, ranges } = stripHeadWrapper(routedRaw, fileHint, route.post)
     const inlineSeo = blankComments(body).search(/<SEO\b/i)
     if (inlineSeo !== -1) {
       throw buildErrorAt('<SEO /> is only accepted inside the route <head>', body, inlineSeo, {
@@ -821,7 +1255,7 @@ export function createComposer(
       await mergeSeoAttrs(slug, seoOverrides, fileHint),
       unlisted || slug === '404',
     )
-    const composedBody = ensureHeadingIds(await composeAuthored(body, fileHint), fileHint).trimStart()
+    const composedBody = ensureHeadingIds(await composeAuthored(body, fileHint, ranges), fileHint).trimStart()
     const headExtras = [seoHead, ...headLinks].filter(Boolean)
     const extraHead = headExtras.length ? `\n${headExtras.join('\n')}` : ''
     return {

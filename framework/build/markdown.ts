@@ -25,6 +25,8 @@ export type MarkdownOptions = {
   /** Gets the source of each code span and fence, and returns what to print. */
   code?: (text: string) => string
   markLinks?: boolean
+  /** Source lines [start, end) and whether the whole block is ordinary Markdown. */
+  onBlock?: (html: string, lines: { start: number; end: number }, ordinary: boolean) => void
 }
 
 /** One newline style and no byte order mark, so every later pattern can expect `\n`. */
@@ -112,10 +114,20 @@ function assertSafeTags(src: string, opts: MarkdownOptions, line: (index: number
 }
 
 /** Component names such as `Button` are fine. */
+function unsafeTag(name: string) {
+  return UNSAFE_TAGS.has(name.toLowerCase()) && (!COMPONENT_NAME_RE.test(name) || name === name.toUpperCase())
+}
+
+/** Generated prose must stay text when the reader would accept or reject a native tag. */
+export function escapeNativeExamples(text: string) {
+  return text.replace(/<\/?([a-z][a-z0-9]*)(?=[\s/>])(?:\s*\/?>)?/gi, (tag, name: string) =>
+    unsafeTag(name) || SAFE_HTML_RE.test(tag) ? '\\' + tag : tag,
+  )
+}
+
 function assertSafeTag(token: HtmlToken, opts: MarkdownOptions, line: (index: number) => number | undefined) {
+  if (token.kind === 'broken' || !unsafeTag(token.name)) return
   const lower = token.name.toLowerCase()
-  if (token.kind === 'broken' || !UNSAFE_TAGS.has(lower)) return
-  if (COMPONENT_NAME_RE.test(token.name) && token.name !== token.name.toUpperCase()) return
   const code = lower === 'script' || lower === 'style'
   throw new BuildError(`Unsafe <${lower}> tag in ${code ? 'CMS markdown' : 'markdown'}`, {
     file: opts.file,
@@ -415,6 +427,7 @@ const CODE_RE =
 const COMPONENT_TAG_RE = /<(\/?)([A-Z][A-Za-z0-9]*)(?=[\s/>])(?:"[^"]*"|'[^']*'|[^"'>])*>/g
 const CLOSING_END_RE = /<\/[A-Z][A-Za-z0-9]*\s*>\s*$/
 const LIST_ITEM_RE = /^( {0,3})([-*+]|\d{1,9}\.)(\s+)(.*)$/
+const QUOTE_PREFIX_RE = /^ {0,3}>\s?/
 
 function isTableStart(lines: string[], i: number) {
   return !!lines[i]?.includes('|') && /^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)+\|?\s*$/.test(lines[i + 1] ?? '')
@@ -435,7 +448,8 @@ function renderTable(lines: string[], opts: MarkdownOptions, line: number) {
   const body = rows.length
     ? `<tbody>${rows.map((row, r) => `<tr>${headers.map((_, i) => `<td>${inline(row[i] ?? '', { ...opts, line: line + 2 + r })}</td>`).join('')}</tr>`).join('')}</tbody>`
     : ''
-  return `<table>${head}${body}</table>`
+  // Extra cells are not rendered. Their source cannot be included in a visible block.
+  return { html: `<table>${head}${body}</table>`, complete: rows.every((row) => row.length <= headers.length) }
 }
 
 /**
@@ -531,8 +545,18 @@ function interruptsParagraph(lines: string[], i: number, open: string[]) {
   return componentLength(line, [], (token) => token.kind !== 'open') >= line.trimEnd().length
 }
 
+type BlockOptions = MarkdownOptions & { scan?: { markup: Set<number>; continued: Set<number> } }
+
+/** Inspect block boundaries without rendering inline content or passing markup through.
+ * The line numbers include enclosing quotes and lists and start at zero. */
+export function scanBlocks(source: string) {
+  const scan = { markup: new Set<number>(), continued: new Set<number>() }
+  tokenize(normalizeSource(source).split('\n'), { line: 0, scan })
+  return scan
+}
+
 /** `interrupts` tells whether an unindented line right after an item's text ends the list. */
-function renderList(lines: string[], start: number, opts: MarkdownOptions, interrupts: (i: number) => boolean) {
+function renderList(lines: string[], start: number, opts: BlockOptions, interrupts: (i: number) => boolean) {
   // Another bullet starts another list. Numbers only have to be numbers.
   const kind = (marker = '') => marker.replace(/\d+/, '')
   const first = lines[start]?.match(LIST_ITEM_RE)?.[2]
@@ -586,7 +610,7 @@ function renderList(lines: string[], start: number, opts: MarkdownOptions, inter
  * In a list item, the first line is text, code, or a component, so `- 2019. A year` and `- > 90%` keep their
  * characters. `inList` also counts for quotes inside the item.
  */
-function tokenize(source: string[], opts: MarkdownOptions, inItem = false, inList = inItem): Block[] {
+function tokenize(source: string[], opts: BlockOptions, inItem = false, inList = inItem): Block[] {
   const lines = [...source]
   /** Component tags whose closing tag is in a later block. */
   const open: string[] = []
@@ -606,7 +630,19 @@ function tokenize(source: string[], opts: MarkdownOptions, inItem = false, inLis
   let spaced = false
   let i = 0
   let end = 0
-  const add = (content: string, paragraph = false) => {
+  let start = 0
+  let reusable = false
+  // A nested item or quote can disqualify its whole block, but has no independent source span.
+  const nested: BlockOptions = opts.onBlock
+    ? {
+        ...opts,
+        onBlock(_, _lines, ordinary) {
+          if (!ordinary) reusable = false
+        },
+      }
+    : opts
+  const add = (content: string, paragraph = false, ordinary = true) => {
+    opts.onBlock?.(content, { start, end: Math.max(i, start + 1) }, ordinary && reusable && !/<[A-Z]/.test(content))
     blocks.push({ content, paragraph, spaced: spaced && blocks.length > 0 })
     spaced = false
   }
@@ -619,7 +655,10 @@ function tokenize(source: string[], opts: MarkdownOptions, inItem = false, inLis
       i++
       continue
     }
-    const at = { ...opts, line: (opts.line ?? 1) + i }
+    const at = { ...nested, line: (opts.line ?? 1) + i }
+    // Components can enclose several blocks, or leave just part of a line as prose.
+    start = i
+    reusable = !open.length && lines[i] === source[i]
     const itemText = inItem && i === 0
 
     const fence = line.match(FENCE_RE)
@@ -643,6 +682,10 @@ function tokenize(source: string[], opts: MarkdownOptions, inItem = false, inLis
 
     const heading = !itemText && line.match(/^(#{1,6})\s+(.*)$/)
     if (heading) {
+      if (opts.scan) {
+        i++
+        continue
+      }
       const depth = heading[1].length
       const content = inline(heading[2].trim(), at)
       const id = slugify(stripTags(dropLines(content)))
@@ -659,8 +702,8 @@ function tokenize(source: string[], opts: MarkdownOptions, inItem = false, inLis
 
     if (!itemText && line.startsWith('>')) {
       const buf: string[] = []
-      while (i < lines.length && /^ {0,3}>/.test(lines[i])) {
-        buf.push(lines[i].replace(/^ {0,3}>\s?/, ''))
+      while (i < lines.length && QUOTE_PREFIX_RE.test(lines[i])) {
+        buf.push(lines[i].replace(QUOTE_PREFIX_RE, ''))
         i++
       }
       add(`<blockquote>${renderLines(buf, at, inList)}</blockquote>`)
@@ -674,12 +717,14 @@ function tokenize(source: string[], opts: MarkdownOptions, inItem = false, inLis
         buf.push(lines[i])
         i++
       }
-      add(renderTable(buf, at, at.line))
+      if (opts.scan) continue
+      const table = renderTable(buf, at, at.line)
+      add(table.html, false, table.complete)
       continue
     }
 
     if (!itemText && LIST_ITEM_RE.test(line)) {
-      const list = renderList(lines, i, opts, endsList)
+      const list = renderList(lines, i, nested, endsList)
       i = list.end
       add(list.content)
       continue
@@ -697,7 +742,8 @@ function tokenize(source: string[], opts: MarkdownOptions, inItem = false, inLis
       // `- <Your name>`, is text.
       const strict = inList || indent > 0
       if (!strict && SAFE_HTML_RE.test(html.trim())) {
-        add(html)
+        if (opts.scan) opts.scan.markup.add(at.line)
+        else add(html, false, false)
         i = end
         continue
       }
@@ -716,8 +762,12 @@ function tokenize(source: string[], opts: MarkdownOptions, inItem = false, inLis
       if (length) {
         const rest = html.slice(length)
         const block = rest.trim() ? html.slice(0, length) : html
-        assertSafePassthrough(block, at)
-        add(block)
+        if (opts.scan) {
+          if (!block.startsWith('</')) opts.scan.markup.add(at.line)
+        } else {
+          assertSafePassthrough(block, at)
+          add(block, false, false)
+        }
         if (!rest.trim()) i = end
         else {
           // Text after a component is ordinary markdown.
@@ -735,13 +785,17 @@ function tokenize(source: string[], opts: MarkdownOptions, inItem = false, inLis
       buf.push(lines[i])
       i++
     }
+    if (opts.scan) {
+      for (let n = 1; n < buf.length; n++) opts.scan.continued.add(at.line + n)
+      continue
+    }
     const content = inline(buf.join('\n').trim(), at)
     add(`<p>${line.startsWith('<') ? content : content.replaceAll('\n', ' ')}</p>`, true)
   }
   return blocks
 }
 
-function renderLines(lines: string[], opts: MarkdownOptions, inList = false) {
+function renderLines(lines: string[], opts: BlockOptions, inList = false) {
   return tokenize(lines, opts, false, inList)
     .map((block) => block.content)
     .join('\n')

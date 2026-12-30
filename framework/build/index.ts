@@ -72,13 +72,14 @@ import {
   type ContentRoute,
 } from './content'
 import { writeFeeds } from './feeds'
+import { feedMarkdown, shellExcludesMarkdown } from './markdown-output'
 import { diagnostic, printJsonResult, BuildError, UnsafeBuildPath, type BuildErrorFrame } from './errors'
 import { copyAssetsTo, copyTree } from './assets'
 import { autoGenerateIndexes } from './generated-routes'
 import { extractTemplateData } from './template-data'
 import { runChecks, failOnReport } from './check'
 import { routeSchemaExtras, writeDiscovery, type RouteRecord } from './discovery'
-import type { ComposeInstance } from './compose'
+import type { ComposeInstance, PostBody } from './compose'
 import { writeComponentsReadme } from './docs'
 import { identity, outputStamp, publishText, pageMarkup, stageText, type Snapshot } from './incremental'
 import { buildYear, discoverSourceRoutes } from './source-files'
@@ -873,8 +874,10 @@ async function buildInto(
   })
   scriptBlocks.push(...routeScripts.flat())
 
+  const feedBodies = new Map<string, PostBody>()
   const afterLoad = context.beforeLoad?.()
   const contentRoutes = await compileContentFrom({
+    feedBodies,
     rootDir: context.rootDir,
     srcDir: context.srcDir,
     siteUrl: site.url,
@@ -890,6 +893,7 @@ async function buildInto(
   await mapConcurrent(contentRoutes, IO_CONCURRENCY, async (route, index) => {
     const owner = { slug: route.slug, kind: 'content' as const, source: route.source }
     const composed = routeGraph.compose(owner, route.body, {
+      post: feedBodies.get(route.slug),
       // Sitemap lastmod is honest only for content: front-matter dates, never file mtimes.
       lastModified: contentDateModified(route) ?? isoDate(route.data.date),
       index: contentStart + index,
@@ -959,7 +963,13 @@ async function buildInto(
     }
   await writeSitemap(context.distDir, site.url, routeRecords.filter(isPublicRoute))
   await writeRobots(context.distDir, site.url, site.robots?.groups)
-  await writeFeeds(context.distDir, site, posts)
+  const excluded = feedBodies.size > 0 && shellExcludesMarkdown(splitShell(composedShell).before)
+  const feedPosts = posts.map((post) => {
+    const body = feedBodies.get(post.slug)
+    if (!body) return post
+    return { ...post, markdown: excluded ? '' : feedMarkdown(body, post.markdown) }
+  })
+  await writeFeeds(context.distDir, site, feedPosts)
 
   checkLock()
   await writeComponentsReadme(context.rootDir, templates, schemas)

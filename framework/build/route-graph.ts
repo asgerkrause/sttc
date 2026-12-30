@@ -1,4 +1,4 @@
-import type { Composer, ComposeInstance } from './compose'
+import type { Composer, ComposeInstance, PostBody } from './compose'
 import type { TemplateContext } from './template-directives'
 import { extractRouteMetadata, type RouteRecord } from './discovery'
 import { BuildError } from './errors'
@@ -24,6 +24,7 @@ export type RouteComposeOptions = {
   lastModified?: string
   headLinks?: string[]
   data?: TemplateContext
+  post?: PostBody
   index?: number
 }
 
@@ -112,6 +113,7 @@ export class RouteGraph {
       fileHint: route.source,
       headLinks: options.headLinks,
       data: options.data,
+      post: options.post,
     })
     if (!unlisted && route.slug !== '404') this.#claimPublic(route)
 

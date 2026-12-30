@@ -33,12 +33,21 @@ type DirectiveToken =
   | { kind: 'elseIf'; expr: string; index: number; end: number }
   | { kind: 'close'; name: 'if' | 'each'; index: number; end: number }
 
+/** Per-input observations belong to the binding, even when two inputs print the same text. */
+export type TemplateBinding = {
+  printed?: boolean
+  omitted?: boolean
+  skipped?: number[]
+  observe?: (offset: number, text: string, print: (part: string) => string, filter?: string) => void
+}
+
 type RenderOptions = {
   site?: TemplateValue
   placeholders?: boolean
   preserveUnknownPlaceholders?: boolean
   allowEach?: boolean
   file?: string
+  bindings?: ReadonlyMap<string, TemplateBinding>
 }
 
 const TOKEN_RE =
@@ -211,22 +220,73 @@ function findClose(tokens: DirectiveToken[], open: DirectiveToken, start: number
   })
 }
 
-export function renderPlaceholders(segment: string, context: TemplateContext, options: RenderOptions) {
+function placeholder(expr: string) {
+  const raw = expr.trim()
+  const match = raw.match(FILTER_RE)
+  return { path: match?.[1] ?? raw, filter: match?.[2] }
+}
+
+export function renderPlaceholders(segment: string, context: TemplateContext, options: RenderOptions, offset = 0) {
   if (!options.placeholders) return segment
-  return segment.replace(PLACEHOLDER_RE, (full, expr) => {
-    const raw = String(expr).trim()
-    const filterMatch = raw.match(FILTER_RE)
-    const path = filterMatch ? filterMatch[1]! : raw
+  return segment.replace(PLACEHOLDER_RE, (full, expr: string, index: number) => {
+    const { path, filter } = placeholder(expr)
     if (!PATH_RE.test(path)) {
-      throw new BuildError(`Invalid component placeholder "${raw}"`, {
+      throw new BuildError(`Invalid component placeholder "${expr.trim()}"`, {
         hint: 'Use {{name}}, {{item.name}}, {{name | lower}}, or {{name | slug}}. No expressions yet.',
       })
     }
     const value = getPath(context, path, options.site)
     if (value === undefined && options.preserveUnknownPlaceholders) return full
-    const rendered = filterMatch ? applyFilter(value, filterMatch[2]!) : value
-    return valueToString(rendered)
+    const print = (part: TemplateValue) => valueToString(filter ? applyFilter(part, filter) : part)
+    const text = print(value)
+    const binding = options.bindings?.get(path)
+    if (binding) {
+      binding.printed = true
+      // Raw slots keep their original gaps. Plain text needs the position of this interpolation.
+      if (binding.omitted && (filter || !isSafeHtml(value))) (binding.skipped ??= []).push(offset + index)
+    }
+    binding?.observe?.(offset + index, text, print, filter)
+    offset += text.length - full.length
+    return text
   })
+}
+
+type EachToken = Extract<DirectiveToken, { kind: 'eachOpen' }>
+
+/** An each shadows both names until its close. Other bindings still refer to the outer inputs. */
+function eachScope(options: RenderOptions, { alias, indexAlias }: EachToken) {
+  const { bindings } = options
+  if (!bindings || (!bindings.has(alias) && !bindings.has(indexAlias ?? ''))) return options
+  const local = new Map(bindings)
+  local.delete(alias)
+  if (indexAlias) local.delete(indexAlias)
+  return { ...options, bindings: local.size ? local : undefined }
+}
+
+/** Inspect only skipped placeholders, without evaluating their expressions or expanding components. */
+function skippedBindings(
+  template: string,
+  tokens: DirectiveToken[],
+  start: DirectiveToken,
+  end: DirectiveToken,
+  options: RenderOptions,
+  offset: number,
+) {
+  const scopes = [options]
+  let cursor = start.end
+  for (let i = tokens.indexOf(start) + 1; i < tokens.length; i++) {
+    const token = tokens[i]
+    if (token !== end && token.kind !== 'eachOpen' && !(token.kind === 'close' && token.name === 'each')) continue
+    const scope = scopes[scopes.length - 1]
+    for (const match of template.slice(cursor, token.index).matchAll(PLACEHOLDER_RE)) {
+      const binding = scope.bindings?.get(placeholder(match[1]).path)
+      if (binding) (binding.skipped ??= []).push(offset)
+    }
+    if (token === end) break
+    if (token.kind === 'eachOpen') scopes.push(eachScope(scope, token))
+    else scopes.pop()
+    cursor = token.end
+  }
 }
 
 function sortableValue(value: TemplateValue): string | number | undefined {
@@ -272,9 +332,14 @@ function sortedEachSource(source: TemplateValue[], sort: SortKey[] | undefined) 
     .map(({ item }) => item)
 }
 
-export function renderTemplate(template: string, context: TemplateContext, options: RenderOptions = {}): string {
+export function renderTemplate(
+  template: string,
+  context: TemplateContext,
+  options: RenderOptions = {},
+  offset = 0,
+): string {
   const tokens = tokenize(template, options.file)
-  if (!tokens.length) return renderPlaceholders(template, context, options)
+  if (!tokens.length) return renderPlaceholders(template, context, options, offset)
 
   let out = ''
   let cursor = 0
@@ -282,7 +347,7 @@ export function renderTemplate(template: string, context: TemplateContext, optio
     const token = tokens[i]!
     switch (token.kind) {
       case 'ifOpen': {
-        out += renderPlaceholders(template.slice(cursor, token.index), context, options)
+        out += renderPlaceholders(template.slice(cursor, token.index), context, options, offset + out.length)
         const close = findClose(tokens, token, i + 1, options.file)
         const elseAt = close.branches.findIndex((item) => item.kind === 'else')
         if (elseAt !== -1 && elseAt !== close.branches.length - 1) {
@@ -297,9 +362,11 @@ export function renderTemplate(template: string, context: TemplateContext, optio
         heads.forEach((head, b) => {
           const taken = head.kind === 'else' || isTruthy(getPath(context, validatePath(head.expr), options.site))
           if (taken && pickedAt === -1) pickedAt = b
+          if (options.bindings && pickedAt !== b)
+            skippedBindings(template, tokens, head, ends[b], options, offset + out.length)
         })
         const picked = pickedAt === -1 ? '' : template.slice(heads[pickedAt]!.end, ends[pickedAt]!.index)
-        out += renderTemplate(picked, context, options)
+        out += renderTemplate(picked, context, options, offset + out.length)
         cursor = close.token.end
         i = close.tokenIndex
         break
@@ -310,7 +377,7 @@ export function renderTemplate(template: string, context: TemplateContext, optio
             file: options.file,
             hint: '{#each ...} needs build-time JSON data. Declare <script type="application/json" data-snz> or load src/data/*.json in the component.',
           })
-        out += renderPlaceholders(template.slice(cursor, token.index), context, options)
+        out += renderPlaceholders(template.slice(cursor, token.index), context, options, offset + out.length)
         const close = findClose(tokens, token, i + 1, options.file)
         if (close.branches.length)
           throw new BuildError('Unsupported component each branch', {
@@ -324,13 +391,14 @@ export function renderTemplate(template: string, context: TemplateContext, optio
           })
         }
         const body = template.slice(token.end, close.token.index)
-        out += sortedEachSource(source, token.sort)
-          .map((item, index) => {
-            const itemContext = { ...context, [token.alias]: item }
-            if (token.indexAlias) itemContext[token.indexAlias] = index
-            return renderTemplate(body, itemContext, options)
-          })
-          .join('')
+        const scope = eachScope(options, token)
+        if (scope.bindings && !source.length)
+          skippedBindings(template, tokens, token, close.token, scope, offset + out.length)
+        for (const [index, item] of sortedEachSource(source, token.sort).entries()) {
+          const itemContext = { ...context, [token.alias]: item }
+          if (token.indexAlias) itemContext[token.indexAlias] = index
+          out += renderTemplate(body, itemContext, scope, offset + out.length)
+        }
         cursor = close.token.end
         i = close.tokenIndex
         break
@@ -346,6 +414,6 @@ export function renderTemplate(template: string, context: TemplateContext, optio
         assertNever(token)
     }
   }
-  out += renderPlaceholders(template.slice(cursor), context, options)
+  out += renderPlaceholders(template.slice(cursor), context, options, offset + out.length)
   return out
 }
