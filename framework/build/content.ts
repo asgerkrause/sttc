@@ -6,10 +6,10 @@ import { readFileSync } from 'fs'
 import { readdir, readFile } from 'fs/promises'
 import { join } from 'path'
 import { BuildError, lineOf } from './errors'
-import { renderPostTemplate, type PostBlock, type PostBody } from './compose'
+import { isUnlisted, renderPostTemplate, type PostBlock, type PostBody } from './compose'
 import type { DependencyCapture } from './dependencies'
 import { fmString, fmStringArray, normalizeSource, render as renderMarkdown, slugify } from './markdown'
-import { htmlTokens, isComponentOpen, readAttr } from './tags'
+import { htmlTokens, isComponentOpen } from './tags'
 import { dropLines } from './marks'
 import { exists, root } from './paths'
 import { discoverSourceRoutes } from './source-files'
@@ -485,15 +485,6 @@ function hasValue(data: Record<string, unknown>, field: string) {
   const value = data[field]
   if (typeof value !== 'object' || field === 'title' || field === 'description') return !!fmString(data, field)
   return value !== null && Object.keys(value).length > 0
-}
-
-/** Same rule as the route's own `<SEO unlisted>`, read before the route is composed. */
-function isUnlisted(body: string) {
-  for (const token of htmlTokens(body)) {
-    if (token.kind === 'close' && token.name.toLowerCase() === 'head') return false
-    if (token.name === 'SEO') return ['', '1', 'true'].includes(readAttr(token.attrs, 'unlisted') ?? 'false')
-  }
-  return false
 }
 
 export function isPublicPost(

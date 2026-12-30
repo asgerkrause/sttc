@@ -187,6 +187,58 @@ const tagged = {
 }
 const drink = '<a href="/tags/drinks/">Drinks</a>'
 
+function sharedTag(directive: string) {
+  return {
+    ...tagged,
+    'src/templates/post.html': tagged['src/templates/post.html'].replace('<SEO unlisted />', directive),
+    'content/posts/private.md': files['content/posts/private.md'].replace('unlisted:', 'tags: [Drinks]\nunlisted:'),
+  }
+}
+
+for (const directive of [
+  '<seo unlisted />',
+  '<SEO unlisted="&#116;rue" />',
+  '<SeO unlisted="false" unlisted="&#x31;" />',
+]) {
+  test('tag ownership and author warnings honor ' + directive, async () => {
+    await withSite({ ...sharedTag(directive), ...legacy }, async ({ dir, dist, write }) => {
+      await rm(join(dir, 'src/pages/404.html'))
+      const context = createBuildContext({ rootDir: dir })
+      for (const localized of [false, true]) {
+        if (localized) await write(settings())
+        await checked(dir)
+        const page = await dist('private/index.html')
+        expect(page).toContain('noindex,nofollow')
+        for (const html of [page, await dist('404.html')]) expect(html).toContain(localized ? '<p>Drinks</p>' : drink)
+        if (localized) {
+          for (const file of ['tags/drinks/index.html', 'feed.xml', 'feed.json'])
+            await expect(dist(file)).rejects.toMatchObject({ code: 'ENOENT' })
+        } else {
+          expect(await dist('tags/drinks/index.html')).toContain('/404/')
+          expect(await dist('feed.json')).not.toContain('/private/')
+        }
+        const report = await runChecks({ context, launch: true })
+        expect(report.warnings.filter((message) => message.includes('public post has no author'))).toEqual(
+          localized ? [] : [expect.stringContaining('content/posts/404.md')],
+        )
+      }
+    })
+  })
+}
+
+test('a commented directive and an overridden flag leave a decoded false post public', async () => {
+  const directive = '<!-- <SEO unlisted /> --><SEO unlisted unlisted="&#102;alse" />'
+  await withSite(sharedTag(directive), async ({ dir, dist }) => {
+    await rm(join(dir, 'src/pages/404.html'))
+    await checked(dir)
+    expect(await dist('404.html')).toContain(drink)
+    expect(await dist('tags/drinks/index.html')).toContain('/private/')
+    expect(await dist('feed.json')).toContain('/private/')
+    const report = await runChecks({ context: createBuildContext({ rootDir: dir }), launch: true })
+    expect(report.warnings.join()).toContain('content/posts/private.md: public post has no author')
+  })
+})
+
 test('a localized 404 post alone owns neither a tag page nor a feed', async () => {
   await withSite(tagged, async ({ dir, dist }) => {
     await rm(join(dir, 'src/pages/404.html'))
