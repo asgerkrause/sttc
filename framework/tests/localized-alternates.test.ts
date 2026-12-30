@@ -121,7 +121,7 @@ test('skip-build compares active HTML and sitemap links to source even when all 
     const publication = await buildForDiscovery({ rootDir: dir, logger }, (output) => output)
     const html = await dist('da/index.html')
     const xml = await dist('sitemap.xml')
-    const link = '<link rel="alternate" hreflang="en" href="https://cafe.test/" data-snz-head>'
+    const link = '<link rel="alternate" hreflang="en" href="https://cafe.test/" data-snz-hreflang data-snz-head>'
     const alternate = '<xhtml:link rel="alternate" hreflang="en" href="https://cafe.test/" />'
     const example = link.replace(url, '/missing')
     const inert = `<!--${link}--><template>${link}${example}</template><script type="application/json">${JSON.stringify(link)}</script>`
@@ -159,6 +159,7 @@ test('skip-build compares active HTML and sitemap links to source even when all 
     const copy = await dist('404.html')
     await write({ 'dist/404.html': copy.replace('</head>', equivalent + '</head>') })
     await check(dir, '/404/ hreflang')
+    expect(auditPublication(publication).map(({ file }) => file)).toContain('dist/404.html')
     await write({ 'dist/404.html': copy })
     for (const path of ['private/', '404/', 'insights/kaffe/']) {
       const file = path + 'index.html'
@@ -188,6 +189,8 @@ const english = '<xhtml:link rel="alternate" hreflang="en" href="https://cafe.te
 const alias = english.replace('xhtml:link', 'h:link xmlns:h="http://www.w3.org/1999/xhtml"')
 for (const [name, replacement] of Object.entries({
   equivalent: alias,
+  reserved: english.replace('xhtml:link', 'xml:link xmlns:xml="http://www.w3.org/1999/xhtml"'),
+  rebound: alias.replace('xmlns:h', 'xmlns:xml="http://www.w3.org/1999/xhtml" xmlns:h'),
   duplicate: english + alias,
   foreign: english + alias.replace('cafe.test', 'foreign.test'),
   uppercase: english.replace('hreflang', 'HREFLANG'),
@@ -253,6 +256,56 @@ test('published translations must resolve to their own directory index', async (
   })
 })
 
+test('skip-build rejects a second authored owner of a translation', async () => {
+  await withSite(files, async ({ dir, build, write }) => {
+    await build()
+    await write({ 'src/pages/da/index.html': '<h1>Another page</h1>' })
+    await check(dir, 'Multiple owners for /da/')
+    await expect(build()).rejects.toThrow('Duplicate route slug')
+  })
+})
+
+const foreign = '<link rel="alternate" hreflang="da-DK" href="https://foreign.test/da/">'
+const robots = '<meta name="robots" content="noindex">'
+for (const [name, markup] of Object.entries({
+  noscript: '<noscript>' + foreign + '</noscript>',
+  noindex: '<template><body></body></template><noscript>' + robots + '</noscript>',
+  div: '<div></div>',
+  image: '<img src="/tracking.gif">',
+  text: 'Not metadata',
+  template: '<template><div><noscript>' + robots + foreign + '</noscript></div></TEMPLATE>',
+})) {
+  test('translation links stay in the document head with and without scripts: ' + name, async () => {
+    await withSite(files, async ({ dir, dist, write, build }) => {
+      const publication = await buildForDiscovery({ rootDir: dir, logger }, (output) => output)
+      const inject = (html: string) => html.replace('<head>', '<head>' + markup)
+      const html = await dist('da/index.html')
+      expect(inject(html)).not.toBe(html)
+      await write({ 'dist/da/index.html': inject(html) })
+      const valid = name === 'template'
+      await check(dir, valid ? undefined : name === 'noindex' ? 'Cannot localize /da/' : '/da/ hreflang')
+      const findings = auditPublication(publication)
+      if (valid) expect(findings).toEqual([])
+      else expect(findings.map(({ route }) => route)).toContain('/da/')
+      await write({ 'src/shell.html': inject(files['src/shell.html']) })
+      if (valid) await build()
+      else await expect(build()).rejects.toThrow()
+    })
+  })
+}
+
+test('an alternate inside noscript alone is missing when scripts are enabled', async () => {
+  await withSite(files, async ({ dir, dist, write }) => {
+    const publication = await buildForDiscovery({ rootDir: dir, logger }, (output) => output)
+    const html = await dist('da/index.html')
+    await write({
+      'dist/da/index.html': html.replace(/<link rel="alternate" hreflang=[^>]+>/, '<noscript>$&</noscript>'),
+    })
+    await check(dir, '/da/ hreflang')
+    expect(auditPublication(publication).map(({ route }) => route)).toContain('/da/')
+  })
+})
+
 test('opting out rejects stale generated links and preserves legacy authored alternates', async () => {
   await withSite(files, async ({ dir, write, dist }) => {
     const publication = await buildForDiscovery({ rootDir: dir, logger }, (output) => output)
@@ -267,12 +320,24 @@ test('opting out rejects stale generated links and preserves legacy authored alt
     expect(auditPublication(disabled)).toContainEqual(
       expect.objectContaining({ file: 'dist/da/index.html', message: expect.stringContaining('hreflang') }),
     )
+    const stale = (await dist('da/index.html')).match(/<link rel="alternate" hreflang=[^>]+>/g)?.join('')
+    if (!stale) throw new Error('Missing generated links')
     const link = '<link rel="alternate" hreflang="fr" href="https://fr.cafe.test/">'
     await write({
       'src/pages/da.html': '<head>' + link + '</head><h1>Forside</h1>',
       'src/shell.html': files['src/shell.html'].replace(feed, feed + link),
     })
-    expect(await buildForDiscovery({ rootDir: dir, logger }, auditPublication)).toEqual([])
+    const legacy = await buildForDiscovery({ rootDir: dir, logger }, (output) => output)
+    expect(auditPublication(legacy)).toEqual([])
     await check(dir)
+    const clean = await dist('da/index.html')
+    await write({
+      'dist/da/index.html': clean.replace(
+        '</head>',
+        '<link rel="preconnect" href="https://cafe.test/">' + stale + '</head>',
+      ),
+    })
+    await check(dir, '/da/ hreflang')
+    expect(auditPublication(legacy).map(({ file }) => file)).toContain('dist/da/index.html')
   })
 })

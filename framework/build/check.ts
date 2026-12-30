@@ -33,7 +33,7 @@ import { createBuildContext, type BuildContext, type BuildLogger } from './build
 import { findDistFile, requestPath } from './dist-file'
 import { loadRedirects, publishedTable, readPublishedRedirects } from './redirects'
 import { loadSiteConfig, localization, type BuildSiteConfig } from './site-config'
-import { headAlternates, matchesAlternates, readSitemap } from './localization'
+import { headAlternates, matchesAlternates, readSitemap, metadataTokens } from './localization'
 import { IO_CONCURRENCY, mapConcurrent } from './concurrency'
 import { extractInlineScripts } from './extract-js'
 import { decodeEntities } from './html'
@@ -335,7 +335,7 @@ function inspectBuiltPage(
 function pageChecks(page: Page, allowBrokenLinks: boolean, siteUrl?: string, localized = false) {
   const active =
     localized && (page.tags.has('template') || page.tags.has('noscript'))
-      ? new Set(documentTokens(page.tokens))
+      ? new Set(metadataTokens(page.tokens))
       : undefined
   return {
     ...inspectBuiltPage(page, allowBrokenLinks, siteUrl, active),
@@ -441,7 +441,7 @@ async function checkBuiltFiles(
     const html = await readFile(file, 'utf8').catch(() => null)
     if (!html) return []
     const errors = placeholderErrors(file, blankComments(html))
-    if (site?.[localization] && file === join(distDir, '404.html') && headAlternates(htmlTokens(html)).length)
+    if (file === join(distDir, '404.html') && !matchesAlternates([], headAlternates(html, !site?.[localization])))
       errors.push(`${file}: route /404/ hreflang links are not allowed on the error page`)
     return errors
   })
@@ -626,12 +626,9 @@ async function checkSourceContracts(
     })
 
   let contentRoutes: ContentRoute[] | undefined
-  const routeSlugs = new Map<string, string>()
+  const authored = validatedBuildInputs ? [] : await discoverSourceRoutes({ srcDir: context.srcDir })
   if (!validatedBuildInputs) {
-    for (const route of await discoverSourceRoutes({ srcDir: context.srcDir })) {
-      routeSlugs.set(route.slug, route.sourceRel)
-    }
-
+    const routeSlugs = new Map(authored.map((route) => [route.slug, route.sourceRel]))
     contentRoutes = await compileContentFrom({
       rootDir: context.rootDir,
       srcDir: context.srcDir,
@@ -665,9 +662,9 @@ async function checkSourceContracts(
   if (site && languages && contentRoutes) {
     try {
       const assigned = (slug: string) => languages.hasPath(publicPathFromSlug(slug))
-      const owners = await mapConcurrent([...routeSlugs], IO_CONCURRENCY, async ([slug, file]) => {
+      const owners = await mapConcurrent(authored, IO_CONCURRENCY, async ({ slug, sourceRel: file, sourcePath }) => {
         if (!assigned(slug)) return { slug, unlisted: false }
-        const source = await readFile(join(context.rootDir, file), 'utf8')
+        const source = await readFile(sourcePath, 'utf8')
         const { body, data } = await extractAuthoredRoute(source, { file, projectRoot: context.rootDir })
         return { slug, unlisted: isUnlisted(body, { site, ...data }, file) }
       })
@@ -1492,7 +1489,8 @@ function readDiscoveryHead(page: Page, localized = false, active?: Set<HtmlToken
   const [title] = openTags(head, 'title')
   return {
     links,
-    alternates: localized || page.html.includes('hreflang') ? headAlternates(page.tokens, !localized) : undefined,
+    alternates:
+      localized || page.html.includes('data-snz-hreflang') ? headAlternates(page.html, !localized) : undefined,
     unlisted,
     markedSlug: (root && attrOf(root, 'data-snz-route')) ?? '',
     modified,
@@ -1558,7 +1556,8 @@ async function checkDiscoveryArtifacts(
       problem(`canonical must be ${canonical}`)
     const listed = entriesByCanonical.get(canonical) ?? []
     const expected = !languages || unlisted || slug === '404' ? [] : languages.forPath(path).alternates
-    if (!matchesAlternates(expected, discovery.alternates)) problem('hreflang links disagree with src/site.json')
+    if (discovery.alternates === null) problem('hreflang links must stay in the document head with and without scripts')
+    else if (!matchesAlternates(expected, discovery.alternates)) problem('hreflang links disagree with src/site.json')
     if (!matchesAlternates(expected, listed[0]?.alternates))
       problem('sitemap.xml hreflang links disagree with src/site.json')
     if (expected.length) {

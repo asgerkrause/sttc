@@ -12,7 +12,7 @@ import type { Publication } from './index'
 import { BuildError } from './errors'
 import { decodeEntities, extractHtmlMetadata } from './html'
 import { isJsonObject, type Json, type JsonObject } from './json'
-import { headAlternates, matchesAlternates, readSitemap } from './localization'
+import { headAlternates, matchesAlternates, readSitemap, metadataTokens } from './localization'
 import { htmlToMarkdown } from './markdown-output'
 import { absoluteUrl, buildSchemaGraph, type SiteConfig } from './seo'
 import { localization, type BuildSiteConfig } from './site-config'
@@ -72,7 +72,8 @@ function pageFacts(html: string, localized: boolean) {
   let slot: number | undefined
   let head = ''
   let unlisted = false
-  for (const token of documentTokens(htmlTokens(html))) {
+  const tokens = htmlTokens(html)
+  for (const token of localized ? metadataTokens(tokens) : documentTokens(tokens)) {
     const name = token.name.toLowerCase()
     const attr = (key: string) => decodeEntities(readAttr(token.attrs, key) ?? '')
     if (name === 'head' && token.kind === 'close') head = html.slice(0, token.end)
@@ -355,6 +356,9 @@ export function auditDiscovery(dist: string, slugs: string[], site: BuildSiteCon
   const prefix = indexPrefix(site)
   const listing = index.slice(prefix.length)
   const featured = new Set(site.discovery?.featured)
+  const errorPage = load('404.html')
+  if (errorPage && !matchesAlternates([], headAlternates(errorPage, !languages)))
+    report('/404/', '404.html', 'Unexpected hreflang links', 'Remove translation links from the host error page.')
   const documents = slugs.map((slug) => {
     const route = publicPathFromSlug(slug)
     const file = route.slice(1) + 'index.html'
@@ -366,11 +370,11 @@ export function auditDiscovery(dist: string, slugs: string[], site: BuildSiteCon
     facts.description = original(facts.description, record?.description)
     const canonical = absoluteUrl(site.url, route)
     const listed = slug !== '404' && !facts.unlisted
-    if (languages || translations || html?.includes('hreflang')) {
+    if (languages || translations || html?.includes('data-snz-hreflang')) {
       const expected = listed && languages ? languages.forPath(route).alternates : []
       const hint =
         'Rebuild from the translation groups in src/site.json. Include each member once, including this page.'
-      if (!matchesAlternates(expected, headAlternates(htmlTokens(html ?? ''), !languages)))
+      if (!matchesAlternates(expected, headAlternates(html ?? '', !languages)))
         report(route, file, 'Inconsistent hreflang links', hint)
       if (!matchesAlternates(expected, translations?.get(canonical)))
         report(route, 'sitemap.xml', 'Inconsistent hreflang links', hint)

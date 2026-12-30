@@ -3,7 +3,7 @@ import { BuildError, lineOf } from './errors'
 import { decodeEntities } from './html'
 import { isJsonObject, type Json } from './json'
 import { absoluteUrl, isPublicRoute, type PublicRoutePolicy, type SiteConfig } from './seo'
-import { documentTokens, readAttr, type HtmlToken } from './tags'
+import { closingToken, documentTokens, htmlTokens, readAttr, type HtmlToken } from './tags'
 
 export type Alternate = { readonly locale: string; readonly canonical: string }
 export type Language = { locale: string; ogLocale: string; alternates: readonly Alternate[] }
@@ -151,7 +151,17 @@ export function parseLocalization(raw: string, site: Pick<SiteConfig, 'url' | 'l
   }
 }
 
-// Read the actual link list, including repetitions, without relying on renderer markers or tag order.
+// Without scripting, noscript metadata is live. Keep the usual inert boundaries in the body.
+export function* metadataTokens(tokens: Iterable<HtmlToken>) {
+  let head = true
+  const visible = Iterator.from(tokens).filter((token) => !head || token.name.toLowerCase() !== 'noscript')
+  for (const token of documentTokens(visible)) {
+    const name = token.name.toLowerCase()
+    if (name === 'body' || (token.kind === 'close' && name === 'head')) head = false
+    yield token
+  }
+}
+
 function alternate(token: HtmlToken) {
   const locale = readAttr(token.attrs, 'hreflang')
   if (locale === undefined) return
@@ -160,25 +170,48 @@ function alternate(token: HtmlToken) {
   return { locale: decodeEntities(locale), canonical: decodeEntities(readAttr(token.attrs, 'href') ?? '') }
 }
 
-export function headAlternates(tokens: Iterable<HtmlToken>, generatedOnly = false) {
-  const links: Alternate[] = []
-  let head = false
-  let generated = false
-  for (const token of documentTokens(tokens)) {
+// closingToken also serves case-sensitive component names. HTML end tags may change case.
+function* normalizedTags(html: string) {
+  for (const token of htmlTokens(html)) {
     const name = token.name.toLowerCase()
+    yield name === token.name ? token : { ...token, name }
+  }
+}
+
+const HEAD_TAG = /^(?:html|head|base|basefont|bgsound|link|meta|title|script|style|template|noframes)$/
+const NOSCRIPT_TAG = /^(?:basefont|bgsound|link|meta|style|noframes)$/
+
+// A translation has to be in the head in both scripting modes. Text and body elements
+// implicitly close it, even if the literal </head> comes after the generated links.
+export function headAlternates(html: string, generatedOnly = false) {
+  const links: Alternate[] = []
+  const tokens = normalizedTags(html)
+  let cursor = 0
+  let closed = false
+  let noscript = false
+  for (const token of tokens) {
+    const { name } = token
     if (name === 'body' || (name === 'head' && token.kind === 'close')) break
-    if (token.kind !== 'open') continue
-    if (name === 'head') head = true
-    if (!head || name !== 'link') continue
-    // The renderer inserts translations immediately after its canonical. Authored route
-    // extras also carry data-snz-head, but follow the representation links and JSON-LD.
-    if (generatedOnly && readAttr(token.attrs, 'rel') === 'canonical') {
-      generated = readAttr(token.attrs, 'data-snz-head') !== undefined
+    if (cursor && /[^\t\n\f\r ]/.test(decodeEntities(html.slice(cursor, token.index)))) closed = true
+    if (name === 'head' || cursor) cursor = token.end
+    if (token.kind === 'comment') continue
+    if (name === 'noscript') {
+      noscript = token.kind === 'open'
       continue
     }
+    if (token.kind === 'close') continue
+    if (!(noscript ? NOSCRIPT_TAG : HEAD_TAG).test(name)) closed = true
+    if (name === 'title' || name === 'template' || name === 'noframes') {
+      const end = closingToken(tokens, name)
+      if (!end) break
+      cursor = end.end
+      continue
+    }
+    if (name !== 'link' || (generatedOnly && readAttr(token.attrs, 'data-snz-hreflang') === undefined)) continue
     const link = alternate(token)
-    if (!link) generated = false
-    else if (!generatedOnly || generated) links.push(link)
+    if (!link) continue
+    if (!cursor || closed || noscript) return null
+    links.push(link)
   }
   return links
 }
@@ -189,6 +222,12 @@ function elements(node: Bun.XML.Node) {
 
 // Bun preserves qualified names. Resolve the closest declaration, including a default namespace.
 function sitemapName(node: Bun.XML.Node, ...parents: Bun.XML.Node[]) {
+  // Bun preserves namespace declarations without enforcing the two reserved bindings.
+  for (const [key, uri] of Object.entries(node.attributes)) {
+    if (key !== 'xmlns' && !key.startsWith('xmlns:')) continue
+    if (key === 'xmlns:xmlns' || uri === 'http://www.w3.org/2000/xmlns/') return
+    if ((key === 'xmlns:xml') !== (uri === 'http://www.w3.org/XML/1998/namespace')) return
+  }
   const colon = node.name.indexOf(':')
   const key = colon < 0 ? 'xmlns' : 'xmlns:' + node.name.slice(0, colon)
   const name = node.name.slice(colon + 1)
@@ -241,8 +280,8 @@ export function readSitemap(xml: string, localized: boolean): SitemapEntry[] | n
   return entries
 }
 
-export function matchesAlternates(expected: readonly Alternate[], actual: readonly Alternate[] = []) {
-  if (actual.length !== expected.length) return false
+export function matchesAlternates(expected: readonly Alternate[], actual: readonly Alternate[] | null = []) {
+  if (!actual || actual.length !== expected.length) return false
   if (!expected.length) return true
   const targets = new Map(actual.map(({ locale, canonical }) => [locale, canonical]))
   return expected.every(({ locale, canonical }) => targets.get(locale) === canonical)

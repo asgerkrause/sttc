@@ -97,6 +97,8 @@ The two home pages share a `group`. Each keeps its own canonical URL and links t
 
 Use a nonempty group name without leading or trailing whitespace. List at least two public paths per group, each with a distinct locale after normalization. List a default-language page explicitly when it belongs to a group. STTC never infers translations from paths. Remove hand-written language alternates when enabling localization. Keep Markdown and feed links.
 
+Keep visible text and body elements such as `<img>` and `<div>` out of the shell head. They can close it before the generated links. Translation links must work with and without JavaScript. A link inside `<noscript>` works only when scripts are disabled. Rebuild after removing localization to clear the generated links.
+
 `bun run check --skip-build` compares each page and sitemap entry with the configured group, even with `--allow-broken-links`. The dependency report lists incoming translations in `linkedFrom`. Route JSON keeps `internalLinks` for authored links.
 
 Unassigned paths use the site locale or `en`. The manifest and route JSON report each route’s `locale`. The page graph and `site.jsonld` carry the same tag in `inLanguage` on generated `WebPage` and `BlogPosting` nodes. Component schemas keep their authored values. Markdown and both LLM files keep the text you wrote.

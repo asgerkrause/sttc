@@ -6,7 +6,7 @@ import { extractRouteTopScripts, extractShellHeadScripts, HEAD_WRAPPER_RE } from
 import { extractTemplateData } from './template-data'
 import { absoluteUrl, buildSchemaGraph } from './seo'
 import { loadSiteConfig as readSiteConfig, localization } from './site-config'
-import type { Language } from './localization'
+import { metadataTokens, type Language } from './localization'
 import { buildYear } from './source-files'
 import {
   publicPath,
@@ -196,9 +196,7 @@ export function staticMarkup(html: string, file: string, shell = false) {
 }
 
 function localeMetaIndex(html: string) {
-  // Without scripting, noscript's head metadata is live. Keep all other inert boundaries.
-  const tokens = htmlTokens(html).filter((token) => token.name.toLowerCase() !== 'noscript')
-  for (const { kind, name, attrs, index } of documentTokens(tokens)) {
+  for (const { kind, name, attrs, index } of metadataTokens(htmlTokens(html))) {
     if (kind === 'close' && name.toLowerCase() === 'head') break
     if (kind !== 'open' || name.toLowerCase() !== 'meta') continue
     if (!/(?:^|\s)og:locale(?:\s|$)/i.test(decodeEntities(readAttr(attrs, 'property') ?? ''))) continue
@@ -1259,7 +1257,10 @@ export function createComposer(
     const robots = unlisted ? '\n<meta name="robots" content="noindex,nofollow">' : ''
     const slug = slugFromPath(attrs.path ?? '/')
     const translations = (language?.alternates ?? [])
-      .map(({ locale, canonical }) => `\n<link rel="alternate" hreflang="${locale}" href="${escapeAttr(canonical)}">`)
+      .map(
+        ({ locale, canonical }) =>
+          `\n<link rel="alternate" hreflang="${locale}" href="${escapeAttr(canonical)}" data-snz-hreflang>`,
+      )
       .join('')
     const representations = unlisted
       ? ''
